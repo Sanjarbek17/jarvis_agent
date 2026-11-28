@@ -933,6 +933,38 @@ def test_dm_members_reprompt_bypasses_duplicate_skip():
     assert any("Still no answer about this flat" in text for _, text in tg.sent)
 
 
+def test_is_excluded_dm():
+    """Ticket 510f590a: is_excluded_dm detects Bahodir across ID, first/last name and username."""
+    assert f.is_excluded_dm(NS(id=f.BAHODIR_ID, first_name="User")) is True
+    assert f.is_excluded_dm(NS(id=999, first_name="Bahodir")) is True
+    assert f.is_excluded_dm(NS(id=999, first_name="baxodir")) is True
+    assert f.is_excluded_dm(NS(id=999, first_name="Baho")) is True
+    assert f.is_excluded_dm(NS(id=999, first_name="John", username="bahodir_dev")) is True
+    assert f.is_excluded_dm(NS(id=999, first_name="Javohir")) is False
+    assert f.is_excluded_dm(NS(id=999, first_name="Ikrom")) is False
+
+
+def test_dm_members_excludes_bahodir():
+    """Ticket 510f590a: Bahodir is excluded from apartment direct messages by ID or name."""
+    class PrivateWithBahodir(Private):
+        async def get_participants(self, chat):
+            return [
+                NS(id=1, first_name="Jarvis", bot=False, deleted=False),
+                NS(id=f.OWNER_ID, first_name="Sanjar", bot=False, deleted=False),
+                NS(id=2, first_name="Javohir", bot=False, deleted=False),
+                NS(id=f.BAHODIR_ID, first_name="Bahodir", bot=False, deleted=False),
+                NS(id=5, first_name="Baxodir", username="baho_7", bot=False, deleted=False),
+                NS(id=6, first_name="Rustam", bot=False, deleted=False),
+            ]
+    tg = PrivateWithBahodir()
+    sent = asyncio.run(f.dm_members(tg, ["Chilonzor, 2 rooms, $300"]))
+    sent_to = [to for to, _ in tg.sent]
+    assert 2 in sent_to and 6 in sent_to
+    assert f.BAHODIR_ID not in sent_to
+    assert 5 not in sent_to
+    assert sent == 2
+
+
 def test_delete_dms_deletes_messages_and_cleans_state():
     """Ticket 2b5af991: delete_dms removes messages from private chats and clears state."""
     f.DMS.parent.mkdir(parents=True, exist_ok=True)

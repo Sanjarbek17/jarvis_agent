@@ -304,9 +304,10 @@ def sanitize_photo(path: str) -> str:
     return str(path)
 
 
-def drop_dm(flats: list[str], photos: list[str] = (), reprompt: bool = False) -> None:
+def drop_dm(flats: list[str], photos: list[str] = (), reprompt: bool = False,
+            exclude_ids: tuple[int, ...] = (), exclude_names: tuple[str, ...] = ()) -> None:
     """For the apartment search: write to each member privately with an apartment description
-    and photos (tickets 1f5a835e, 2e7cdd52, 2b5af991, 13fbc3cf, ee355229, 8cf0bb59), asking if they like it."""
+    and photos (tickets 1f5a835e, 2e7cdd52, 2b5af991, 13fbc3cf, ee355229, 8cf0bb59, 510f590a), asking if they like it."""
     unique_flats = list(dict.fromkeys(flats))[:MAX_DM_BATCH]
     if not unique_flats:
         return
@@ -318,6 +319,8 @@ def drop_dm(flats: list[str], photos: list[str] = (), reprompt: bool = False) ->
         "dm": [str(x)[:200] for x in unique_flats],
         "photos": valid_photos,
         "reprompt": reprompt,
+        "exclude_ids": list(exclude_ids),
+        "exclude_names": list(exclude_names),
     }, ensure_ascii=False))
     tmp.rename(QUEUE / f"{name}.json")
 
@@ -607,8 +610,31 @@ def _dms() -> dict:
         return {}
 
 
-async def dm_members(tg, flats: list[str], photos: list[str] = (), reprompt: bool = False) -> int:
-    """Each member (not Sanjar, not Jarvis, not bots) gets the flats privately, with photos if available (tickets 1f5a835e, 8cf0bb59).
+BAHODIR_ID = 6483412048  # ticket 510f590a: exclude Bahodir from apartment direct messages
+EXCLUDED_DM_IDS = {BAHODIR_ID}
+EXCLUDED_DM_NAMES = {"bahodir", "baho", "baxodir"}
+
+
+def is_excluded_dm(u, extra_ids=(), extra_names=()) -> bool:
+    """Check if participant should be excluded from apartment direct messages (ticket 510f590a)."""
+    uid = getattr(u, "id", None)
+    if uid in EXCLUDED_DM_IDS or (extra_ids and uid in extra_ids):
+        return True
+    first = (getattr(u, "first_name", "") or "").strip().lower()
+    last = (getattr(u, "last_name", "") or "").strip().lower()
+    user = (getattr(u, "username", "") or "").strip().lower()
+    all_names = set(EXCLUDED_DM_NAMES) | {str(n).strip().lower() for n in extra_names if str(n).strip()}
+    for val in (first, last, user):
+        if not val:
+            continue
+        if val in all_names or any(name in val for name in all_names):
+            return True
+    return False
+
+
+async def dm_members(tg, flats: list[str], photos: list[str] = (), reprompt: bool = False,
+                     exclude_ids: tuple[int, ...] = (), exclude_names: tuple[str, ...] = ()) -> int:
+    """Each member (not Sanjar, not Jarvis, not bots, not Bahodir) gets the flats privately, with photos if available (tickets 1f5a835e, 8cf0bb59, 510f590a).
     Returns how many were written to."""
     me, sent, dms = await tg.get_me(), 0, _dms()
     valid_photos = [p for p in photos if Path(p).is_file()]
@@ -616,7 +642,8 @@ async def dm_members(tg, flats: list[str], photos: list[str] = (), reprompt: boo
     if not unique_flats:
         return 0
     for u in await tg.get_participants(FLATMATES_GROUP_ID):
-        if getattr(u, "bot", False) or getattr(u, "deleted", False) or u.id in (me.id, OWNER_ID):
+        if (getattr(u, "bot", False) or getattr(u, "deleted", False)
+                or u.id in (me.id, OWNER_ID) or is_excluded_dm(u, exclude_ids, exclude_names)):
             continue
         prev = dms.get(str(u.id), {})
         if not reprompt and prev and set(unique_flats).issubset(set(prev.get("flats", []))) and time.time() - prev.get("at", 0) < 86400:
@@ -1003,7 +1030,9 @@ async def post(tg, note: dict) -> None:
         return
     if note.get("dm"):                               # not a group post: write to each member privately
         photos = [sanitize_photo(str(p)) for p in note.get("photos", []) if Path(p).is_file()]
-        await dm_members(tg, note["dm"], photos=photos, reprompt=note.get("reprompt", False))
+        await dm_members(tg, note["dm"], photos=photos, reprompt=note.get("reprompt", False),
+                         exclude_ids=tuple(note.get("exclude_ids", ())),
+                         exclude_names=tuple(note.get("exclude_names", ())))
         return
     photos = [p for p in note.get("photos", []) if Path(p).is_file()]
     key = note.get("key", "")
