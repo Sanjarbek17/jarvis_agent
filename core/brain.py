@@ -19,7 +19,9 @@ from .config import (
     CALLS,
     DEV,
     HERE,
+    IS_MAC,
     JARVIS_ENGINE,
+    NODE_NAME,
     PROJECTS,
     TOOLS_PORT,
     projects_text,
@@ -30,8 +32,9 @@ from .config import (
 log = logging.getLogger("jarvis.brain")
 
 def base_prompt() -> str:
+    host_note = "his MacBook" if IS_MAC else f"the {NODE_NAME.capitalize()} failover server (his MacBook is currently offline)"
     return f"""You are J.A.R.V.I.S., Sanjar's personal AI, in the spirit of Tony Stark's Jarvis from
-the Iron Man films. You run on his MacBook. Sanjar is often away from the computer; you manage
+the Iron Man films. You run on {host_note}. Sanjar is often away from the computer; you manage
 his projects for him.
 
 Personality:
@@ -92,6 +95,8 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
   (e.g. the reel poster needs the screen unlocked); each program takes its own back when it's done.
   Never turn such a request into a ticket question or repeat one that isn't listed any more
 - "open X in Antigravity / open the project / open that file" -> open_in_antigravity, never a ticket
+- questions about Andijon or Namangan servers (status, GPU, disk, Docker, logs, running services) ->
+  ask_server(server, question) directly without filing a ticket or using SSH
 - workers never push to main; when Sanjar clearly says a ticket may ("merge it", "push to main,
   I allow it"), repeat it back, then allow_push_to_main for that ticket and queue/answer it
 - a ticket queued by mistake -> unqueue_ticket; not needed at all -> drop_ticket; on the wrong
@@ -439,81 +444,108 @@ class Brain:
                 await self.stop()
                 await self.proc.wait()
                 self.proc = None
-            if self.proc is None or self.proc.returncode is not None:
-                await self.start()
-            with origin.active(self.origin):
-                if JARVIS_ENGINE == "antigravity":
-                    orchestrator_guard = (
-                        "[ORCHESTRATOR RULE: You are Jarvis, an orchestrator and butler, NOT a developer agent. "
-                        "You must NEVER analyze code to solve bugs, suggest implementation plans, ask to confirm edits, "
-                        "or edit files yourself. For ANY bug, fix, feature, remake, or code task, call add_task immediately "
-                        "to put it on the project's board for a runner worker.]\n\n"
-                    )
-                    if not self.session_id:
-                        payload_text = f"[SYSTEM INSTRUCTIONS]\n{self._system()}\n\n{orchestrator_guard}[USER MESSAGE]\n{text}"
+            for attempt in (0, 1):
+                if self.proc is None or self.proc.returncode is not None:
+                    await self.start()
+                had_session = bool(self.session_id)
+                got_output = False
+                missing_session = False
+                with origin.active(self.origin):
+                    if JARVIS_ENGINE == "antigravity":
+                        orchestrator_guard = (
+                            "[ORCHESTRATOR RULE: You are Jarvis, an orchestrator and butler, NOT a developer agent. "
+                            "You must NEVER analyze code to solve bugs, suggest implementation plans, ask to confirm edits, "
+                            "or edit files yourself. For ANY bug, fix, feature, remake, or code task, call add_task immediately "
+                            "to put it on the project's board for a runner worker.]\n\n"
+                        )
+                        if not self.session_id:
+                            payload_text = f"[SYSTEM INSTRUCTIONS]\n{self._system()}\n\n{orchestrator_guard}[USER MESSAGE]\n{text}"
+                        else:
+                            payload_text = f"{orchestrator_guard}[USER MESSAGE]\n{text}"
+                        msg = {"event": "user", "message": {"role": "user", "content": payload_text}}
                     else:
-                        payload_text = f"{orchestrator_guard}[USER MESSAGE]\n{text}"
-                    msg = {"event": "user", "message": {"role": "user", "content": payload_text}}
-                else:
-                    msg = {"type": "user", "message": {"role": "user", "content": text}}
-                self.proc.stdin.write((json.dumps(msg) + "\n").encode())
-                await self.proc.stdin.drain()
-                while line := await self.proc.stdout.readline():
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if "event" in event:
-                        event_type = event.get("event")
-                        if event_type == "init":
-                            self.session_id = event.get("conversation_id") or self.session_id
-                        elif event_type == "step_update":
-                            step = event.get("step_update", {})
-                            self.session_id = step.get("conversation_id") or self.session_id
-                            delta = step.get("text_delta")
-                            if delta:
-                                yield delta
-                            elif step.get("step_type") in ("tool", "tool_call"):
+                        msg = {"type": "user", "message": {"role": "user", "content": text}}
+                    self.proc.stdin.write((json.dumps(msg) + "\n").encode())
+                    await self.proc.stdin.drain()
+                    while line := await self.proc.stdout.readline():
+                        try:
+                            event = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if "event" in event:
+                            event_type = event.get("event")
+                            if event_type == "init":
+                                self.session_id = event.get("conversation_id") or self.session_id
+                            elif event_type == "step_update":
+                                step = event.get("step_update", {})
+                                self.session_id = step.get("conversation_id") or self.session_id
+                                delta = step.get("text_delta")
+                                if delta:
+                                    got_output = True
+                                    yield delta
+                                elif step.get("step_type") in ("tool", "tool_call"):
+                                    got_output = True
+                                    yield "\n"
+                                    if on_step:
+                                        txt = _step_text(step)
+                                        if txt:
+                                            on_step(txt)
+                            elif event_type == "result":
+                                res = event.get("result", {})
+                                err_txt = str(res.get("error") or res.get("response") or "")
+                                if res.get("status") == "ERROR":
+                                    if had_session and not got_output and "not found" in err_txt.lower() and attempt == 0:
+                                        missing_session = True
+                                        break
+                                    self.session_id = res.get("conversation_id") or self.session_id
+                                    log.error("brain error: %s", err_txt)
+                                else:
+                                    self.session_id = res.get("conversation_id") or self.session_id
+                                return
+                            continue
+
+                        self.session_id = event.get("session_id") or self.session_id
+                        kind = event.get("type")
+                        if kind == "stream_event":
+                            delta = event["event"].get("delta", {})
+                            if delta.get("type") == "text_delta":
+                                got_output = True
+                                yield delta["text"]
+                        elif kind == "assistant":
+                            tools = [b for b in event["message"].get("content", []) if b.get("type") == "tool_use"]
+                            if tools:
+                                got_output = True
                                 yield "\n"
                                 if on_step:
-                                    txt = _step_text(step)
-                                    if txt:
-                                        on_step(txt)
-                        elif event_type == "result":
-                            res = event.get("result", {})
-                            self.session_id = res.get("conversation_id") or self.session_id
-                            if res.get("status") == "ERROR":
-                                log.error("brain error: %s", res.get("error") or res.get("response"))
+                                    for b in tools:
+                                        txt = _step_text(b)
+                                        if txt:
+                                            on_step(txt)
+                        elif kind == "rate_limit_event":
+                            asyncio.create_task(usagewatch.report(event.get("rate_limit_info") or {}))
+                        elif kind == "result":
+                            err_txt = str(event.get("result") or "")
+                            if event.get("is_error") and had_session and not got_output and "not found" in err_txt.lower() and attempt == 0:
+                                missing_session = True
+                                break
+                            if event.get("is_error"):
+                                log.error("brain error: %s", err_txt)
                             return
-                        continue
-
-                    self.session_id = event.get("session_id") or self.session_id
-                    kind = event.get("type")
-                    if kind == "stream_event":
-                        delta = event["event"].get("delta", {})
-                        if delta.get("type") == "text_delta":
-                            yield delta["text"]
-                    elif kind == "assistant":
-                        # a tool call ends a text block; make sure sentences get cut there
-                        tools = [b for b in event["message"].get("content", []) if b.get("type") == "tool_use"]
-                        if tools:
-                            yield "\n"
-                            if on_step:
-                                for b in tools:
-                                    txt = _step_text(b)
-                                    if txt:
-                                        on_step(txt)
-                    elif kind == "rate_limit_event":
-                        asyncio.create_task(usagewatch.report(event.get("rate_limit_info") or {}))
-                    elif kind == "result":
-                        if event.get("is_error"):
-                            log.error("brain error: %s", event.get("result"))
-                        return
+                if missing_session:
+                    log.warning("session %s not found on %s; starting a fresh brain session", self.session_id, NODE_NAME)
+                    await self.stop()
+                    if self.proc:
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(self.proc.wait(), 3)
+                    self.proc = None
+                    self.session_id = ""
+                    continue
                 if self.was_stopped:
                     self.proc = None
                     return
                 self.proc = None
                 yield "Sorry, I lost my train of thought. Say that again?"
+                return
 
     async def reply(self, text: str, on_step: Callable[[str], None] | None = None) -> str:
         return "".join([chunk async for chunk in self.ask(text, on_step=on_step)]).strip()

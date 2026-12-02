@@ -45,10 +45,10 @@ from telethon.tl.functions.messages import GetFullChatRequest
 from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 
 from core.paths import VAR
-from core import answering, appserver, blocked, board, received, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
+from core import answering, appserver, blocked, board, cluster, received, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
 from core.board import Ticket
 from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
-from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_ON, CALL_SANJAR, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
+from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_ON, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
                          PROJECTS, PROJECTS_URL, QUIET_HOURS, SESSION, SOFT_SKILLS_REMINDER_AT, TG_API_HASH,
                          TG_API_ID)
 from core.mac import MacWorker
@@ -779,6 +779,8 @@ async def guard_photos(paths: list[Path], caption: str):
 
 async def guard_command(arg: str) -> str:
     """/guard, /guard off, /guard status, /guard test."""
+    if not IS_MAC or tools.hooks.guard is None:
+        return f"Mac guard is disabled on {NODE_NAME}."
     if arg == "off":
         return tools.hooks.guard.disarm()
     if arg == "status":
@@ -873,7 +875,7 @@ async def reply_context(event) -> str:
 
 JOBS_DIR = Path.home() / "dev" / "upwork_job"     # the Upwork job worker (tgjobs) and its own login
 JOB_PHONE = "+79062609156"                          # its second Telegram account (Sanjar, 2026-10-28)
-UV = "/opt/homebrew/bin/uv"
+UV = shutil.which("uv") or "/opt/homebrew/bin/uv"
 
 
 async def tgjobs(*args: str, detach: bool = False) -> str:
@@ -1290,7 +1292,8 @@ async def main():
     if not take_single_instance_lock():
         log.error("another Jarvis still holds the lock after waiting; exiting so it keeps running")
         return
-    log.info("single-instance lock held")
+    log.info("single-instance lock held (node=%s)", NODE_NAME)
+    recovered_from = await cluster.acquire_before_start()
     tools.hooks.send_photo = send_photo
     tools.hooks.send_photos = send_photos
     tools.hooks.hang_up = hang_up
@@ -1305,28 +1308,45 @@ async def main():
     tools.hooks.expenses = lambda: expenses.text(tg)
     tools.hooks.received = lambda who, days: received.listing(tg, OWNER_ID, who, days)
     tools.hooks.post_expenses = lambda: expenses.post(tg)
-    tools.hooks.guard = guard.Guard(guard_alert, guard_photos, tools.take_screenshot,
-                                    # the Mac worker's clicks, or Sanjar driving it from the app (ticket 70e8ad2f)
-                                    busy=lambda: bool(tools.hooks.mac.current) or macremote.controlling(),
-                                    ours_at=macremote.last_input_at)          # by time too (ticket 52d168c3)
+    if IS_MAC:
+        tools.hooks.guard = guard.Guard(guard_alert, guard_photos, tools.take_screenshot,
+                                        # the Mac worker's clicks, or Sanjar driving it from the app (ticket 70e8ad2f)
+                                        busy=lambda: bool(tools.hooks.mac.current) or macremote.controlling(),
+                                        ours_at=macremote.last_input_at)          # by time too (ticket 52d168c3)
+    else:
+        tools.hooks.guard = None
     runner_task = {"t": asyncio.create_task(runner.run_forever(), name="runner")}
 
     def restart_runner():                 # the self-check found the runner's task dead: start it again
         runner_task["t"] = asyncio.create_task(runner.run_forever(recover=False), name="runner")
 
+    async def _on_lease_lost(reason: str):
+        log.warning("cluster lease lost on %s (%s); disconnecting for clean handoff", NODE_NAME, reason)
+        with contextlib.suppress(Exception):
+            await tg.disconnect()
+
     background = [asyncio.create_task(tools.serve()), runner_task["t"],
+                  asyncio.create_task(cluster.heartbeat_loop(_on_lease_lost)),
                   asyncio.create_task(daily_call()), asyncio.create_task(daily_reminder()),
                   asyncio.create_task(daily_at((3, 0), coremem.consolidate)),   # nightly core-memory pass
-                  asyncio.create_task(tools.hooks.guard.run_forever()),
                   asyncio.create_task(google.serve_callback()),      # Google sign-ins done on this Mac
                   asyncio.create_task(selfcheck.run_forever(
                       runner, lambda: not runner_task["t"].done(), restart_runner, chat.reply,
                       lambda text: tgfmt.send(tg, OWNER_ID, "🔎 " + tgfmt.md(text), silent=True)))]
+    if IS_MAC and tools.hooks.guard is not None:
+        background.append(asyncio.create_task(tools.hooks.guard.run_forever()))
     await calls.start()
     me = await tg.get_me()
-    log.info("Jarvis is up as @%s", me.username)
-    await tg.send_message(OWNER_ID, "🟢 Jarvis is online. Call me, message me, or /status.", silent=True)
-    asyncio.create_task(check_mac_permissions())
+    log.info("Jarvis is up on %s as @%s", NODE_NAME, me.username)
+    if recovered_from:
+        online_msg = f"🟢 Jarvis is back online on {NODE_NAME.capitalize()} (state synced from {recovered_from.capitalize()})."
+    elif not IS_MAC:
+        online_msg = f"🟡 Jarvis failed over to {NODE_NAME.capitalize()} (Primary offline). Call me, message me, or /status."
+    else:
+        online_msg = "🟢 Jarvis is online. Call me, message me, or /status."
+    await tg.send_message(OWNER_ID, online_msg, silent=True)
+    if IS_MAC:
+        asyncio.create_task(check_mac_permissions())
     asyncio.create_task(remember_history())
     asyncio.create_task(blocked.sync_startup(tg))
     asyncio.create_task(watch_group_calls())

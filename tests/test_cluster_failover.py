@@ -1,0 +1,425 @@
+"""Tests for 3-tier Jarvis failover cluster, Node Agent, and Linux compatibility."""
+import asyncio
+import json
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from core import appserver, board, cluster, ramguard, runner, tools
+from core.brain import Brain
+from scripts import node_agent
+
+
+def _patch_cluster_dirs(monkeypatch, tmp_path: Path, node: str = "mac"):
+    var_dir = tmp_path / "var"
+    state_dir = var_dir / "state"
+    cfg_dir = tmp_path / "config"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(cluster, "VAR", var_dir)
+    monkeypatch.setattr(cluster, "STATE", state_dir)
+    monkeypatch.setattr(cluster, "HERE", tmp_path)
+    monkeypatch.setattr(cluster, "LEASE_FILE", state_dir / "cluster_lease.json")
+    monkeypatch.setattr(cluster, "LOCAL_FILE", state_dir / "cluster_local.json")
+    monkeypatch.setattr(cluster, "NODE_NAME", node)
+    monkeypatch.setattr(cluster, "IS_MAC", node == "mac")
+    return var_dir, state_dir, cfg_dir
+
+
+def test_pack_and_unpack_state_isolates_host_files(tmp_path, monkeypatch):
+    src_root = tmp_path / "src"
+    _, state_s, cfg_s = _patch_cluster_dirs(monkeypatch, src_root, "mac")
+
+    db_path = state_s / "boards.db"
+    con = sqlite3.connect(db_path)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT)")
+    con.execute("INSERT INTO tickets VALUES ('t1', 'hello cluster')")
+    con.commit()
+    con.close()
+
+    (state_s / "memory.md").write_text("remember me")
+    (state_s / "sessions.json").write_text('{"mac": {"id": "abc"}}')
+    (state_s / "workers.json").write_text('{"workers": [{"pid": 99999}]}')
+    (state_s / "jarvis.session").write_bytes(b"secret-session")
+    (state_s / "jarvis.session-journal").write_bytes(b"journal")
+    (state_s / "app_files").mkdir()
+    (state_s / "app_files" / "huge.bin").write_bytes(b"123456")
+    (cfg_s / "projects.json").write_text('{"Jarvis": {}}')
+
+    blob1, sha1 = cluster.pack_state(seq=7, state_ts=1000.0)
+    blob2, sha2 = cluster.pack_state(seq=8, state_ts=1005.0)
+    assert sha1 == sha2
+
+    dst_root = tmp_path / "dst"
+    _, dst_state, dst_cfg = _patch_cluster_dirs(monkeypatch, dst_root, "andijon")
+    (dst_state / "sessions.json").write_text('{"andijon": {"id": "keep-me"}}')
+
+    meta = cluster.unpack_state(blob1)
+    assert meta["seq"] == 7
+    assert meta["from"] == "mac"
+    assert (dst_state / "memory.md").read_text() == "remember me"
+    assert (dst_cfg / "projects.json").read_text() == '{"Jarvis": {}}'
+    assert json.loads((dst_state / "sessions.json").read_text()) == {"andijon": {"id": "keep-me"}}
+    assert not (dst_state / "workers.json").exists()
+    assert not (dst_state / "jarvis.session").exists()
+    assert not (dst_state / "jarvis.session-journal").exists()
+    assert not (dst_state / "app_files").exists()
+
+    rcon = sqlite3.connect(dst_state / "boards.db")
+    row = rcon.execute("SELECT title FROM tickets WHERE id='t1'").fetchone()
+    rcon.close()
+    assert row == ("hello cluster",)
+
+
+def test_file_bucket_manifest_diff_and_transfer(tmp_path, monkeypatch):
+    src_root = tmp_path / "src"
+    _, src_state, _ = _patch_cluster_dirs(monkeypatch, src_root, "mac")
+    (src_state / "inbox").mkdir(parents=True)
+    (src_state / "inbox" / "photo.jpg").write_bytes(b"JPEGDATA")
+    (src_state / "app_images").mkdir(parents=True)
+    (src_state / "app_images" / "a.png").write_bytes(b"PNGDATA")
+
+    local_m = cluster.file_manifest()
+    assert set(local_m) == {"inbox/photo.jpg", "app_images/a.png"}
+    missing = cluster.diff_manifest(local_m, {"app_images/a.png": local_m["app_images/a.png"]})
+    assert missing == ["inbox/photo.jpg"]
+
+    chunks = cluster.pack_files(missing)
+    assert len(chunks) == 1
+
+    dst_root = tmp_path / "dst"
+    _, dst_state, _ = _patch_cluster_dirs(monkeypatch, dst_root, "andijon")
+    count = cluster.unpack_files(chunks[0])
+    assert count == 1
+    assert (dst_state / "inbox" / "photo.jpg").read_bytes() == b"JPEGDATA"
+    assert not (dst_state / "app_images" / "a.png").exists()
+
+
+def test_verify_bearer_constant_time(monkeypatch):
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "top-secret-token")
+    assert cluster.verify_bearer("Bearer top-secret-token") is True
+    assert cluster.verify_bearer("Bearer wrong") is False
+    assert cluster.verify_bearer("Basic top-secret-token") is False
+    monkeypatch.delenv("JARVIS_CLUSTER_TOKEN")
+    assert cluster.verify_bearer("Bearer top-secret-token") is False
+
+
+def test_node_agent_endpoints_and_split_brain_yield(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+    root = tmp_path / "agent"
+    _, state_dir, _ = _patch_cluster_dirs(monkeypatch, root, "andijon")
+    monkeypatch.setattr(node_agent, "STATE", state_dir)
+
+    running = {"active": False, "stopped": 0}
+    ops = node_agent.ClusterOps(
+        node_name="andijon",
+        started_at=1000.0,
+        now=lambda: 1200.0,
+        is_jarvis_running=lambda: running["active"],
+        start_jarvis=lambda: running.update({"active": True}) or True,
+        stop_jarvis=lambda: running.update({"active": False, "stopped": running["stopped"] + 1}),
+        check_internet=AsyncMock(return_value=True),
+    )
+    app = node_agent.build_app(ops)
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer cluster-tok"}
+
+        h = client.get("/health")
+        assert h.status_code == 200 and h.json()["node"] == "andijon"
+        assert client.get("/cluster/status").status_code == 401
+
+        hb = client.post("/cluster/heartbeat", json={"holder": "mac", "tier": 1, "seq": 1}, headers=headers)
+        assert hb.status_code == 200 and hb.json()["need_yield"] is False
+
+        (state_dir / "note.txt").write_text("from-mac")
+        blob, _ = cluster.pack_state(seq=42, state_ts=1200.0)
+        (state_dir / "note.txt").unlink()
+        sr = client.post("/cluster/sync", content=blob, headers={**headers, "X-Cluster-Holder": "mac"})
+        assert sr.status_code == 200 and sr.json()["seq"] == 42
+        assert (state_dir / "note.txt").read_text() == "from-mac"
+
+        running["active"] = True
+        hb2 = client.post("/cluster/heartbeat", json={"holder": "mac", "tier": 1, "seq": 2}, headers=headers)
+        assert hb2.json()["need_yield"] is True
+        assert client.post("/cluster/sync", content=blob, headers={**headers, "X-Cluster-Holder": "mac"}).status_code == 409
+
+        yr = client.post("/cluster/yield", json={"requester": "mac", "tier": 1}, headers=headers)
+        assert yr.status_code == 200
+        assert yr.json()["was_active"] is True
+        assert running["active"] is False and running["stopped"] == 1
+
+
+def test_supervisor_3_tier_promotion_and_stagger(tmp_path, monkeypatch):
+    async def _run():
+        monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+        monkeypatch.setattr(node_agent, "BOOT_GRACE", 90)
+        monkeypatch.setattr(node_agent, "NAMANGAN_EXTRA_WAIT", 45)
+        root = tmp_path / "sup"
+        _, state_dir, _ = _patch_cluster_dirs(monkeypatch, root, "andijon")
+        monkeypatch.setattr(node_agent, "STATE", state_dir)
+
+        clock = {"t": 100.0}
+        started = {"andijon": 0, "namangan": 0}
+        yielded = []
+
+        cluster.save_lease(cluster.default_lease())
+        and_ops = node_agent.ClusterOps(
+            node_name="andijon",
+            started_at=100.0,
+            now=lambda: clock["t"],
+            is_jarvis_running=lambda: False,
+            start_jarvis=lambda: started.update({"andijon": started["andijon"] + 1}) or True,
+            check_internet=AsyncMock(return_value=True),
+            fetch_peer_status=AsyncMock(return_value={"jarvis_running": True, "active_holder": "namangan", "ages": {"mac": 200.0}}),
+            yield_and_pull_peer=AsyncMock(side_effect=lambda u: yielded.append(u) or True),
+        )
+        assert await node_agent.supervisor_tick(and_ops) == "boot-grace"
+
+        lease = cluster.load_lease()
+        lease["last_seen"]["mac"] = 150.0
+        cluster.save_lease(lease)
+        clock["t"] = 200.0
+        assert await node_agent.supervisor_tick(and_ops) == "mac-healthy"
+
+        clock["t"] = 300.0
+        assert await node_agent.supervisor_tick(and_ops) == "promoted"
+        assert started["andijon"] == 1
+        assert len(yielded) == 1
+
+        _patch_cluster_dirs(monkeypatch, tmp_path / "nam", "namangan")
+        cluster.save_lease({
+            **cluster.default_lease(),
+            "last_seen": {"mac": 150.0, "andijon": 0.0, "namangan": 0.0},
+        })
+        clock["t"] = 290.0
+        nam_ops = node_agent.ClusterOps(
+            node_name="namangan",
+            started_at=100.0,
+            now=lambda: clock["t"],
+            is_jarvis_running=lambda: False,
+            start_jarvis=lambda: started.update({"namangan": started["namangan"] + 1}) or True,
+            check_internet=AsyncMock(return_value=True),
+            fetch_peer_status=AsyncMock(return_value=None),
+        )
+        assert await node_agent.supervisor_tick(nam_ops) == "wait-tier1"
+
+        clock["t"] = 350.0
+        assert await node_agent.supervisor_tick(nam_ops) == "promoted"
+        assert started["namangan"] == 1
+
+    asyncio.run(_run())
+
+
+def test_acquire_before_start_yields_standby_and_recovers_state(tmp_path, monkeypatch):
+    async def _run():
+        monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+        monkeypatch.setattr(cluster, "node_urls", lambda: {"andijon": "http://andijon.test"})
+        monkeypatch.setattr(cluster, "check_internet", AsyncMock(return_value=True))
+
+        mac_root = tmp_path / "mac"
+        _patch_cluster_dirs(monkeypatch, mac_root, "mac")
+
+        remote_blob_dir = tmp_path / "remote_src"
+        _, rstate, _ = _patch_cluster_dirs(monkeypatch, remote_blob_dir, "andijon")
+        (rstate / "offline_note.txt").write_text("created-on-andijon")
+        remote_blob, _ = cluster.pack_state(seq=99, state_ts=5000.0)
+
+        _, mac_state, _ = _patch_cluster_dirs(monkeypatch, mac_root, "mac")
+        yielded_reqs = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/cluster/status":
+                return httpx.Response(200, json={
+                    "jarvis_running": True, "active_holder": "andijon",
+                    "server_authored_ts": 5000.0, "state_seq": 99,
+                })
+            if request.url.path == "/cluster/yield":
+                yielded_reqs.append(json.loads(request.content))
+                return httpx.Response(200, json={"ok": True, "was_active": True, "server_authored_ts": 5000.0, "state_seq": 99})
+            if request.url.path == "/cluster/state":
+                return httpx.Response(200, content=remote_blob)
+            if request.url.path == "/cluster/files/manifest":
+                return httpx.Response(200, json={"files": {}})
+            if request.url.path == "/cluster/heartbeat":
+                return httpx.Response(200, json={"ok": True, "need_yield": False})
+            if request.url.path == "/cluster/sync":
+                return httpx.Response(200, json={"ok": True})
+            return httpx.Response(404)
+
+        transport = httpx.MockTransport(handler)
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(cluster.httpx, "AsyncClient", lambda **kw: real_async_client(transport=transport, **kw))
+
+        recovered = await cluster.acquire_before_start()
+        assert recovered == "andijon"
+        assert yielded_reqs and yielded_reqs[0]["requester"] == "mac"
+        assert (mac_state / "offline_note.txt").read_text() == "created-on-andijon"
+
+    asyncio.run(_run())
+
+
+def test_ask_server_tool_and_mac_offline_guards(monkeypatch):
+    async def _run():
+        monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+        monkeypatch.setattr(cluster, "node_urls", lambda: {"andijon": "http://andijon.test"})
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/ask"
+            return httpx.Response(200, json={"ok": True, "node": "andijon", "answer": "GPU at 3% util, 800G free."})
+
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(cluster.httpx, "AsyncClient", lambda **kw: real_async_client(transport=httpx.MockTransport(handler), **kw))
+
+        res = await cluster.ask_server("andijon", "How is the GPU and disk?")
+        assert "GPU at 3%" in res
+        assert "Unknown server" in await cluster.ask_server("unknown-box", "hi")
+
+        monkeypatch.setattr(tools, "IS_MAC", False)
+        monkeypatch.setattr(tools, "NODE_NAME", "andijon")
+        srv = tools.make_server("Telegram")
+        with pytest.raises(RuntimeError, match="Mac is currently offline"):
+            await tools.take_screenshot("")
+
+        lock_fn = srv._tool_manager._tools["lock_mac"].fn
+        assert "Mac is currently offline (Jarvis is running on andijon)" in await lock_fn()
+        guard_fn = srv._tool_manager._tools["mac_guard"].fn
+        assert "Mac is currently offline" in await guard_fn("status")
+        ask_fn = srv._tool_manager._tools["ask_server"].fn
+        assert "GPU at 3%" in await ask_fn("andijon", "status")
+
+    asyncio.run(_run())
+
+
+def test_ramguard_linux_meminfo(monkeypatch):
+    sample = (
+        "MemTotal:       32768000 kB\n"
+        "MemFree:         2048000 kB\n"
+        "MemAvailable:   16384000 kB\n"
+        "SwapTotal:       8192000 kB\n"
+        "SwapFree:        6144000 kB\n"
+    )
+    parsed = ramguard._linux_meminfo(sample)
+    assert parsed["MemTotal"] == 32768000
+    assert parsed["MemAvailable"] == 16384000
+
+    monkeypatch.setattr(ramguard.sys, "platform", "linux")
+    monkeypatch.setattr(ramguard, "_linux_meminfo", lambda meminfo=None: parsed)
+    snap = ramguard.snapshot([])
+    assert snap["available_mb"] == 16000
+    assert snap["swap_total_mb"] == 8000.0
+    assert snap["swap_used_mb"] == 2000.0
+    assert snap["free_pct"] == 50
+    assert snap["level"] == ramguard.NORMAL
+
+
+def test_appserver_linux_image_upload_and_mac_offline(tmp_path, monkeypatch):
+    monkeypatch.setattr(appserver, "IMAGES", tmp_path / "imgs")
+    monkeypatch.setattr(appserver, "FILES", tmp_path / "files")
+    monkeypatch.setattr(appserver, "IS_MAC", False)
+    monkeypatch.setattr(appserver, "NODE_NAME", "namangan")
+    monkeypatch.setattr(appserver.shutil, "which", lambda cmd: None)
+    monkeypatch.setattr(appserver, "_mac_session", AsyncMock(return_value=True))
+
+    name = appserver.save_upload(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+    assert name is not None and name.endswith(".png")
+    assert (tmp_path / "imgs" / name).exists()
+
+    res = asyncio.run(appserver.mac_screen(SimpleNamespace()))
+    assert res.status_code == 503
+    assert b"namangan" in res.body
+
+
+def test_runner_ignores_foreign_host_workers(tmp_path, monkeypatch):
+    async def _run():
+        wf = tmp_path / "workers.json"
+        # Foreign PID looks alive locally (PID 1), but belongs to host="andijon", not "mac"
+        wf.write_text(json.dumps({"Jarvis:t1": {"pid": 1, "host": "andijon", "log": str(tmp_path / "w.log")}}))
+        monkeypatch.setattr(runner, "WORKERS", wf)
+        monkeypatch.setattr(runner, "NODE_NAME", "mac")
+        monkeypatch.setattr(runner, "_pid_alive", lambda pid: True)
+        monkeypatch.setattr(runner, "_has_result", lambda p: False)
+
+        fake_ticket = SimpleNamespace(ref="Jarvis:t1", project="Jarvis")
+        monkeypatch.setattr(board, "with_jarvis", AsyncMock(return_value=[fake_ticket]))
+
+        r = runner.Runner(lambda m: None)
+        writes = []
+
+        async def fake_write(card, **kw):
+            writes.append((card.ref, kw))
+            return True
+
+        monkeypatch.setattr(r, "_write", fake_write)
+        monkeypatch.setattr(r, "_adopt", lambda t, w: (_ for _ in ()).throw(AssertionError("should not adopt foreign PID")))
+
+        await r._recover()
+        assert len(writes) == 1
+        assert writes[0][0] == "Jarvis:t1"
+        assert writes[0][1]["jarvis"] == "Queued"
+
+    asyncio.run(_run())
+
+
+def test_brain_resets_missing_conversation_session(tmp_path, monkeypatch):
+    async def _run():
+        started_cmds = []
+
+        class FakeStdin:
+            def write(self, data: bytes):
+                pass
+
+            async def drain(self):
+                pass
+
+        class FakeStdout:
+            def __init__(self, lines: list[bytes]):
+                self._lines = iter(lines)
+
+            async def readline(self) -> bytes:
+                return next(self._lines, b"")
+
+        class FakeProc:
+            def __init__(self, lines: list[bytes]):
+                self.stdin = FakeStdin()
+                self.stdout = FakeStdout(lines)
+                self.returncode = None
+
+            async def wait(self):
+                self.returncode = 0
+                return 0
+
+            def terminate(self):
+                self.returncode = 0
+
+        async def fake_exec(*cmd, **kw):
+            started_cmds.append(cmd)
+            if len(started_cmds) == 1:
+                return FakeProc([
+                    (json.dumps({"event": "result", "result": {"status": "ERROR", "error": "conversation old-uuid not found"}}) + "\n").encode(),
+                ])
+            return FakeProc([
+                (json.dumps({"event": "step_update", "step_update": {"conversation_id": "new-uuid-456", "text_delta": "Recovered!"}}) + "\n").encode(),
+                (json.dumps({"event": "result", "result": {"status": "OK", "conversation_id": "new-uuid-456"}}) + "\n").encode(),
+            ])
+
+        monkeypatch.setattr("core.brain.JARVIS_ENGINE", "antigravity")
+        monkeypatch.setattr("core.brain.coremem.text", lambda: "")
+        monkeypatch.setattr("core.brain.coremem.version", lambda: 0)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+        brain = Brain("chat", "Prompt")
+        brain.session_id = "old-uuid"
+        chunks = [c async for c in brain._ask("hi there")]
+        assert "".join(chunks) == "Recovered!"
+        assert brain.session_id == "new-uuid-456"
+        assert "--conversation" in started_cmds[0]
+        assert "--conversation" not in started_cmds[1]
+
+    asyncio.run(_run())
