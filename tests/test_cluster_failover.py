@@ -170,6 +170,7 @@ def test_supervisor_3_tier_promotion_and_stagger(tmp_path, monkeypatch):
         yielded = []
 
         cluster.save_lease(cluster.default_lease())
+        sess = {"ok": False}
         and_ops = node_agent.ClusterOps(
             node_name="andijon",
             started_at=100.0,
@@ -177,6 +178,7 @@ def test_supervisor_3_tier_promotion_and_stagger(tmp_path, monkeypatch):
             is_jarvis_running=lambda: False,
             start_jarvis=lambda: started.update({"andijon": started["andijon"] + 1}) or True,
             check_internet=AsyncMock(return_value=True),
+            has_session=lambda: sess["ok"],
             fetch_peer_status=AsyncMock(return_value={"jarvis_running": True, "active_holder": "namangan", "ages": {"mac": 200.0}}),
             yield_and_pull_peer=AsyncMock(side_effect=lambda u: yielded.append(u) or True),
         )
@@ -189,6 +191,8 @@ def test_supervisor_3_tier_promotion_and_stagger(tmp_path, monkeypatch):
         assert await node_agent.supervisor_tick(and_ops) == "mac-healthy"
 
         clock["t"] = 300.0
+        assert await node_agent.supervisor_tick(and_ops) == "missing-session"
+        sess["ok"] = True
         assert await node_agent.supervisor_tick(and_ops) == "promoted"
         assert started["andijon"] == 1
         assert len(yielded) == 1
@@ -206,6 +210,7 @@ def test_supervisor_3_tier_promotion_and_stagger(tmp_path, monkeypatch):
             is_jarvis_running=lambda: False,
             start_jarvis=lambda: started.update({"namangan": started["namangan"] + 1}) or True,
             check_internet=AsyncMock(return_value=True),
+            has_session=lambda: True,
             fetch_peer_status=AsyncMock(return_value=None),
         )
         assert await node_agent.supervisor_tick(nam_ops) == "wait-tier1"

@@ -46,7 +46,7 @@ if str(HERE) not in sys.path:
 load_dotenv(HERE / ".env")
 
 from core import cluster  # noqa: E402
-from core.config import NODE_NAME, STATE  # noqa: E402
+from core.config import NODE_NAME, SESSION, STATE  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,6 +87,10 @@ def _systemctl_active(unit: str, user: bool = True) -> bool:
     cmd = ["systemctl", "--user", "is-active", unit] if user else ["systemctl", "is-active", unit]
     rc, out = _run_cmd(cmd, timeout=4.0)
     return rc == 0 and out.strip() == "active"
+
+
+def _local_session_exists() -> bool:
+    return Path(f"{SESSION}.session").is_file()
 
 
 def _local_jarvis_running() -> bool:
@@ -248,6 +252,7 @@ class ClusterOps:
     start_jarvis: Callable[[], bool] = _start_local_jarvis
     stop_jarvis: Callable[[], None] = _stop_local_jarvis
     check_internet: Callable[[], Awaitable[bool]] = cluster.check_internet
+    has_session: Callable[[], bool] = _local_session_exists
     fetch_peer_status: Callable[[str], Awaitable[dict | None]] = None
     yield_and_pull_peer: Callable[[str], Awaitable[bool]] = None
 
@@ -323,6 +328,9 @@ async def supervisor_tick(ops: ClusterOps) -> str:
 
         if not await ops.check_internet():
             return "no-internet"
+        if not ops.has_session():
+            log.warning("cannot promote %s: Telethon session %s.session missing (run scripts/mint_node_sessions.py from Mac)", node, SESSION)
+            return "missing-session"
 
         # Before promoting Andijon, ask Namangan if it knows Mac is alive or holds newer state
         nam_url = urls.get("namangan", "")
@@ -372,6 +380,9 @@ async def supervisor_tick(ops: ClusterOps) -> str:
 
         if not await ops.check_internet():
             return "no-internet"
+        if not ops.has_session():
+            log.warning("cannot promote %s: Telethon session %s.session missing (run scripts/mint_node_sessions.py from Mac)", node, SESSION)
+            return "missing-session"
 
         log.warning("promoting %s -> starting jarvis.service (mac + andijon unavailable)", node)
         if ops.start_jarvis():
@@ -405,6 +416,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             "node": runtime.node_name,
             "tier": cluster.tier_of(runtime.node_name),
             "jarvis_running": runtime.is_jarvis_running(),
+            "session_ready": runtime.has_session(),
             "active_holder": lease.get("active_holder", ""),
         })
 
