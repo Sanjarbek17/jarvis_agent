@@ -20,7 +20,14 @@ from telethon.tl.functions.account import GetPasswordRequest
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-load_dotenv(HERE / ".env")
+
+
+def load_env(env_path: Path | None = None) -> None:
+    """Load .env with override=True so updated secrets win over stale inherited env."""
+    load_dotenv(env_path or (HERE / ".env"), override=True)
+
+
+load_env()
 
 from core import outbox  # noqa: E402
 
@@ -79,6 +86,7 @@ def upload_session(host: str, local_path: Path) -> None:
 
 
 async def main() -> int:
+    load_env()
     targets = [a for a in sys.argv[1:] if a in ("andijon", "namangan")] or ["andijon", "namangan"]
     if not outbox.jarvis_running():
         print("Error: Mac Jarvis must be running locally so outbox can approve the login tokens.", file=sys.stderr)
