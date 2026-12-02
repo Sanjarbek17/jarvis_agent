@@ -34,7 +34,7 @@ from typing import Awaitable, Callable
 
 from dotenv import load_dotenv
 from starlette.applications import Starlette
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 import uvicorn
@@ -489,7 +489,10 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         holder = (request.headers.get("X-Cluster-Holder") or "").lower()
         if runtime.is_jarvis_running() and holder != runtime.node_name:
             return JSONResponse({"ok": False, "error": "standby_active_yield_first"}, status_code=409)
-        blob = await request.body()
+        try:
+            blob = await request.body()
+        except ClientDisconnect:
+            return JSONResponse({"ok": False, "error": "client_disconnected"}, status_code=499)
         if not blob:
             return JSONResponse({"ok": True, "skipped": True})
         meta = await asyncio.to_thread(cluster.unpack_state, blob)
@@ -548,7 +551,10 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
     async def cluster_files_upload(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
-        blob = await request.body()
+        try:
+            blob = await request.body()
+        except ClientDisconnect:
+            return JSONResponse({"ok": False, "error": "client_disconnected"}, status_code=499)
         count = await asyncio.to_thread(cluster.unpack_files, blob) if blob else 0
         return JSONResponse({"ok": True, "count": count})
 

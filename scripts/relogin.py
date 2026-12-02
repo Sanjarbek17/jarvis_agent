@@ -35,7 +35,7 @@ from core.paths import VAR  # noqa: E402  (tests: a temporary folder, never the 
 sys.path.insert(0, str(HERE))
 from core import outbox  # noqa: E402
 
-load_dotenv(HERE / ".env")
+load_dotenv(HERE / ".env", override=True)
 API_ID, API_HASH, OWNER = int(os.environ["TG_API_ID"]), os.environ["TG_API_HASH"], int(os.environ["OWNER_ID"])
 LIVE = VAR / "jarvis.session"
 NEW = VAR / "jarvis_relogin"                # Telethon adds .session

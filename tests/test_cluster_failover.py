@@ -1,6 +1,7 @@
 """Tests for 3-tier Jarvis failover cluster, Node Agent, and Linux compatibility."""
 import asyncio
 import json
+import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from starlette.testclient import TestClient
 
 from core import appserver, board, cluster, ramguard, runner, tools
 from core.brain import Brain
-from scripts import node_agent
+from scripts import mint_node_sessions, node_agent
 
 
 def _patch_cluster_dirs(monkeypatch, tmp_path: Path, node: str = "mac"):
@@ -426,5 +427,40 @@ def test_brain_resets_missing_conversation_session(tmp_path, monkeypatch):
         assert brain.session_id == "new-uuid-456"
         assert "--conversation" in started_cmds[0]
         assert "--conversation" not in started_cmds[1]
+
+    asyncio.run(_run())
+
+
+def test_mint_load_env_overrides_stale_var(tmp_path, monkeypatch):
+    monkeypatch.setenv("TG_2FA_PASSWORD", "stale-old-pw")
+    env_file = tmp_path / ".env"
+    env_file.write_text("TG_2FA_PASSWORD=fresh-new-pw\n")
+    mint_node_sessions.load_env(env_file)
+    assert os.environ["TG_2FA_PASSWORD"] == "fresh-new-pw"
+
+
+def test_sync_files_to_bounds_chunks(tmp_path, monkeypatch):
+    async def _run():
+        src_root = tmp_path / "src"
+        _, src_state, _ = _patch_cluster_dirs(monkeypatch, src_root, "mac")
+        inbox = src_state / "inbox"
+        inbox.mkdir(parents=True)
+        for i in range(4):
+            (inbox / f"f{i}.bin").write_bytes(b"A" * 20)
+
+        uploads = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/cluster/files/manifest":
+                return httpx.Response(200, json={"files": {}})
+            if request.url.path == "/cluster/files/upload":
+                uploads.append(len(request.content))
+                return httpx.Response(200, json={"ok": True, "count": 1})
+            return httpx.Response(404)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            sent = await cluster.sync_files_to(c, "http://peer.test", {}, max_chunks=2, chunk_bytes=10)
+        assert sent == 2
+        assert len(uploads) == 2
 
     asyncio.run(_run())
