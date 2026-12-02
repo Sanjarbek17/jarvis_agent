@@ -11,11 +11,12 @@ import asyncio
 import json
 import logging
 import re
+import shutil
 import time
 from datetime import datetime
 from pathlib import Path
 
-from .config import DEV, HERE, STATE
+from .config import DEV, HERE, IS_MAC, NODE_NAME, STATE
 
 log = logging.getLogger("jarvis.livestats")
 MAX_AGE = 15 * 60                # older than this is not "live"
@@ -23,7 +24,7 @@ PER_ACCOUNT_TIMEOUT = 120
 AT_ONCE = 2                      # hidden Chromes at the same time (8 GB Mac)
 CACHE = STATE / "live_stats.json"
 SCRIPT = HERE / "scripts" / "ig_stats.mjs"
-NODE = "/opt/homebrew/bin/node"
+NODE = shutil.which("node") or "/opt/homebrew/bin/node"
 HAYDOVCHI = DEV / "side_project" / "projects" / "haydovchi_darslari"
 CHANNELS = DEV / "side_project" / "projects" / "instagram_channels"
 _locks: dict[str, asyncio.Lock] = {}
@@ -101,6 +102,9 @@ def _load() -> dict:
 
 
 async def _one(acc: dict, sem: asyncio.Semaphore) -> dict:
+    if not Path(acc["profile"]).exists():
+        why = f"Mac is offline (Jarvis is running on {NODE_NAME})" if not IS_MAC else "Chrome profile missing on this host"
+        return {"account": acc["account"], "error": why}
     async with sem:
         cmd = [NODE, str(SCRIPT), "--profile", acc["profile"], "--account", acc["account"]] + (["--own-profile"] if acc["own"] else [])
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)

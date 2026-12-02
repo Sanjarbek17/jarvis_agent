@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -23,7 +24,7 @@ from .paths import VAR
 from . import autoanswer, board, hookset, grants, localboard, origin, ramguard, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
-from .config import (rules_text, GIT_FLOW, HERE, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, POLL_SECONDS,
+from .config import (rules_text, GIT_FLOW, HERE, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
                      SHOTS, STATE, project_dirs, AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE)
 
 log = logging.getLogger("jarvis.runner")
@@ -98,11 +99,12 @@ RUNNER_STATUS = STATE / "runner_status.json"
 # Workers push to GitHub over HTTPS with gh's login: after a restart the launchd-started Jarvis has no
 # ssh key in its agent, so `git push` to git@github.com failed (2026-11-04). Only workers get this, via
 # the environment; Sanjar's own git config is untouched.
+_GH_BIN = shutil.which("gh") or "/opt/homebrew/bin/gh"
 GIT_ENV = {"GIT_CONFIG_COUNT": "3",
            "GIT_CONFIG_KEY_0": "url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_0": "git@github.com:",
            "GIT_CONFIG_KEY_1": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_1": "",
            "GIT_CONFIG_KEY_2": "credential.https://github.com.helper",
-           "GIT_CONFIG_VALUE_2": "!/opt/homebrew/bin/gh auth git-credential"}  # why tickets wait (for Jarvis to show)
+           "GIT_CONFIG_VALUE_2": f"!{_GH_BIN} auth git-credential"}  # why tickets wait (for Jarvis to show)
 PENDING = STATE / "pending_results.json"      # board writes that failed (e.g. GitHub rate limit); retried
 REQUEUED = STATE / "requeued_after_restart.json"   # ref -> times put back in the queue after a restart
 WRITE_TRIES = (0, 10, 30)                     # seconds to wait before each try of a board write
@@ -697,7 +699,8 @@ class Runner:
             if t.ref in pending:
                 continue                      # its result is saved; _flush_pending writes it
             w = alive.get(t.ref)
-            if w and (_pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", "")))):
+            same_host = (w.get("host", NODE_NAME) == NODE_NAME) if w else False
+            if w and same_host and (_pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", "")))):
                 self._adopt(t, w)             # still running (or finished meanwhile): carry on with it
                 continue
             n = counts.get(t.ref, 0) + 1
@@ -1033,6 +1036,7 @@ class Runner:
                     handle = WorkerProc(proc.pid, proc)
                     _set_worker(card.ref, {"pid": proc.pid, "project": card.project, "log": str(path),
                                            "offset": offset, "attempt": attempt, "started": time.time(),
+                                           "host": NODE_NAME,
                                            "worktrees": [[str(a), str(b)] for a, b in worktrees]})
                 self.procs[card.ref] = handle
                 async for line, replayed in _follow(path, offset, handle, replay_until):

@@ -8,6 +8,7 @@ The tools hold the Notion token and the Telegram session; Claude only sees resul
 import asyncio
 import contextlib
 import logging
+import shutil
 import time
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -15,8 +16,8 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, coremem, grants, memory, origin
-from .config import DEV, PROJECTS, SHOTS, TOOLS_PORT, reload_projects
+from . import board, cluster, coremem, grants, memory, origin
+from .config import DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, reload_projects
 from .mac import MacWorker, run_quick
 
 log = logging.getLogger("jarvis.tools")
@@ -24,6 +25,10 @@ CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 EDITOR = "Antigravity IDE"
 GROUP_PROJECT = "Taxi App"   # the one board people in groups may ask about
 MAC_WAIT = {"Call": 25, "Telegram": 60}   # seconds mac_task waits for a result, then goes on in the background
+
+
+def _mac_offline() -> str:
+    return f"Mac is currently offline (Jarvis is running on {NODE_NAME})."
 
 
 class Hooks:
@@ -50,9 +55,16 @@ hooks = Hooks()
 async def take_screenshot(url: str = "") -> Path:
     path = SHOTS / f"shot_{int(time.time())}.png"
     if url:
-        cmd = [CHROME, "--headless=new", "--hide-scrollbars", "--window-size=1440,900",
+        chrome = CHROME if Path(CHROME).exists() else (
+            shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+        )
+        if not chrome:
+            raise RuntimeError("Headless Chrome/Chromium is not installed on this node.")
+        cmd = [chrome, "--headless=new", "--hide-scrollbars", "--window-size=1440,900",
                f"--screenshot={path}", url]
     else:
+        if not IS_MAC:
+            raise RuntimeError(_mac_offline())
         cmd = ["screencapture", "-x", str(path)]
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL,
                                                 stderr=asyncio.subprocess.PIPE)
@@ -371,6 +383,8 @@ def make_server(source: str) -> MCPServer:
         """Open a project in Antigravity (Sanjar's editor) on the Mac, right away, no ticket needed.
         path: optional file or subfolder inside the project, e.g. "docs/PLAN.md"; empty = the
         project's folder(s)."""
+        if not IS_MAC:
+            return _mac_offline()
         return await open_in_editor(project, path)
 
     @server.tool()
@@ -411,6 +425,8 @@ def make_server(source: str) -> MCPServer:
     async def lock_mac() -> str:
         """Lock the Mac for real: the login window comes up and only Sanjar's password opens it (not display
         sleep, which may not ask for a password). Use this whenever he says lock the Mac / the screen."""
+        if not IS_MAC:
+            return _mac_offline()
         from . import guard
         return "Locked the Mac." if await asyncio.to_thread(guard.lock_screen) else "Couldn't lock the Mac."
 
@@ -420,6 +436,8 @@ def make_server(source: str) -> MCPServer:
         instant things like volume, open/quit an app, play/pause music, battery,
         what's running. language: "shell" or "applescript". Anything with several steps, the
         screen, or unknown apps -> mac_task. Same safety rules as mac_task."""
+        if not IS_MAC:
+            return _mac_offline()
         log.info("run_on_mac (%s): %s", language, script[:200])
         return await run_quick(script, language)
 
@@ -441,6 +459,8 @@ def make_server(source: str) -> MCPServer:
         worker sees the Telegram app only by screen, with Sanjar's accounts and yours in it.
         Waits a little for the result; a longer task finishes in the background and its
         result comes to Sanjar where he asked (the app chat or Telegram), and to you as an [UPDATE]."""
+        if not IS_MAC:
+            return _mac_offline()
         busy = hooks.mac.current
         job = asyncio.create_task(hooks.mac.run(task, sanjar_words, origin.from_ctx(ctx).get("chat", "")))
         done, _ = await asyncio.wait({job}, timeout=MAC_WAIT[source])
@@ -459,6 +479,8 @@ def make_server(source: str) -> MCPServer:
         """The Mac guard: when Sanjar says "guard" (he's leaving the Mac), arm it; while it's on, anyone
         touching the Mac gets photographed and he's alerted on Telegram. It never turns on by itself.
         action: "on", "off", "status", or "test" (take a camera photo now and send it)."""
+        if not IS_MAC or hooks.guard is None:
+            return _mac_offline()
         action = action.strip().lower()
         if action == "on":
             return hooks.guard.arm()
@@ -619,15 +641,25 @@ def make_server(source: str) -> MCPServer:
     @server.tool()
     async def mac_progress() -> str:
         """What the Mac worker is doing now, or did last: its task, last steps and result."""
+        if not IS_MAC or hooks.mac is None:
+            return _mac_offline()
         return hooks.mac.progress()
 
     @server.tool()
     async def stop_mac_task(forget: bool = False) -> str:
         """Stop the Mac task that's running. forget=True also clears its memory of earlier Mac tasks."""
+        if not IS_MAC or hooks.mac is None:
+            return _mac_offline()
         stopped = hooks.mac.stop()
         if forget:
             hooks.mac.forget()
         return ("Stopped it." if stopped else "No Mac task was running.") + (" Memory cleared." if forget else "")
+
+    @server.tool()
+    async def ask_server(server: str, question: str) -> str:
+        """Ask the always-on Node Agent on a remote server ("andijon" or "namangan") a read-only question
+        about its system state, disk/RAM/GPU, Docker containers, logs, running services, or failover lease."""
+        return await cluster.ask_server(server, question)
 
     return server
 

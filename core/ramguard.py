@@ -14,18 +14,19 @@ start. One worker may always run, so the queue can't stall, and running workers 
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from .paths import VAR
 
 NORMAL = 1                 # kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical
 LEVELS = {1: "normal", 2: "warning", 4: "critical"}
-RESERVE_MB = 1024          # always left for macOS, Jarvis itself and the Claude brains
-WORKER_MB = 450            # a worker's size when none runs to measure (Claude worker + its tools)
+RESERVE_MB = 1024          # always left for OS, Jarvis itself and the brains
+WORKER_MB = 450            # a worker's size when none runs to measure (worker + its tools)
 MIN_WORKER_MB = 300
 HEAVY_MB = 1500            # extra headroom while a heavy job holds var/heavy.lock
 SWAP_FULL = 0.9            # swap this full counts like "warning"
-LOW_FREE_PCT = 25          # "warning" from the kernel only counts when macOS's free percentage is below this
+LOW_FREE_PCT = 25          # "warning" from the kernel only counts when free percentage is below this
 TOTAL_MB = int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1024 * 1024))
 HEAVY_LOCK = VAR / "heavy.lock"
 
@@ -37,8 +38,33 @@ def _run(*cmd: str) -> str:
         return ""
 
 
+def _linux_meminfo(meminfo: str | None = None) -> dict[str, int]:
+    """Parse /proc/meminfo values in kB."""
+    if meminfo is None:
+        try:
+            meminfo = Path("/proc/meminfo").read_text()
+        except OSError:
+            return {}
+    out: dict[str, int] = {}
+    for line in meminfo.splitlines():
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        m = re.search(r"(\d+)", v)
+        if m:
+            out[k.strip()] = int(m.group(1))
+    return out
+
+
 def available_mb(vm: str | None = None) -> int | None:
-    """Memory that can be had without swapping much: free + inactive + speculative + purgeable."""
+    """Memory that can be had without swapping much."""
+    if vm is None and sys.platform != "darwin":
+        info = _linux_meminfo()
+        if "MemAvailable" in info:
+            return info["MemAvailable"] // 1024
+        if "MemFree" in info:
+            return (info["MemFree"] + info.get("Cached", 0) + info.get("Buffers", 0)) // 1024
+        return None
     vm = _run("vm_stat") if vm is None else vm
     page = re.search(r"page size of (\d+) bytes", vm)
     if not page:
@@ -87,16 +113,28 @@ def heavy_running() -> bool:
 
 
 def snapshot(worker_pids: list[int] | None = None) -> dict:
+    sizes = [m for m in tree_mb(worker_pids or []) if m > 0]
+    worker_mb = max(MIN_WORKER_MB, sum(sizes) // len(sizes)) if sizes else WORKER_MB
+    if sys.platform != "darwin":
+        info = _linux_meminfo()
+        avail = available_mb()
+        total = info.get("MemTotal", TOTAL_MB * 1024) // 1024
+        pct = int(avail * 100 // total) if avail is not None and total else None
+        swap_total = info.get("SwapTotal", 0) / 1024.0
+        swap_free = info.get("SwapFree", 0) / 1024.0
+        swap_used = max(0.0, swap_total - swap_free)
+        level = 4 if (pct is not None and pct < 5) else 2 if (pct is not None and pct < LOW_FREE_PCT) else NORMAL
+        return {"level": level, "free_pct": pct, "swap_total_mb": swap_total, "swap_used_mb": swap_used,
+                "available_mb": avail, "worker_mb": worker_mb, "heavy": heavy_running()}
     level = _run("sysctl", "-n", "kern.memorystatus_vm_pressure_level").strip()
     free = re.search(r"free percentage:\s*(\d+)%", _run("memory_pressure", "-Q"))
     swap = re.search(r"total = ([\d.]+)M\s+used = ([\d.]+)M", _run("sysctl", "-n", "vm.swapusage"))
-    sizes = [m for m in tree_mb(worker_pids or []) if m > 0]
     return {"level": int(level) if level.isdigit() else None,
             "free_pct": int(free.group(1)) if free else None,
             "swap_total_mb": float(swap.group(1)) if swap else None,
             "swap_used_mb": float(swap.group(2)) if swap else None,
             "available_mb": available_mb(),
-            "worker_mb": max(MIN_WORKER_MB, sum(sizes) // len(sizes)) if sizes else WORKER_MB,
+            "worker_mb": worker_mb,
             "heavy": heavy_running()}
 
 

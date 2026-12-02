@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import socket
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -11,7 +12,15 @@ from dotenv import load_dotenv
 from .paths import VAR                   # everything made while running (not in git); tests get a temporary one
 
 HERE = Path(__file__).parent.parent      # the jarvis folder
-SESSION = VAR / "jarvis"                 # Telegram login of the Jarvis account (.session)
+IS_MAC = sys.platform == "darwin"
+NODE_NAME = (
+    os.environ.get("JARVIS_NODE_NAME", "").strip().lower()
+    or ("mac" if IS_MAC else socket.gethostname().split(".")[0].split("-")[0].lower())
+)
+SESSION_NAME = os.environ.get("JARVIS_SESSION_NAME", "").strip() or (
+    "jarvis" if NODE_NAME == "mac" else f"jarvis_{NODE_NAME}"
+)
+SESSION = VAR / SESSION_NAME             # Telegram login of this host's Jarvis account (.session)
 load_dotenv(HERE / ".env")
 
 # IPv6 to Google here takes 1-10 s and times out the Gemini handshake; IPv4 takes 0.1 s
@@ -144,6 +153,8 @@ GIT_FLOW = """When your ticket changes code in a git repo:
 - Do the work on your own branch, not directly on `dev` or main. When it's finished and its tests
   pass, merge your branch into the project's `dev` branch yourself and push `dev` if the repo has a
   remote — no need to ask. Create `dev` from the default branch (main/master) if it doesn't exist.
+  Once your branch is merged into `dev` (and pushed), delete your branch locally (`git branch -d <branch>`)
+  and on the remote if you pushed it (`git push origin --delete <branch>`).
 - Never ask Sanjar before merging into `dev`, and never wait for someone else to merge into `dev`:
   if your next step needs something in `dev`, merge it yourself and carry on.
 - `dev` is where finished work collects so Sanjar can test it all together. Never touch main/master

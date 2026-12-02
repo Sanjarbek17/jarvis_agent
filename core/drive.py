@@ -16,6 +16,7 @@ an edited copy as a new Doc; the brain can also do an in-place edit in Chrome wi
 import asyncio
 import json
 import logging
+import shutil
 
 log = logging.getLogger("jarvis.drive")
 MODEL = "claude-sonnet-5-5"          # quick and good at documents; the brain on Opus decides what to ask
@@ -77,6 +78,8 @@ async def run(task: str, words: str = "", share: bool = False, timeout: float = 
 
 
 async def _run_once(task: str, words: str, share: bool, timeout: float, prompt: str = "", model: str = MODEL) -> str:
+    if not shutil.which("claude"):
+        return "Google Drive helper is unavailable on this host (requires Claude CLI)."
     proc = await asyncio.create_subprocess_exec(*command(task, words, share, prompt, model), stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     try:

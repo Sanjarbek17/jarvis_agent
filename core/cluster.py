@@ -1,0 +1,648 @@
+"""3-tier Jarvis failover cluster (Mac -> Andijon -> Namangan), state sync, and server query client.
+
+Priority order:
+  1. mac      (Primary)
+  2. andijon  (Failover 1)
+  3. namangan (Failover 2)
+
+Split-brain prevention:
+  - Only one node holds the active lease at a time.
+  - Standby nodes (Andijon / Namangan) only promote when higher-priority heartbeats expire (> LEASE_TTL)
+    AND the node itself confirms internet reachability (api.telegram.org).
+  - Before Mac (or Andijon during failback) starts Jarvis, acquire_before_start() waits for internet,
+    tells any reachable standby nodes to /cluster/yield (stopping their Jarvis + app tunnel cleanly),
+    and pulls any newer var/ state generated while Mac was offline.
+  - While running, heartbeat_loop() monitors wall-clock jumps (laptop sleep): if wake detects the
+    lease window may have expired or a peer reports another active holder, it triggers shutdown so
+    the supervisor cleanly runs failback via acquire_before_start().
+"""
+import asyncio
+import contextlib
+import hashlib
+import hmac
+import io
+import json
+import logging
+import os
+import sqlite3
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+from typing import Awaitable, Callable
+
+import httpx
+
+from .config import HERE, IS_MAC, NODE_NAME, STATE
+from .paths import VAR
+
+log = logging.getLogger("jarvis.cluster")
+
+TIERS: dict[str, int] = {"mac": 1, "andijon": 2, "namangan": 3}
+DEFAULT_URLS: dict[str, str] = {
+    "andijon": "https://node-andijon.sanjarbek17.uz",
+    "namangan": "https://node-namangan.sanjarbek17.uz",
+}
+
+LEASE_TTL = int(os.environ.get("JARVIS_LEASE_TTL", "120"))
+HEARTBEAT_EVERY = int(os.environ.get("JARVIS_HEARTBEAT_EVERY", "35"))
+SLEEP_CHECK_EVERY = 5
+YIELD_HOLD = 35
+REQUEST_TIMEOUT = 15.0
+SYNC_TIMEOUT = 60.0
+
+LEASE_FILE = STATE / "cluster_lease.json"
+LOCAL_FILE = STATE / "cluster_local.json"
+
+FILE_BUCKETS = ("app_files", "app_images", "inbox", "expense_files")
+FLATMATES_DIRS = (
+    "flatmates_out",
+    "flatmates_owner_asks",
+    "flatmates_pins",
+    "flatmates_edits",
+    "flatmates_proofs",
+    "flatmates_deletes",
+)
+SYNC_EXCLUDE_STATE_DIRS = set(FILE_BUCKETS) | {"answering", "mac"}
+SYNC_EXCLUDE_STATE_FILES = {
+    "sessions.json",
+    "mac_session.json",
+    "guard.json",
+    "automation_input",
+    "runner_heartbeat",
+    "runner_status.json",
+    "workers.json",
+    "cluster_lease.json",
+    "cluster_local.json",
+    "boards.db",
+    "boards.db-wal",
+    "boards.db-shm",
+    "board.db",
+    "chat.db",
+}
+
+
+SYNC_EXCLUDE_SUFFIXES = (".tmp", ".lock", ".session", ".session-journal", ".session-wal", ".session-shm")
+
+
+def _is_excluded_state_file(rel: Path) -> bool:
+    name = rel.name
+    if name.startswith(".") or any(name.endswith(sfx) for sfx in SYNC_EXCLUDE_SUFFIXES):
+        return True
+    return len(rel.parts) == 1 and name in SYNC_EXCLUDE_STATE_FILES
+
+
+def tier_of(node: str | None = None) -> int:
+    return TIERS.get((node or NODE_NAME).lower(), 99)
+
+
+def cluster_token() -> str:
+    return os.environ.get("JARVIS_CLUSTER_TOKEN", "").strip()
+
+
+def node_urls() -> dict[str, str]:
+    urls = dict(DEFAULT_URLS)
+    if u := os.environ.get("JARVIS_ANDIJON_URL", "").strip():
+        urls["andijon"] = u.rstrip("/")
+    if u := os.environ.get("JARVIS_NAMANGAN_URL", "").strip():
+        urls["namangan"] = u.rstrip("/")
+    if raw := os.environ.get("JARVIS_NODE_URLS", "").strip():
+        with contextlib.suppress(json.JSONDecodeError, TypeError):
+            for k, v in json.loads(raw).items():
+                if v:
+                    urls[k.lower()] = str(v).rstrip("/")
+    return urls
+
+
+def lower_peers(node: str | None = None) -> list[tuple[str, str]]:
+    """Server peers strictly lower priority than `node`."""
+    my_tier = tier_of(node)
+    urls = node_urls()
+    return [(n, urls[n]) for n in ("andijon", "namangan") if TIERS[n] > my_tier and n in urls]
+
+
+def auth_headers() -> dict[str, str]:
+    tok = cluster_token()
+    return {"Authorization": f"Bearer {tok}"} if tok else {}
+
+
+def verify_bearer(auth_header: str) -> bool:
+    expected = cluster_token()
+    if not expected:
+        return False
+    prefix = "Bearer "
+    if not auth_header.startswith(prefix):
+        return False
+    return hmac.compare_digest(auth_header[len(prefix):].strip(), expected)
+
+
+def _read_json(path: Path, default: dict) -> dict:
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else dict(default)
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return dict(default)
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(path)
+
+
+def default_lease() -> dict:
+    return {
+        "last_seen": {"mac": 0.0, "andijon": 0.0, "namangan": 0.0},
+        "active_holder": "",
+        "state_seq": 0,
+        "state_ts": 0.0,
+        "server_authored_ts": 0.0,
+        "yield_until": 0.0,
+    }
+
+
+def load_lease() -> dict:
+    d = default_lease()
+    raw = _read_json(LEASE_FILE, {})
+    for k in d:
+        if k in raw:
+            d[k] = raw[k]
+    return d
+
+
+def save_lease(data: dict) -> None:
+    _write_json(LEASE_FILE, data)
+
+
+def load_local_meta() -> dict:
+    return _read_json(LOCAL_FILE, {"last_active_ts": 0.0, "last_sync_sha": "", "seq": 0})
+
+
+def save_local_meta(data: dict) -> None:
+    _write_json(LOCAL_FILE, data)
+
+
+async def check_internet(timeout: float = 4.0) -> bool:
+    """True if this host can reach Telegram (or public internet)."""
+    for host, port in (("api.telegram.org", 443), ("1.1.1.1", 443)):
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def _add_path(tar: tarfile.TarFile, src: Path, arcname: str, hasher=None) -> None:
+    try:
+        tar.add(src, arcname=arcname, recursive=False)
+        if hasher is not None:
+            hasher.update(arcname.encode() + b"\0")
+            hasher.update(src.read_bytes())
+    except OSError as e:
+        log.warning("cluster pack skipped %s: %s", src, e)
+
+
+def pack_state(seq: int = 0, state_ts: float | None = None) -> tuple[bytes, str]:
+    """Create a compressed tar.gz of hot state (safe SQLite backup for boards.db) + content sha256."""
+    ts = state_ts if state_ts is not None else time.time()
+    buf = io.BytesIO()
+    content_hasher = hashlib.sha256()
+    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=3) as tar:
+        meta = json.dumps({"from": NODE_NAME, "tier": tier_of(), "ts": ts, "seq": seq}).encode()
+        ti = tarfile.TarInfo("_cluster_meta.json")
+        ti.size = len(meta)
+        ti.mtime = int(ts)
+        tar.addfile(ti, io.BytesIO(meta))
+
+        boards_db = STATE / "boards.db"
+        if boards_db.exists():
+            with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+                snap_path = Path(tmp.name)
+            try:
+                src_con = sqlite3.connect(f"file:{boards_db}?mode=ro", uri=True, timeout=10)
+                dst_con = sqlite3.connect(snap_path)
+                try:
+                    src_con.backup(dst_con)
+                finally:
+                    dst_con.close()
+                    src_con.close()
+                _add_path(tar, snap_path, "state/boards.db", content_hasher)
+            except Exception as e:
+                log.warning("cluster pack boards.db backup failed: %s", e)
+            finally:
+                snap_path.unlink(missing_ok=True)
+
+        if STATE.exists():
+            for root, dirs, files in os.walk(STATE):
+                rel_dir = Path(root).relative_to(STATE)
+                if rel_dir == Path("."):
+                    dirs[:] = sorted(d for d in dirs if d not in SYNC_EXCLUDE_STATE_DIRS and not d.startswith("."))
+                else:
+                    dirs.sort()
+                for fname in sorted(files):
+                    fpath = Path(root) / fname
+                    rel_item = fpath.relative_to(STATE)
+                    if _is_excluded_state_file(rel_item):
+                        continue
+                    arc = str(Path("state") / rel_item)
+                    _add_path(tar, fpath, arc, content_hasher)
+
+        for dname in FLATMATES_DIRS:
+            dpath = VAR / dname
+            if dpath.is_dir():
+                for item in sorted(dpath.rglob("*")):
+                    if item.is_file() and not item.name.endswith(".tmp"):
+                        _add_path(tar, item, str(Path("var") / dname / item.relative_to(dpath)), content_hasher)
+
+        for cfg_name in ("projects.json", "rules.md"):
+            cfg = HERE / "config" / cfg_name
+            if cfg.is_file():
+                _add_path(tar, cfg, f"config/{cfg_name}", content_hasher)
+
+    return buf.getvalue(), content_hasher.hexdigest()
+
+
+def _safe_extract_member(member: tarfile.TarInfo, dest_dir: Path) -> Path | None:
+    if member.islnk() or member.issym() or not member.isfile():
+        return None
+    rel = Path(member.name)
+    if rel.is_absolute() or ".." in rel.parts:
+        return None
+    return dest_dir / rel
+
+
+def unpack_state(blob: bytes) -> dict:
+    """Extract hot state archive atomically into local VAR/STATE/config. Returns _cluster_meta dict."""
+    meta: dict = {}
+    with tempfile.TemporaryDirectory(prefix="jarvis-sync-") as td:
+        tmp_root = Path(td)
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+            for member in tar.getmembers():
+                target = _safe_extract_member(member, tmp_root)
+                if target is None:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                f = tar.extractfile(member)
+                if f is not None:
+                    target.write_bytes(f.read())
+
+        meta_file = tmp_root / "_cluster_meta.json"
+        if meta_file.exists():
+            with contextlib.suppress(Exception):
+                meta = json.loads(meta_file.read_text())
+
+        src_state = tmp_root / "state"
+        if src_state.is_dir():
+            # Restore boards.db cleanly (drop stale WAL/SHM before atomic replace)
+            src_db = src_state / "boards.db"
+            if src_db.is_file():
+                dst_db = STATE / "boards.db"
+                dst_db.parent.mkdir(parents=True, exist_ok=True)
+                tmp_db = STATE / ".boards.db.sync.tmp"
+                tmp_db.write_bytes(src_db.read_bytes())
+                (STATE / "boards.db-wal").unlink(missing_ok=True)
+                (STATE / "boards.db-shm").unlink(missing_ok=True)
+                tmp_db.replace(dst_db)
+                with contextlib.suppress(Exception):
+                    from . import localboard
+                    localboard._ready.clear()
+
+            for item in src_state.rglob("*"):
+                if not item.is_file():
+                    continue
+                rel = item.relative_to(src_state)
+                if rel == Path("boards.db") or _is_excluded_state_file(rel):
+                    continue
+                if rel.parts[0] in SYNC_EXCLUDE_STATE_DIRS:
+                    continue
+                dst = STATE / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(f".{dst.name}.sync.tmp")
+                tmp.write_bytes(item.read_bytes())
+                tmp.replace(dst)
+
+        src_var = tmp_root / "var"
+        if src_var.is_dir():
+            for dname in FLATMATES_DIRS:
+                sd = src_var / dname
+                if sd.is_dir():
+                    for item in sd.rglob("*"):
+                        if item.is_file():
+                            dst = VAR / dname / item.relative_to(sd)
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            tmp = dst.with_name(f".{dst.name}.sync.tmp")
+                            tmp.write_bytes(item.read_bytes())
+                            tmp.replace(dst)
+
+        src_cfg = tmp_root / "config"
+        if src_cfg.is_dir():
+            for cfg_name in ("projects.json", "rules.md"):
+                sc = src_cfg / cfg_name
+                if sc.is_file():
+                    dst = HERE / "config" / cfg_name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = dst.with_name(f".{dst.name}.sync.tmp")
+                    tmp.write_bytes(sc.read_bytes())
+                    tmp.replace(dst)
+    return meta
+
+
+def file_manifest() -> dict[str, list[int]]:
+    """Return {bucket/relpath: [size, mtime_int]} for media/inbox buckets."""
+    out: dict[str, list[int]] = {}
+    for bucket in FILE_BUCKETS:
+        bdir = STATE / bucket
+        if not bdir.is_dir():
+            continue
+        for item in bdir.rglob("*"):
+            if item.is_file() and not item.name.startswith(".") and not item.name.endswith(".tmp"):
+                st = item.stat()
+                key = f"{bucket}/{item.relative_to(bdir).as_posix()}"
+                out[key] = [st.st_size, int(st.st_mtime)]
+    return out
+
+
+def diff_manifest(local: dict[str, list[int]], remote: dict[str, list[int]]) -> list[str]:
+    """Files present locally that are missing or newer on remote."""
+    need = []
+    for rel, (sz, mt) in sorted(local.items()):
+        r = remote.get(rel)
+        if not r or r[0] != sz or mt > r[1] + 2:
+            need.append(rel)
+    return need
+
+
+def pack_files(relpaths: list[str], max_bytes: int = 8 * 1024 * 1024) -> list[bytes]:
+    """Pack selected bucket relpaths into bounded tar.gz chunks."""
+    chunks: list[bytes] = []
+    buf = io.BytesIO()
+    tar = tarfile.open(fileobj=buf, mode="w:gz", compresslevel=1)
+    cur_size = 0
+    for rel in relpaths:
+        parts = Path(rel).parts
+        if not parts or parts[0] not in FILE_BUCKETS or ".." in parts:
+            continue
+        src = STATE / rel
+        if not src.is_file():
+            continue
+        st = src.stat()
+        if cur_size > 0 and cur_size + st.st_size > max_bytes:
+            tar.close()
+            chunks.append(buf.getvalue())
+            buf = io.BytesIO()
+            tar = tarfile.open(fileobj=buf, mode="w:gz", compresslevel=1)
+            cur_size = 0
+        _add_path(tar, src, rel)
+        cur_size += st.st_size
+    tar.close()
+    if cur_size > 0:
+        chunks.append(buf.getvalue())
+    return chunks
+
+
+def unpack_files(blob: bytes) -> int:
+    """Extract media/inbox files safely into STATE."""
+    count = 0
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+        for member in tar.getmembers():
+            rel = Path(member.name)
+            if not member.isfile() or rel.is_absolute() or ".." in rel.parts:
+                continue
+            if not rel.parts or rel.parts[0] not in FILE_BUCKETS:
+                continue
+            f = tar.extractfile(member)
+            if f is None:
+                continue
+            dst = STATE / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(f".{dst.name}.sync.tmp")
+            tmp.write_bytes(f.read())
+            tmp.replace(dst)
+            if member.mtime:
+                with contextlib.suppress(OSError):
+                    os.utime(dst, (member.mtime, member.mtime))
+            count += 1
+    return count
+
+
+async def sync_files_to(client: httpx.AsyncClient, base_url: str, headers: dict[str, str]) -> int:
+    """Push any missing/newer bucket files to a peer node. Returns count uploaded."""
+    r = await client.get(f"{base_url}/cluster/files/manifest", headers=headers, timeout=REQUEST_TIMEOUT)
+    r.raise_for_status()
+    remote_manifest = r.json().get("files", {})
+    missing = diff_manifest(file_manifest(), remote_manifest)
+    if not missing:
+        return 0
+    for chunk in await asyncio.to_thread(pack_files, missing):
+        up = await client.post(f"{base_url}/cluster/files/upload", content=chunk,
+                               headers={**headers, "Content-Type": "application/gzip"}, timeout=SYNC_TIMEOUT)
+        up.raise_for_status()
+    return len(missing)
+
+
+async def pull_files_from(client: httpx.AsyncClient, base_url: str, headers: dict[str, str]) -> int:
+    """Pull missing/newer bucket files from a peer node during failback."""
+    r = await client.get(f"{base_url}/cluster/files/manifest", headers=headers, timeout=REQUEST_TIMEOUT)
+    r.raise_for_status()
+    remote_manifest = r.json().get("files", {})
+    needed = diff_manifest(remote_manifest, file_manifest())
+    if not needed:
+        return 0
+    pulled = 0
+    for i in range(0, len(needed), 50):
+        batch = needed[i:i + 50]
+        resp = await client.post(f"{base_url}/cluster/files/pull", json={"files": batch},
+                                 headers=headers, timeout=SYNC_TIMEOUT)
+        resp.raise_for_status()
+        if resp.content:
+            pulled += await asyncio.to_thread(unpack_files, resp.content)
+    return pulled
+
+
+async def push_heartbeat_and_state(client: httpx.AsyncClient, base_url: str, blob: bytes,
+                                   seq: int, state_ts: float, sync_files: bool = False) -> dict:
+    headers = auth_headers()
+    payload = {"holder": NODE_NAME, "tier": tier_of(), "ts": time.time(), "seq": seq, "state_ts": state_ts}
+    r = await client.post(f"{base_url}/cluster/heartbeat", json=payload, headers=headers, timeout=REQUEST_TIMEOUT)
+    r.raise_for_status()
+    res = r.json()
+    if res.get("need_yield"):
+        return res
+    if blob:
+        sr = await client.post(f"{base_url}/cluster/sync", content=blob,
+                               headers={**headers, "Content-Type": "application/gzip",
+                                        "X-Cluster-Holder": NODE_NAME, "X-Cluster-Tier": str(tier_of())},
+                               timeout=SYNC_TIMEOUT)
+        sr.raise_for_status()
+    if sync_files:
+        with contextlib.suppress(Exception):
+            await sync_files_to(client, base_url, headers)
+    return res
+
+
+async def acquire_before_start() -> str:
+    """Run before Jarvis connects to Telegram/appserver on primary (or higher-tier) start.
+    Returns the previous holder name if state was recovered from a failover node, else ''."""
+    peers = lower_peers(NODE_NAME)
+    if not peers or not cluster_token():
+        return ""
+    if IS_MAC:
+        while not await check_internet():
+            log.warning("cluster: waiting for internet before starting Jarvis on Mac (split-brain guard)")
+            await asyncio.sleep(5)
+
+    headers = auth_headers()
+    local_meta = load_local_meta()
+    local_ts = float(local_meta.get("last_active_ts") or 0.0)
+    best_url, best_name, best_ts, best_seq = "", "", local_ts, 0
+    any_reachable = False
+
+    async with httpx.AsyncClient() as client:
+        for attempt in range(3):
+            statuses: dict[str, dict] = {}
+            for name, url in peers:
+                try:
+                    resp = await client.get(f"{url}/cluster/status", headers=headers, timeout=REQUEST_TIMEOUT)
+                    resp.raise_for_status()
+                    statuses[name] = resp.json()
+                    any_reachable = True
+                except Exception as e:
+                    log.debug("cluster status %s failed: %s", name, e)
+            if any_reachable or attempt == 2:
+                break
+            await asyncio.sleep(2)
+
+        if not any_reachable:
+            log.warning("cluster: failover servers unreachable while internet is up; starting %s locally", NODE_NAME)
+            save_local_meta({**local_meta, "last_active_ts": time.time()})
+            return ""
+
+        for name, url in peers:
+            st = statuses.get(name)
+            if not st:
+                continue
+            if st.get("jarvis_running") or st.get("active_holder") == name:
+                try:
+                    yr = await client.post(f"{url}/cluster/yield",
+                                           json={"requester": NODE_NAME, "tier": tier_of()},
+                                           headers=headers, timeout=30.0)
+                    yr.raise_for_status()
+                    ydata = yr.json()
+                    log.info("cluster: yielded %s (was_active=%s, state_ts=%.1f)", name, ydata.get("was_active"), ydata.get("state_ts", 0))
+                    st = {**st, **ydata}
+                except Exception as e:
+                    log.warning("cluster: yield on %s failed: %s", name, e)
+            sts = float(st.get("server_authored_ts") or 0.0)
+            sseq = int(st.get("state_seq") or 0)
+            if sts > best_ts and (st.get("was_active") or sts > local_ts):
+                best_ts, best_seq, best_url, best_name = sts, sseq, url, name
+
+        if best_url:
+            try:
+                sr = await client.get(f"{best_url}/cluster/state", headers=headers, timeout=SYNC_TIMEOUT)
+                sr.raise_for_status()
+                meta = await asyncio.to_thread(unpack_state, sr.content)
+                await pull_files_from(client, best_url, headers)
+                log.info("cluster: recovered state from %s (seq=%s)", best_name, meta.get("seq"))
+            except Exception:
+                log.exception("cluster: failed to pull state from %s", best_name)
+                best_name = ""
+
+        # Send initial heartbeat so standby nodes register our active lease immediately
+        now = time.time()
+        seq = max(int(local_meta.get("seq") or 0), best_seq) + 1
+        blob, _ = await asyncio.to_thread(pack_state, seq, now)
+        for name, url in peers:
+            with contextlib.suppress(Exception):
+                await push_heartbeat_and_state(client, url, blob, seq, now, sync_files=False)
+        save_local_meta({"last_active_ts": now, "seq": seq, "last_sync_sha": ""})
+
+    return best_name
+
+
+async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> None:
+    """Keep standby peers updated with heartbeats and var/ state, and detect Mac sleep / yield."""
+    peers = lower_peers(NODE_NAME)
+    if not peers or not cluster_token():
+        return
+    last_wall = time.time()
+    last_confirmed_hb = time.time()
+    last_hb_sent = 0.0
+    last_files_sync = 0.0
+    local_meta = load_local_meta()
+    seq = int(local_meta.get("seq") or 0)
+
+    async with httpx.AsyncClient() as client:
+        while True:
+            await asyncio.sleep(SLEEP_CHECK_EVERY)
+            now = time.time()
+            wall_jump = now - last_wall
+            last_wall = now
+
+            if wall_jump > 25:
+                log.warning("cluster: detected system sleep/pause jump of %.0fs", wall_jump)
+                if now - last_confirmed_hb > LEASE_TTL - 20:
+                    await on_lease_lost(f"woke after {wall_jump:.0f}s pause; re-acquiring cluster lease safely")
+                    return
+
+            if now - last_hb_sent < HEARTBEAT_EVERY and wall_jump <= 25:
+                continue
+
+            seq += 1
+            sync_files_now = (now - last_files_sync) >= 5 * 60
+            blob, sha = await asyncio.to_thread(pack_state, seq, now)
+            send_blob = blob if sha != local_meta.get("last_sync_sha") else b""
+            any_ok = False
+            for name, url in peers:
+                try:
+                    res = await push_heartbeat_and_state(client, url, send_blob, seq, now, sync_files=sync_files_now)
+                    if res.get("need_yield"):
+                        holder = res.get("active_holder") or name
+                        await on_lease_lost(f"failover node {holder} is currently active; yielding for clean handback")
+                        return
+                    any_ok = True
+                except Exception as e:
+                    log.debug("cluster heartbeat to %s failed: %s", name, e)
+            last_hb_sent = now
+            if any_ok:
+                last_confirmed_hb = now
+                local_meta = {"last_active_ts": now, "seq": seq, "last_sync_sha": sha}
+                save_local_meta(local_meta)
+                if sync_files_now:
+                    last_files_sync = now
+
+
+async def ask_server(server: str, question: str) -> str:
+    """Query an always-on Node Agent (Andijon or Namangan) over HTTPS without SSH."""
+    key = server.strip().lower()
+    urls = node_urls()
+    match = next((n for n in urls if n == key or key in n), None)
+    if not match:
+        return f"Unknown server {server!r}. Available servers: {', '.join(sorted(urls))}."
+    tok = cluster_token()
+    if not tok:
+        return "JARVIS_CLUSTER_TOKEN is not configured in .env."
+    if not question.strip():
+        return "Please provide a question for the server agent."
+    try:
+        async with httpx.AsyncClient() as client:
+            r = await client.post(
+                f"{urls[match]}/ask",
+                json={"question": question.strip()},
+                headers={"Authorization": f"Bearer {tok}"},
+                timeout=130.0,
+            )
+        if r.status_code == 401:
+            return f"Authentication failed when talking to {match} node agent."
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("ok"):
+            return f"{match} agent error: {data.get('error', 'unknown error')}"
+        return data.get("answer") or "(empty answer)"
+    except Exception as e:
+        return f"Couldn't reach {match} node agent ({urls[match]}): {e}"

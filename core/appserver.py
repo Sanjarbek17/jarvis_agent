@@ -87,7 +87,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from . import answering, board, livestats, localboard, macremote
 from .brain import Brain, is_silent
-from .config import PROJECTS, STATE, reload_projects
+from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
 
 log = logging.getLogger("jarvis.app")
@@ -95,7 +95,7 @@ PORT = 8790
 CHATS = STATE / "app_chats"
 IMAGES = STATE / "app_images"          # screenshots and photos shown in app chats (ticket 546d965e)
 IMAGE_MAX_PX = 1280                    # longest side: plenty for a phone, small over mobile data
-_IMAGE_NAME = re.compile(r"^[0-9a-f]{16}\.(jpg|png)$")
+_IMAGE_NAME = re.compile(r"^[0-9a-f]{16}\.(jpg|png|webp|gif)$")
 RELEASES = STATE / "app_release"      # the newest Jarvis APK + latest.json, from scripts/publish_app.py (ticket 50b087e6)
 FILES = STATE / "app_files"            # copies of what send_file.py sends, for the app and the website
 FILE_MAX = 500_000_000                 # bigger ones stay on Telegram only
@@ -475,7 +475,8 @@ def _brain(chat: dict) -> Brain:
         brain = hit[0]
     else:
         brain = Brain("chat")
-        brain.session_id = chat.get("session", "")
+        sessions = chat.get("sessions") or {}
+        brain.session_id = sessions.get(NODE_NAME) or (chat.get("session", "") if NODE_NAME == "mac" else "")
         brain.origin = f"app:{chat['id']}"     # tickets asked here report back here (ticket 799dda33)
     _brains[chat["id"]] = (brain, time.monotonic())
     return brain
@@ -570,7 +571,11 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     if signed_in and msg["text"] != reply:
         msg[OWN] = reply                             # only his signed-in readers get it back (_for_reader)
     chat["messages"].append(msg)
-    chat["session"], chat["updated"] = brain.session_id, time.time()
+    sessions = chat.setdefault("sessions", {})
+    sessions[NODE_NAME] = brain.session_id
+    if NODE_NAME == "mac":
+        chat["session"] = brain.session_id
+    chat["updated"] = time.time()
     save_chat(chat)
     note_reply(chat, msg)
     if shared:
@@ -606,18 +611,42 @@ def _is_image(data: bytes) -> bool:
             or (data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"hevc", b"avif")))
 
 
+def _upload_ext(data: bytes) -> str:
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if data[:4] == b"GIF8":
+        return ".gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return ".jpg"
+
+
 def save_upload(data: bytes) -> str | None:
     """A photo Sanjar attached in the app or website: kept as a JPEG in IMAGES (shown in the chat, read
-    by the brain). None if it isn't an image or macOS can't convert it: only real pictures are kept."""
+    by the brain). None if it isn't an image or can't be saved: only real pictures are kept."""
     if not data or len(data) > UPLOAD_MAX or not _is_image(data):
         return None
     IMAGES.mkdir(parents=True, exist_ok=True)
-    name = uuid.uuid4().hex[:16] + ".jpg"
+    stem = uuid.uuid4().hex[:16]
+    name = stem + ".jpg"
     tmp = IMAGES / f".upload-{name}.bin"
     tmp.write_bytes(data)
     try:
-        subprocess.run(["sips", "-Z", str(IMAGE_MAX_PX), "-s", "format", "jpeg", "-s", "formatOptions", "85",
-                        str(tmp), "--out", str(IMAGES / name)], capture_output=True, timeout=60, check=True)
+        if shutil.which("sips"):
+            subprocess.run(["sips", "-Z", str(IMAGE_MAX_PX), "-s", "format", "jpeg", "-s", "formatOptions", "85",
+                            str(tmp), "--out", str(IMAGES / name)], capture_output=True, timeout=60, check=True)
+        elif shutil.which("ffmpeg"):
+            subprocess.run(["ffmpeg", "-y", "-i", str(tmp), "-vf",
+                            f"scale='min({IMAGE_MAX_PX},iw)':'min({IMAGE_MAX_PX},ih)':force_original_aspect_ratio=decrease",
+                            "-q:v", "4", str(IMAGES / name)], capture_output=True, timeout=60, check=True)
+        else:
+            ext = _upload_ext(data)
+            if ext not in (".jpg", ".png", ".webp", ".gif"):
+                return None
+            name = stem + ext
+            shutil.copyfile(tmp, IMAGES / name)
     except Exception:
         (IMAGES / name).unlink(missing_ok=True)
         return None
@@ -1081,6 +1110,8 @@ def _mac_denied(req):
 async def mac_screen(req: Request):
     if not await _mac_session(req):
         return _mac_denied(req)
+    if not IS_MAC:
+        return JSONResponse({"error": f"Mac is offline (Jarvis is running on {NODE_NAME})."}, status_code=503)
     try:
         width = int(req.query_params.get("w") or 1280)
     except ValueError:
@@ -1096,6 +1127,8 @@ async def mac_screen(req: Request):
 async def mac_input(req: Request):
     if not await _mac_session(req):
         return _mac_denied(req)
+    if not IS_MAC:
+        return JSONResponse({"error": f"Mac is offline (Jarvis is running on {NODE_NAME})."}, status_code=503)
     body = await _json(req)
     if body.get("action") == "wake":
         await macremote.wake()
@@ -1114,6 +1147,11 @@ async def mac_live(ws: WebSocket):
         await ws.close(code=4401 if not _authorized(ws) else 4403)
         return
     await ws.accept()
+    if not IS_MAC:
+        with contextlib.suppress(Exception):
+            await ws.send_text(json.dumps({"t": "error", "error": f"Mac is offline (Jarvis is running on {NODE_NAME})."}))
+            await ws.close(code=4503)
+        return
     log.info("Mac live view opened from %s", _client(ws))
     try:
         width = int(ws.query_params.get("w") or 1024)
@@ -1214,7 +1252,8 @@ async def ticket_view(req: Request):
 
 
 async def health(req: Request):
-    return JSONResponse({"ok": True, "authorized": _authorized(req), "login": True, "public": public(req)})
+    return JSONResponse({"ok": True, "authorized": _authorized(req), "login": True, "public": public(req),
+                         "node": NODE_NAME})
 
 
 async def website(req: Request):
