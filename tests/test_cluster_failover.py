@@ -1,8 +1,11 @@
 """Tests for 3-tier Jarvis failover cluster, Node Agent, and Linux compatibility."""
 import asyncio
+import io
 import json
 import os
 import sqlite3
+import tarfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -462,5 +465,98 @@ def test_sync_files_to_bounds_chunks(tmp_path, monkeypatch):
             sent = await cluster.sync_files_to(c, "http://peer.test", {}, max_chunks=2, chunk_bytes=10)
         assert sent == 2
         assert len(uploads) == 2
+
+    asyncio.run(_run())
+
+
+def test_memory_and_app_release_move_to_bucket_sync(tmp_path, monkeypatch):
+    src_root = tmp_path / "src"
+    _, src_state, _ = _patch_cluster_dirs(monkeypatch, src_root, "mac")
+    (src_state / "memory").mkdir(parents=True)
+    (src_state / "memory" / "items.jsonl").write_text('{"x": 1}\n')
+    (src_state / "app_release").mkdir(parents=True)
+    (src_state / "app_release" / "app.apk").write_bytes(b"APKBYTES")
+    (src_state / "boards_note.txt").write_text("hot")
+
+    blob, _ = cluster.pack_state(seq=1, state_ts=100.0)
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
+        names = set(tf.getnames())
+    assert "state/boards_note.txt" in names
+    assert "state/memory/items.jsonl" not in names
+    assert "state/app_release/app.apk" not in names
+
+    manifest = cluster.file_manifest()
+    assert "memory/items.jsonl" in manifest
+    assert "app_release/app.apk" in manifest
+
+
+def test_slow_heartbeat_http_does_not_trigger_false_sleep_jump(tmp_path, monkeypatch):
+    async def _run():
+        monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+        monkeypatch.setattr(cluster, "node_urls", lambda: {"andijon": "http://andijon.test"})
+        monkeypatch.setattr(cluster, "HEARTBEAT_EVERY", 0)
+        monkeypatch.setattr(cluster, "SLEEP_CHECK_EVERY", 0.01)
+        _patch_cluster_dirs(monkeypatch, tmp_path / "mac", "mac")
+
+        fake_clock = {"t": 1000.0}
+        monkeypatch.setattr(cluster.time, "time", lambda: fake_clock["t"])
+
+        async def _fast_sleep(dt):
+            fake_clock["t"] += 0.01
+
+        monkeypatch.setattr(cluster.asyncio, "sleep", _fast_sleep)
+
+        push_calls = 0
+        lost = []
+
+        async def _slow_push(*a, **kw):
+            nonlocal push_calls
+            push_calls += 1
+            # Simulate a 60s network call during heartbeat: must NOT count as OS sleep!
+            fake_clock["t"] += 60.0
+            if push_calls >= 2:
+                raise asyncio.CancelledError()
+            return {"ok": True, "need_yield": False}
+
+        monkeypatch.setattr(cluster, "push_heartbeat_and_state", _slow_push)
+
+        async def _on_lost(why: str):
+            lost.append(why)
+
+        try:
+            await cluster.heartbeat_loop(_on_lost)
+        except asyncio.CancelledError:
+            pass
+
+        assert push_calls >= 2
+        assert lost == []
+
+    asyncio.run(_run())
+
+
+def test_node_agent_ask_timeout_returns_clean_error(monkeypatch):
+    async def _run():
+        monkeypatch.setattr(node_agent, "ASK_TIMEOUT", 0.05)
+        monkeypatch.setattr(node_agent, "collect_telemetry", AsyncMock(return_value={"node": "namangan"}))
+        monkeypatch.setattr(node_agent, "_find_cli_binary", lambda: ("agy", "/usr/bin/agy"))
+
+        class SlowProc:
+            def __init__(self):
+                self.killed = False
+                self.returncode = None
+
+            async def communicate(self):
+                await asyncio.sleep(5)
+                return b"", b""
+
+            def kill(self):
+                self.killed = True
+
+        proc = SlowProc()
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+        res = await node_agent.answer_question("status?")
+        assert res["ok"] is False
+        assert "timed out" in res["error"].lower()
+        assert proc.killed is True
 
     asyncio.run(_run())
