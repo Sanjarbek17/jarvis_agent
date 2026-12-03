@@ -18,16 +18,19 @@ Also runs a background failover supervisor that promotes this host when all high
 tiers have missed their leases and internet is confirmed reachable.
 """
 import asyncio
+import base64
 import contextlib
 import json
 import logging
 import os
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -46,7 +49,10 @@ if str(HERE) not in sys.path:
 load_dotenv(HERE / ".env")
 
 from core import accounts, cluster  # noqa: E402
-from core.config import NODE_NAME, SESSION, STATE  # noqa: E402
+from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
+from scripts import host_service  # noqa: E402
+
+REMOTE_WORKERS = STATE / "remote_workers.json"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -437,6 +443,317 @@ async def supervisor_tick(ops: ClusterOps) -> str:
     return "unknown-node"
 
 
+def _safe_dev_path(rel: str) -> Path:
+    p = (DEV / rel).resolve()
+    dev_root = DEV.resolve()
+    if p != dev_root and dev_root not in p.parents:
+        raise ValueError(f"Path outside ~/dev rejected: {rel!r}")
+    return p
+
+
+def _git_cmd(repo: Path, *args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
+
+
+def _git_root(folder: Path) -> Path | None:
+    if not folder.exists():
+        return None
+    r = _git_cmd(folder, "rev-parse", "--show-toplevel", timeout=15.0)
+    return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _toolchain_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    home = str(Path.home())
+    gh = shutil.which("gh") or "/usr/bin/gh"
+    sdk = f"{home}/Android/Sdk"
+    env = dict(os.environ)
+    env["ANDROID_HOME"] = sdk
+    env["ANDROID_SDK_ROOT"] = sdk
+    env["PATH"] = f"{home}/flutter/bin:{sdk}/platform-tools:{sdk}/cmdline-tools/latest/bin:{home}/.local/bin:{env.get('PATH', '')}"
+    env.update({
+        "GIT_CONFIG_COUNT": "3",
+        "GIT_CONFIG_KEY_0": "url.https://github.com/.insteadOf",
+        "GIT_CONFIG_VALUE_0": "git@github.com:",
+        "GIT_CONFIG_KEY_1": "credential.https://github.com.helper",
+        "GIT_CONFIG_VALUE_1": "",
+        "GIT_CONFIG_KEY_2": "credential.https://github.com.helper",
+        "GIT_CONFIG_VALUE_2": f"!{gh} auth git-credential",
+    })
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _load_json_dict(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
+def _save_json_dict(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(path)
+
+
+def _remote_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    with contextlib.suppress(ChildProcessError):
+        waited, _ = os.waitpid(pid, os.WNOHANG)
+        if waited == pid:
+            return False
+    stat_file = Path(f"/proc/{pid}/stat")
+    if stat_file.exists():
+        with contextlib.suppress(OSError):
+            txt = stat_file.read_text()
+            rparen = txt.rfind(")")
+            if rparen != -1 and txt[rparen + 2 : rparen + 3] == "Z":
+                return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def worker_prepare(data: dict) -> dict:
+    """Sync GitHub repos to dev branch and optionally create parallel ticket worktrees."""
+    ref = str(data.get("ref") or "").strip()
+    folders = [str(f) for f in (data.get("folders") or []) if str(f).strip()]
+    origins = {str(k): str(v) for k, v in (data.get("origin_urls") or {}).items() if v}
+    parallel = bool(data.get("parallel"))
+
+    resolved: list[Path] = []
+    for rel in folders:
+        target = _safe_dev_path(rel)
+        origin_url = origins.get(rel, "")
+        if origin_url and not (target / ".git").exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            r = subprocess.run(
+                ["git", "clone", origin_url, str(target)],
+                env=_toolchain_env(),
+                capture_output=True,
+                text=True,
+                timeout=240.0,
+            )
+            if r.returncode != 0:
+                return {"ok": False, "error": f"git clone {rel} failed: {r.stderr.strip()[:240]}"}
+        if (target / ".git").exists():
+            subprocess.run(
+                ["git", "-C", str(target), "fetch", "--prune", "origin"],
+                env=_toolchain_env(),
+                capture_output=True,
+                text=True,
+                timeout=90.0,
+            )
+            if not parallel:
+                dirty = _git_cmd(target, "status", "--porcelain").stdout.strip()
+                has_origin_dev = _git_cmd(target, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/dev").returncode == 0
+                if not dirty and has_origin_dev:
+                    _git_cmd(target, "checkout", "-B", "dev", "origin/dev")
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+        resolved.append(target)
+
+    if not resolved:
+        resolved = [DEV]
+
+    worktrees: list[list[str]] = []
+    if parallel and ref:
+        for d in resolved:
+            repo = _git_root(d)
+            if not repo or any(Path(a) == repo for a, _ in worktrees):
+                continue
+            wt = repo.parent / f"{repo.name}-wt-{ref}"
+            if not (wt / ".git").exists():
+                branch = f"ticket-{ref}"
+                has_b = _git_cmd(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
+                base = (
+                    "origin/dev"
+                    if _git_cmd(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/dev").returncode == 0
+                    else "dev"
+                    if _git_cmd(repo, "rev-parse", "--verify", "--quiet", "refs/heads/dev").returncode == 0
+                    else "HEAD"
+                )
+                args = ["worktree", "add", str(wt), branch] if has_b else ["worktree", "add", "-b", branch, str(wt), base]
+                r = _git_cmd(repo, *args)
+                if r.returncode != 0:
+                    return {"ok": False, "error": f"worktree add failed in {repo}: {r.stderr.strip()[:240]}"}
+            worktrees.append([str(repo), str(wt)])
+
+    def _in_tree(d: Path) -> Path:
+        for repo_s, wt_s in worktrees:
+            repo, wt = Path(repo_s), Path(wt_s)
+            if d == repo or repo in d.parents:
+                return wt / d.relative_to(repo)
+        return d
+
+    final_dirs = [str(_in_tree(d)) for d in resolved]
+    return {"ok": True, "dirs": final_dirs, "worktrees": worktrees, "host": NODE_NAME}
+
+
+def worker_start(data: dict) -> dict:
+    """Spawn a detached AI worker on this server writing stream-json output to remote LOGS."""
+    project = str(data.get("project") or "")
+    ref = str(data.get("ref") or "").strip()
+    cwd = str(data.get("cwd") or DEV)
+    add_dirs = [str(d) for d in (data.get("add_dirs") or [])]
+    prompt = str(data.get("prompt") or "")
+    model = str(data.get("model") or AGY_WORKER_MODEL)
+    session_id = str(data.get("session_id") or "").strip()
+    attempt = int(data.get("attempt") or 0)
+    app_chat = str(data.get("app_chat") or "")
+
+    req_engine = str(data.get("engine") or "").strip().lower()
+    if (req_engine == "claude" or (not req_engine and accounts.active_engine() == "claude")) and (cb := accounts.claude_cli()):
+        kind, binary = "claude", cb
+    else:
+        kind, binary = _find_cli_binary()
+    if not binary:
+        return {"ok": False, "error": f"Neither agy nor claude CLI found on {NODE_NAME}"}
+    if not Path(cwd).is_dir():
+        return {"ok": False, "error": f"Working directory not found on {NODE_NAME}: {cwd}"}
+
+    if kind == "agy":
+        cmd = [binary, "-p", prompt, "--model", model, "--output-format", "stream-json", "--dangerously-skip-permissions"]
+        for extra in add_dirs:
+            cmd += ["--add-dir", extra]
+        if session_id:
+            cmd += ["--conversation", session_id]
+    else:
+        cmd = [binary, "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"]
+        for extra in add_dirs:
+            cmd += ["--add-dir", extra]
+        if session_id:
+            cmd += ["--resume", session_id]
+
+    LOGS.mkdir(parents=True, exist_ok=True)
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    (SHOTS / ref).mkdir(parents=True, exist_ok=True)
+    log_path = LOGS / f"{project}-{ref}.jsonl"
+    offset = log_path.stat().st_size if (attempt and log_path.exists()) else 0
+
+    env = _toolchain_env({
+        "JARVIS_OWNER": ref,
+        "JARVIS_APP_CHAT": app_chat,
+        "JARVIS_NODE_NAME": NODE_NAME,
+    })
+    with log_path.open("ab" if attempt else "wb") as out:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+    workers = _load_json_dict(REMOTE_WORKERS)
+    workers[ref] = {
+        "pid": proc.pid,
+        "project": project,
+        "ref": ref,
+        "log": str(log_path),
+        "cwd": cwd,
+        "offset": offset,
+        "attempt": attempt,
+        "worktrees": data.get("worktrees") or [],
+        "started": time.time(),
+        "host": NODE_NAME,
+    }
+    _save_json_dict(REMOTE_WORKERS, workers)
+    log.info("started remote worker %s [%s] pid=%s cwd=%s", ref, project, proc.pid, cwd)
+    return {"ok": True, "pid": proc.pid, "log": str(log_path), "offset": offset, "host": NODE_NAME}
+
+
+def worker_status(ref: str, offset: int = 0) -> dict:
+    """Read incremental stream-json log bytes and liveness for a remote worker."""
+    workers = _load_json_dict(REMOTE_WORKERS)
+    w = workers.get(ref)
+    if not w:
+        return {"ok": True, "known": False, "alive": False, "chunk": "", "next_offset": offset, "shots": []}
+    pid = int(w.get("pid") or 0)
+    alive = _remote_pid_alive(pid)
+    log_path = Path(w.get("log") or "")
+    chunk = ""
+    next_offset = max(0, int(offset))
+    file_size = 0
+    if log_path.is_file():
+        file_size = log_path.stat().st_size
+        if file_size > next_offset:
+            with log_path.open("rb") as f:
+                f.seek(next_offset)
+                raw = f.read(512 * 1024)
+            next_offset += len(raw)
+            chunk = raw.decode(errors="replace")
+    shots_dir = SHOTS / ref
+    shots = sorted(p.name for p in shots_dir.glob("*.png")) if shots_dir.is_dir() else []
+    return {
+        "ok": True,
+        "known": True,
+        "alive": alive,
+        "pid": pid,
+        "chunk": chunk,
+        "next_offset": next_offset,
+        "file_size": file_size,
+        "shots": shots,
+        "host": NODE_NAME,
+    }
+
+
+def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = False) -> dict:
+    """Optionally stop process group and clean up ticket worktrees for a remote worker."""
+    workers = _load_json_dict(REMOTE_WORKERS)
+    w = workers.get(ref) or {}
+    pid = int(w.get("pid") or 0)
+    stopped = False
+    if stop_proc and pid > 0 and _remote_pid_alive(pid):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGTERM)
+            stopped = True
+        time.sleep(0.4)
+        if _remote_pid_alive(pid):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
+        _remote_pid_alive(pid)
+
+    kept: list[str] = []
+    if remove_worktrees:
+        for repo_s, wt_s in w.get("worktrees") or []:
+            repo, wt = Path(repo_s), Path(wt_s)
+            if not wt.exists():
+                continue
+            r = _git_cmd(repo, "worktree", "remove", str(wt))
+            if r.returncode != 0:
+                kept.append(f"worktree {wt} kept ({r.stderr.strip()[:120]})")
+            else:
+                branch = f"ticket-{ref}"
+                base = "dev" if _git_cmd(repo, "rev-parse", "--verify", "--quiet", "refs/heads/dev").returncode == 0 else "HEAD"
+                merged = _git_cmd(repo, "branch", "--merged", base, "--format=%(refname:short)").stdout.split()
+                if branch in merged:
+                    _git_cmd(repo, "branch", "-D", branch)
+
+    if stop_proc or remove_worktrees:
+        workers.pop(ref, None)
+        _save_json_dict(REMOTE_WORKERS, workers)
+    return {"ok": True, "stopped": stopped, "kept": kept, "host": NODE_NAME}
+
+
+def worker_shot_bytes(ref: str, name: str) -> bytes | None:
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return None
+    p = (SHOTS / ref / name).resolve()
+    base = (SHOTS / ref).resolve()
+    if base not in p.parents or not p.is_file():
+        return None
+    return p.read_bytes()
+
+
 def _unauthorized() -> JSONResponse:
     return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
 
@@ -620,6 +937,88 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         chunks = await asyncio.to_thread(cluster.pack_files, relpaths, 512 * 1024 * 1024)
         return Response(content=chunks[0] if chunks else b"", media_type="application/gzip")
 
+    async def workers_prepare(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        data = await request.json()
+        return JSONResponse(await asyncio.to_thread(worker_prepare, data))
+
+    async def workers_start(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        data = await request.json()
+        return JSONResponse(await asyncio.to_thread(worker_start, data))
+
+    async def workers_status(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        ref = request.path_params["ref"]
+        offset = int(request.query_params.get("offset") or 0)
+        return JSONResponse(await asyncio.to_thread(worker_status, ref, offset))
+
+    async def workers_stop(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        ref = request.path_params["ref"]
+        body = {}
+        with contextlib.suppress(Exception):
+            body = await request.json()
+        return JSONResponse(await asyncio.to_thread(worker_cleanup, ref, bool(body.get("remove_worktrees", True)), True))
+
+    async def workers_cleanup(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        ref = request.path_params["ref"]
+        body = {}
+        with contextlib.suppress(Exception):
+            body = await request.json()
+        return JSONResponse(await asyncio.to_thread(worker_cleanup, ref, bool(body.get("remove_worktrees", True)), False))
+
+    async def workers_shot(request: Request) -> Response:
+        if not _auth_ok(request):
+            return _unauthorized()
+        ref = request.path_params["ref"]
+        name = request.path_params["name"]
+        raw = await asyncio.to_thread(worker_shot_bytes, ref, name)
+        if raw is None:
+            return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
+        return Response(content=raw, media_type="image/png")
+
+    async def services_start(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        data = await request.json()
+        info = await asyncio.to_thread(
+            host_service.start_service,
+            str(data.get("slug") or ""),
+            cwd=str(data.get("cwd") or ""),
+            cmd=str(data.get("cmd") or ""),
+            port=data.get("port"),
+            health_path=str(data.get("health_path") or "/health"),
+            continuous=bool(data.get("continuous", True)),
+            description=str(data.get("description") or ""),
+            project=str(data.get("project") or ""),
+            env=data.get("env"),
+        )
+        return JSONResponse({"ok": True, "service": info})
+
+    async def services_stop(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        data = await request.json()
+        res = await asyncio.to_thread(
+            host_service.stop_service,
+            str(data.get("slug") or ""),
+            remove=bool(data.get("remove", False)),
+        )
+        return JSONResponse(res)
+
+    async def services_list(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        items = await asyncio.to_thread(host_service.list_services)
+        return JSONResponse({"ok": True, "node": runtime.node_name, "services": items})
+
     async def _supervisor_bg():
         last_summary = 0.0
         while True:
@@ -667,12 +1066,83 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/cluster/files/manifest", cluster_files_manifest, methods=["GET"]),
             Route("/cluster/files/upload", cluster_files_upload, methods=["POST"]),
             Route("/cluster/files/pull", cluster_files_pull, methods=["POST"]),
+            Route("/workers/prepare", workers_prepare, methods=["POST"]),
+            Route("/workers/start", workers_start, methods=["POST"]),
+            Route("/workers/status/{ref}", workers_status, methods=["GET"]),
+            Route("/workers/stop/{ref}", workers_stop, methods=["POST"]),
+            Route("/workers/cleanup/{ref}", workers_cleanup, methods=["POST"]),
+            Route("/workers/shot/{ref}/{name}", workers_shot, methods=["GET"]),
+            Route("/services/start", services_start, methods=["POST"]),
+            Route("/services/stop", services_stop, methods=["POST"]),
+            Route("/services/list", services_list, methods=["GET"]),
         ],
         lifespan=lifespan,
     )
 
 
+async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
+    """In-process dispatcher for SSH fallback (`python scripts/node_agent.py --rpc METHOD PATH`)."""
+    parsed = urllib.parse.urlparse(path)
+    p = parsed.path
+    qs = urllib.parse.parse_qs(parsed.query)
+    data = json.loads(body_raw.decode()) if body_raw.strip() else {}
+
+    if p == "/health":
+        lease = cluster.load_lease()
+        return {"ok": True, "node": NODE_NAME, "tier": cluster.tier_of(), "jarvis_running": _local_jarvis_running(), "session_ready": _local_session_exists(), "active_holder": lease.get("active_holder", "")}
+    if p == "/status":
+        return await collect_telemetry()
+    if p == "/ask" and method == "POST":
+        return await answer_question(str(data.get("question") or ""))
+    if p == "/workers/prepare" and method == "POST":
+        return await asyncio.to_thread(worker_prepare, data)
+    if p == "/workers/start" and method == "POST":
+        return await asyncio.to_thread(worker_start, data)
+    if p.startswith("/workers/status/") and method == "GET":
+        ref = p.removeprefix("/workers/status/")
+        offset = int((qs.get("offset") or ["0"])[0])
+        return await asyncio.to_thread(worker_status, ref, offset)
+    if p.startswith("/workers/stop/") and method == "POST":
+        ref = p.removeprefix("/workers/stop/")
+        return await asyncio.to_thread(worker_cleanup, ref, bool(data.get("remove_worktrees", True)), True)
+    if p.startswith("/workers/cleanup/") and method == "POST":
+        ref = p.removeprefix("/workers/cleanup/")
+        return await asyncio.to_thread(worker_cleanup, ref, bool(data.get("remove_worktrees", True)), False)
+    if p.startswith("/workers/shot/") and method == "GET":
+        rest = p.removeprefix("/workers/shot/")
+        ref, _, name = rest.partition("/")
+        raw = await asyncio.to_thread(worker_shot_bytes, ref, name)
+        if raw is None:
+            return {"ok": False, "error": "not found"}
+        return {"ok": True, "b64": base64.b64encode(raw).decode()}
+    if p == "/services/start" and method == "POST":
+        info = await asyncio.to_thread(
+            host_service.start_service,
+            str(data.get("slug") or ""),
+            cwd=str(data.get("cwd") or ""),
+            cmd=str(data.get("cmd") or ""),
+            port=data.get("port"),
+            health_path=str(data.get("health_path") or "/health"),
+            continuous=bool(data.get("continuous", True)),
+            description=str(data.get("description") or ""),
+            project=str(data.get("project") or ""),
+            env=data.get("env"),
+        )
+        return {"ok": True, "service": info}
+    if p == "/services/stop" and method == "POST":
+        return await asyncio.to_thread(host_service.stop_service, str(data.get("slug") or ""), remove=bool(data.get("remove", False)))
+    if p == "/services/list" and method == "GET":
+        return {"ok": True, "node": NODE_NAME, "services": await asyncio.to_thread(host_service.list_services)}
+    return {"ok": False, "error": f"unsupported rpc: {method} {p}"}
+
+
 def main() -> None:
+    if len(sys.argv) >= 4 and sys.argv[1] == "--rpc":
+        method, path = sys.argv[2].upper(), sys.argv[3]
+        raw = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
+        res = asyncio.run(rpc_cli(method, path, raw))
+        print(json.dumps(res))
+        return
     log.info("starting node_agent on %s:%s (node=%s, tier=%s)", HOST, PORT, NODE_NAME, cluster.tier_of())
     app = build_app()
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")

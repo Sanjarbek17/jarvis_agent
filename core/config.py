@@ -180,6 +180,16 @@ apps that may have unsaved work, sending messages or emails as him, uninstalling
 down or restarting the Mac (that also stops Jarvis until he's back)."""
 
 
+REMOTE_HOSTS = ("andijon", "namangan")
+
+
+def project_host(project: str) -> str:
+    """Execution host for a project's builds/workers: 'andijon', 'namangan', or 'mac'."""
+    reload_projects()
+    host = str(PROJECTS.get(project, {}).get("host") or "mac").strip().lower()
+    return host if host in ("mac", *REMOTE_HOSTS) else "mac"
+
+
 def project_dirs(project: str, folder: str = "") -> list[Path]:
     """Folders a task for this project works in. `folder` (inside ~/dev) overrides the default."""
     if folder:
@@ -196,5 +206,6 @@ def projects_text() -> str:
     lines = []
     for name, p in PROJECTS.items():
         board = "" if p.get("board") else ", no board"
-        lines.append(f"- {name}: {p['about']} (folders: {', '.join(p['folders']) or 'unknown'}{board})")
+        host = p.get("host") or "mac"
+        lines.append(f"- {name} [{host}]: {p['about']} (folders: {', '.join(p['folders']) or 'unknown'}{board})")
     return "\n".join(lines)
