@@ -135,16 +135,18 @@ def _start_local_jarvis() -> bool:
 
 
 async def collect_telemetry() -> dict:
-    """Gather lightweight system, GPU, Docker, and Jarvis service status."""
-    uptime_rc, uptime_out = await _run_cmd_async(["uptime", "-p"])
-    df_rc, df_out = await _run_cmd_async(["df", "-h", "/", "/mnt/hdd"] if Path("/mnt/hdd").exists() else ["df", "-h", "/"])
-    free_rc, free_out = await _run_cmd_async(["free", "-h"])
-    gpu_rc, gpu_out = await _run_cmd_async(
-        ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
-         "--format=csv,noheader,nounits"]
-    )
-    docker_rc, docker_out = await _run_cmd_async(
-        ["docker", "ps", "--format", "table {{.Names}}\t{{.Status}}\t{{.Ports}}"]
+    """Gather lightweight system, GPU, Docker, and Jarvis service status in parallel."""
+    (uptime_rc, uptime_out), (df_rc, df_out), (free_rc, free_out), (gpu_rc, gpu_out), (docker_rc, docker_out) = (
+        await asyncio.gather(
+            _run_cmd_async(["uptime", "-p"]),
+            _run_cmd_async(["df", "-h", "/", "/mnt/hdd"] if Path("/mnt/hdd").exists() else ["df", "-h", "/"]),
+            _run_cmd_async(["free", "-h"]),
+            _run_cmd_async(
+                ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                 "--format=csv,noheader,nounits"]
+            ),
+            _run_cmd_async(["docker", "ps", "--format", "table {{.Names}}\t{{.Status}}\t{{.Ports}}"]),
+        )
     )
     workers_summary = []
     workers_file = STATE / "workers.json"
@@ -197,8 +199,12 @@ def _parse_cli_output(kind: str, raw: str) -> str:
     return text
 
 
+ASK_TIMEOUT = float(os.environ.get("JARVIS_NODE_ASK_TIMEOUT", "75.0"))
+
+
 async def answer_question(question: str) -> dict:
     """Answer a read-only question about this server using telemetry + local CLI brain."""
+    log.info("/ask question on %s: %s", NODE_NAME, question.strip()[:120])
     telemetry = await collect_telemetry()
     kind, binary = _find_cli_binary()
     if not binary:
@@ -215,6 +221,7 @@ async def answer_question(question: str) -> dict:
             binary, "-p", prompt,
             "--output-format", "json",
             "--dangerously-skip-permissions",
+            "--print-timeout", f"{max(10, int(ASK_TIMEOUT) - 5)}s",
             "--model", os.environ.get("JARVIS_NODE_ASK_MODEL", "gemini-4-hydrogen-high"),
         ]
     else:
@@ -228,16 +235,19 @@ async def answer_question(question: str) -> dict:
         stdin=asyncio.subprocess.DEVNULL,
     )
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=110.0)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=ASK_TIMEOUT)
     except asyncio.TimeoutError:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
+        log.warning("/ask timed out after %.0fs on %s", ASK_TIMEOUT, NODE_NAME)
         return {"ok": False, "node": NODE_NAME, "error": "Node agent timed out answering the question."}
 
     raw = out.decode(errors="replace")
     parsed = _parse_cli_output(kind, raw)
     if proc.returncode != 0 and not parsed:
+        log.warning("/ask failed (rc=%s) on %s", proc.returncode, NODE_NAME)
         return {"ok": False, "node": NODE_NAME, "error": f"CLI exited {proc.returncode}"}
+    log.info("/ask answered on %s (%d chars)", NODE_NAME, len(parsed))
     return {"ok": True, "node": NODE_NAME, "answer": parsed or "(empty answer)"}
 
 
@@ -567,9 +577,20 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         return Response(content=chunks[0] if chunks else b"", media_type="application/gzip")
 
     async def _supervisor_bg():
+        last_summary = 0.0
         while True:
             try:
-                await supervisor_tick(runtime)
+                action = await supervisor_tick(runtime)
+                now = runtime.now()
+                if now - last_summary >= 900:
+                    lease = cluster.load_lease()
+                    mac_seen = float(lease.get("last_seen", {}).get("mac") or 0.0)
+                    mac_age = f"{now - mac_seen:.0f}s" if mac_seen else "never"
+                    log.info(
+                        "supervisor heartbeat summary: node=%s action=%s holder=%s mac_age=%s seq=%s",
+                        runtime.node_name, action, lease.get("active_holder", ""), mac_age, lease.get("state_seq", 0),
+                    )
+                    last_summary = now
             except asyncio.CancelledError:
                 raise
             except Exception:

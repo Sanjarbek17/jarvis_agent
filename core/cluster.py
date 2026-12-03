@@ -49,12 +49,12 @@ HEARTBEAT_EVERY = int(os.environ.get("JARVIS_HEARTBEAT_EVERY", "35"))
 SLEEP_CHECK_EVERY = 5
 YIELD_HOLD = 35
 REQUEST_TIMEOUT = 15.0
-SYNC_TIMEOUT = 60.0
+SYNC_TIMEOUT = 120.0
 
 LEASE_FILE = STATE / "cluster_lease.json"
 LOCAL_FILE = STATE / "cluster_local.json"
 
-FILE_BUCKETS = ("app_files", "app_images", "inbox", "expense_files")
+FILE_BUCKETS = ("app_files", "app_images", "inbox", "expense_files", "memory", "app_release")
 FLATMATES_DIRS = (
     "flatmates_out",
     "flatmates_owner_asks",
@@ -566,72 +566,125 @@ async def acquire_before_start() -> str:
                 log.exception("cluster: failed to pull state from %s", best_name)
                 best_name = ""
 
-        # Send initial heartbeat so standby nodes register our active lease immediately
+        # Send fast lightweight initial heartbeat so standby nodes lock our active lease immediately;
+        # hot state (~2 MB) and media buckets sync asynchronously via background loops.
         now = time.time()
         seq = max(int(local_meta.get("seq") or 0), best_seq) + 1
-        blob, _ = await asyncio.to_thread(pack_state, seq, now)
-        for name, url in peers:
+
+        async def _init_hb(url: str):
             with contextlib.suppress(Exception):
-                await push_heartbeat_and_state(client, url, blob, seq, now, sync_files=False)
-        save_local_meta({"last_active_ts": now, "seq": seq, "last_sync_sha": ""})
+                await push_heartbeat_and_state(client, url, b"", seq, now, sync_files=False)
+
+        await asyncio.gather(*(_init_hb(url) for _, url in peers))
+        save_local_meta({"last_active_ts": now, "seq": seq, "last_sync_sha": local_meta.get("last_sync_sha", "") if not best_url else ""})
 
     return best_name
 
 
-async def _file_sync_loop(peers: list[tuple[str, str]]) -> None:
-    """Trickle media/inbox buckets to standby peers in bounded chunks without blocking heartbeats."""
+def _err_text(e: Exception) -> str:
+    msg = str(e).strip()
+    return f"{type(e).__name__}: {msg}" if msg else type(e).__name__
+
+
+async def _state_sync_loop(peers: list[tuple[str, str]], state_ref: dict) -> None:
+    """Push hot var/ state (~2 MB) to each peer asynchronously when content changes, without blocking heartbeats."""
     headers = auth_headers()
-    await asyncio.sleep(30)
+    peer_sha: dict[str, str] = {}
+    last_push = 0.0
+    async with httpx.AsyncClient() as client:
+        while True:
+            await asyncio.sleep(5)
+            now = time.time()
+            if now - last_push < HEARTBEAT_EVERY and len(peer_sha) == len(peers):
+                continue
+            seq = int(state_ref.get("seq") or 0) + 1
+            blob, sha = await asyncio.to_thread(pack_state, seq, now)
+            stale_peers = [(n, u) for n, u in peers if peer_sha.get(n) != sha]
+            if not stale_peers:
+                last_push = now
+                continue
+
+            async def _push_one(name: str, url: str):
+                try:
+                    sr = await client.post(
+                        f"{url}/cluster/sync",
+                        content=blob,
+                        headers={
+                            **headers,
+                            "Content-Type": "application/gzip",
+                            "X-Cluster-Holder": NODE_NAME,
+                            "X-Cluster-Tier": str(tier_of()),
+                        },
+                        timeout=SYNC_TIMEOUT,
+                    )
+                    if sr.status_code == 409:
+                        return
+                    sr.raise_for_status()
+                    peer_sha[name] = sha
+                    log.debug("cluster: synced state (%.1f KB, seq=%d) to %s", len(blob) / 1024, seq, name)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    log.warning("cluster state sync to %s failed: %s", name, _err_text(e))
+
+            await asyncio.gather(*(_push_one(n, u) for n, u in stale_peers))
+            last_push = time.time()
+
+
+async def _file_sync_loop(peers: list[tuple[str, str]]) -> None:
+    """Trickle media/inbox/memory buckets to standby peers in bounded chunks without blocking heartbeats."""
+    headers = auth_headers()
+    await asyncio.sleep(20)
     async with httpx.AsyncClient() as client:
         while True:
             for name, url in peers:
                 try:
-                    sent = await sync_files_to(client, url, headers)
+                    sent = await sync_files_to(client, url, headers, max_chunks=2, chunk_bytes=2 * 1024 * 1024)
                     if sent:
                         log.info("cluster: uploaded %d incremental file chunk(s) to %s", sent, name)
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    log.debug("cluster file sync to %s skipped/failed: %s", name, e)
+                    log.debug("cluster file sync to %s skipped/failed: %s", name, _err_text(e))
             await asyncio.sleep(90)
 
 
 async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> None:
-    """Keep standby peers updated with heartbeats and var/ state, and detect Mac sleep / yield."""
+    """Keep standby peers updated with lightweight heartbeats and detect Mac sleep / yield."""
     peers = lower_peers(NODE_NAME)
     if not peers or not cluster_token():
         return
-    last_wall = time.time()
     last_confirmed_hb = time.time()
     last_hb_sent = 0.0
     local_meta = load_local_meta()
-    seq = int(local_meta.get("seq") or 0)
+    state_ref = {"seq": int(local_meta.get("seq") or 0)}
+    state_sync_task = asyncio.create_task(_state_sync_loop(peers, state_ref), name="cluster-state-sync")
     file_sync_task = asyncio.create_task(_file_sync_loop(peers), name="cluster-file-sync")
 
     try:
         async with httpx.AsyncClient() as client:
             while True:
+                # Measure ONLY sleep duration so slow network calls never trigger false sleep detection
+                sleep_t0 = time.time()
                 await asyncio.sleep(SLEEP_CHECK_EVERY)
                 now = time.time()
-                wall_jump = now - last_wall
-                last_wall = now
+                sleep_elapsed = now - sleep_t0
 
-                if wall_jump > 25:
-                    log.warning("cluster: detected system sleep/pause jump of %.0fs", wall_jump)
+                if sleep_elapsed > SLEEP_CHECK_EVERY + 25:
+                    log.warning("cluster: detected system sleep/pause jump of %.0fs", sleep_elapsed)
                     if now - last_confirmed_hb > LEASE_TTL - 20:
-                        await on_lease_lost(f"woke after {wall_jump:.0f}s pause; re-acquiring cluster lease safely")
+                        await on_lease_lost(f"woke after {sleep_elapsed:.0f}s pause; re-acquiring cluster lease safely")
                         return
 
-                if now - last_hb_sent < HEARTBEAT_EVERY and wall_jump <= 25:
+                if now - last_hb_sent < HEARTBEAT_EVERY:
                     continue
 
-                seq += 1
-                blob, sha = await asyncio.to_thread(pack_state, seq, now)
-                send_blob = blob if sha != local_meta.get("last_sync_sha") else b""
+                state_ref["seq"] += 1
+                seq = state_ref["seq"]
 
                 async def _send_one(name: str, url: str):
                     try:
-                        return name, await push_heartbeat_and_state(client, url, send_blob, seq, now, sync_files=False), None
+                        return name, await push_heartbeat_and_state(client, url, b"", seq, now, sync_files=False), None
                     except Exception as e:
                         return name, None, e
 
@@ -639,19 +692,20 @@ async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> Non
                 any_ok = False
                 for name, res, err in results:
                     if err is not None:
-                        log.warning("cluster heartbeat to %s failed: %s", name, err)
+                        log.warning("cluster heartbeat to %s failed: %s", name, _err_text(err))
                         continue
                     if res and res.get("need_yield"):
                         holder = res.get("active_holder") or name
                         await on_lease_lost(f"failover node {holder} is currently active; yielding for clean handback")
                         return
                     any_ok = True
-                last_hb_sent = now
+                last_hb_sent = time.time()
                 if any_ok:
-                    last_confirmed_hb = now
-                    local_meta = {"last_active_ts": now, "seq": seq, "last_sync_sha": sha}
+                    last_confirmed_hb = last_hb_sent
+                    local_meta = {**local_meta, "last_active_ts": last_hb_sent, "seq": seq}
                     save_local_meta(local_meta)
     finally:
+        state_sync_task.cancel()
         file_sync_task.cancel()
 
 
