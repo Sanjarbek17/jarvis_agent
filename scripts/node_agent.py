@@ -45,7 +45,7 @@ if str(HERE) not in sys.path:
 
 load_dotenv(HERE / ".env")
 
-from core import cluster  # noqa: E402
+from core import accounts, cluster  # noqa: E402
 from core.config import NODE_NAME, SESSION, STATE  # noqa: E402
 
 logging.basicConfig(
@@ -202,6 +202,18 @@ def _parse_cli_output(kind: str, raw: str) -> str:
 ASK_TIMEOUT = float(os.environ.get("JARVIS_NODE_ASK_TIMEOUT", "75.0"))
 
 
+def _is_cli_error(kind: str, rc: int, raw: str) -> bool:
+    if rc != 0:
+        return True
+    text = raw.strip()
+    if text.startswith("{"):
+        with contextlib.suppress(json.JSONDecodeError):
+            data = json.loads(text)
+            if data.get("status") == "ERROR" or data.get("is_error"):
+                return True
+    return False
+
+
 async def answer_question(question: str) -> dict:
     """Answer a read-only question about this server using telemetry + local CLI brain."""
     log.info("/ask question on %s: %s", NODE_NAME, question.strip()[:120])
@@ -227,28 +239,36 @@ async def answer_question(question: str) -> dict:
     else:
         cmd = [binary, "-p", prompt, "--output-format", "json", "--permission-mode", "bypassPermissions"]
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=str(HERE),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        stdin=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=ASK_TIMEOUT)
-    except asyncio.TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        log.warning("/ask timed out after %.0fs on %s", ASK_TIMEOUT, NODE_NAME)
-        return {"ok": False, "node": NODE_NAME, "error": "Node agent timed out answering the question."}
+    for attempt in (0, 1):
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(HERE),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            stdin=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=ASK_TIMEOUT)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            log.warning("/ask timed out after %.0fs on %s", ASK_TIMEOUT, NODE_NAME)
+            return {"ok": False, "node": NODE_NAME, "error": "Node agent timed out answering the question."}
 
-    raw = out.decode(errors="replace")
-    parsed = _parse_cli_output(kind, raw)
-    if proc.returncode != 0 and not parsed:
-        log.warning("/ask failed (rc=%s) on %s", proc.returncode, NODE_NAME)
-        return {"ok": False, "node": NODE_NAME, "error": f"CLI exited {proc.returncode}"}
-    log.info("/ask answered on %s (%d chars)", NODE_NAME, len(parsed))
-    return {"ok": True, "node": NODE_NAME, "answer": parsed or "(empty answer)"}
+        raw = out.decode(errors="replace")
+        is_err = _is_cli_error(kind, proc.returncode, raw)
+        if attempt == 0 and kind == "agy" and is_err and accounts.LIMIT_TEXT.search(raw):
+            sw = await accounts.handle_usage_limit(accounts.active_email(), reason="node_ask_quota")
+            if sw.switched:
+                log.info("/ask switched account to %s and retrying on %s", sw.new_email, NODE_NAME)
+                continue
+        parsed = _parse_cli_output(kind, raw)
+        if proc.returncode != 0 and not parsed:
+            log.warning("/ask failed (rc=%s) on %s", proc.returncode, NODE_NAME)
+            return {"ok": False, "node": NODE_NAME, "error": f"CLI exited {proc.returncode}"}
+        log.info("/ask answered on %s (%d chars)", NODE_NAME, len(parsed))
+        return {"ok": True, "node": NODE_NAME, "answer": parsed or "(empty answer)"}
+    return {"ok": False, "node": NODE_NAME, "error": "Node agent exhausted retries."}
 
 
 @dataclass
@@ -506,6 +526,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         if not blob:
             return JSONResponse({"ok": True, "skipped": True})
         meta = await asyncio.to_thread(cluster.unpack_state, blob)
+        await asyncio.to_thread(accounts.apply_if_needed)
         lease = cluster.load_lease()
         if holder:
             lease["last_seen"][holder] = runtime.now()
@@ -568,6 +589,19 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         count = await asyncio.to_thread(cluster.unpack_files, blob) if blob else 0
         return JSONResponse({"ok": True, "count": count})
 
+    async def cluster_account_get(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        store = await asyncio.to_thread(accounts.export_for_cluster, runtime.is_jarvis_running())
+        return JSONResponse({"ok": True, "store": store})
+
+    async def cluster_account_post(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        body = await request.json()
+        res = await asyncio.to_thread(accounts.merge_from_cluster, body.get("store") or {}, True)
+        return JSONResponse({"ok": True, **res})
+
     async def cluster_files_pull(request: Request) -> Response:
         if not _auth_ok(request):
             return _unauthorized()
@@ -616,6 +650,8 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/cluster/status", cluster_status, methods=["GET"]),
             Route("/cluster/heartbeat", cluster_heartbeat, methods=["POST"]),
             Route("/cluster/sync", cluster_sync, methods=["POST"]),
+            Route("/cluster/account", cluster_account_get, methods=["GET"]),
+            Route("/cluster/account", cluster_account_post, methods=["POST"]),
             Route("/cluster/yield", cluster_yield, methods=["POST"]),
             Route("/cluster/state", cluster_state, methods=["GET"]),
             Route("/cluster/files/manifest", cluster_files_manifest, methods=["GET"]),

@@ -12,7 +12,7 @@ import logging
 from pathlib import Path
 from typing import AsyncIterator, Callable
 
-from . import coremem, memory, origin, usagewatch
+from . import accounts, coremem, memory, origin, usagewatch
 from .config import (
     AGY_BRAIN_MODEL,
     AGY_CLI,
@@ -354,6 +354,7 @@ class Brain:
         self.session_id = ""      # to resume the conversation when restarted
         self.version = 0          # projects_version() the running process was started with
         self.core_version = 0     # coremem.version() it was started with
+        self.account_gen = 0      # accounts.generation() it was started with
         self.notes: list[str] = []  # things that happened elsewhere, sent along with the next message
         self.origin = ""          # "app:<chat id>" for app chats: tool calls say where he asked (core/origin.py)
         self.was_stopped = False
@@ -372,6 +373,7 @@ class Brain:
     async def start(self):
         self.version = projects_version()
         self.core_version = coremem.version()
+        self.account_gen = accounts.generation()
         if JARVIS_ENGINE == "antigravity":
             resume = ["--conversation", self.session_id] if self.session_id else []
             cmd = [
@@ -444,12 +446,20 @@ class Brain:
                 await self.stop()
                 await self.proc.wait()
                 self.proc = None
-            for attempt in (0, 1):
+            elif JARVIS_ENGINE == "antigravity" and self.proc and self.account_gen != accounts.generation():
+                log.info("account changed, restarting the %s brain", self.mode)
+                await self.stop()
+                await self.proc.wait()
+                self.proc = None
+            limit_retried = False
+            attempt = 0
+            while attempt < 3:
                 if self.proc is None or self.proc.returncode is not None:
                     await self.start()
                 had_session = bool(self.session_id)
                 got_output = False
                 missing_session = False
+                limit_hit_err = ""
                 with origin.active(self.origin):
                     if JARVIS_ENGINE == "antigravity":
                         orchestrator_guard = (
@@ -497,6 +507,9 @@ class Brain:
                                     if had_session and not got_output and "not found" in err_txt.lower() and attempt == 0:
                                         missing_session = True
                                         break
+                                    if JARVIS_ENGINE == "antigravity" and not got_output and not limit_retried and accounts.LIMIT_TEXT.search(err_txt):
+                                        limit_hit_err = err_txt
+                                        break
                                     self.session_id = res.get("conversation_id") or self.session_id
                                     log.error("brain error: %s", err_txt)
                                 else:
@@ -531,6 +544,24 @@ class Brain:
                             if event.get("is_error"):
                                 log.error("brain error: %s", err_txt)
                             return
+                if limit_hit_err:
+                    limit_retried = True
+                    sw = await accounts.handle_usage_limit(accounts.active_email(), reason="brain_quota")
+                    await self.stop()
+                    if self.proc:
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(self.proc.wait(), 3)
+                    self.proc = None
+                    if sw.switched:
+                        if sw.newly_switched and usagewatch.sender:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            with contextlib.suppress(Exception):
+                                await usagewatch.sender(f"🔄 Usage limit reached on {sw.old_email or 'previous account'}; auto-switched to {sw.new_email}{peers_note}.")
+                        attempt += 1
+                        continue
+                    log.error("brain error (all accounts limited): %s", limit_hit_err)
+                    yield "The Antigravity usage limit was reached on all saved accounts. I'll resume automatically once one resets."
+                    return
                 if missing_session:
                     log.warning("session %s not found on %s; starting a fresh brain session", self.session_id, NODE_NAME)
                     await self.stop()
@@ -539,6 +570,7 @@ class Brain:
                             await asyncio.wait_for(self.proc.wait(), 3)
                     self.proc = None
                     self.session_id = ""
+                    attempt += 1
                     continue
                 if self.was_stopped:
                     self.proc = None

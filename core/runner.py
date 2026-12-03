@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import autoanswer, board, hookset, grants, localboard, origin, ramguard, tgfmt, usagewatch
+from . import accounts, autoanswer, board, hookset, grants, localboard, origin, ramguard, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from .config import (rules_text, GIT_FLOW, HERE, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
@@ -136,12 +136,7 @@ async def close_chrome_of(owner: str, older_than: float = -1) -> None:
 LIMIT_MARGIN = 120           # start again this long after the announced reset
 PROBE_EVERY = 10 * 60        # while held for the limit, read the live usage this often (an early reset ends the hold)
 LIMIT_FALLBACK = 30 * 60     # no reset time known: try again after this long
-_LIMIT_TEXT = re.compile(
-    r"hit your (\S+ )?limit|usage limit reached|out of (extra )?usage|"
-    r"individual quota reached|MODEL_CAPACITY_EXHAUSTED|Allocation Quota Reached|"
-    r"RESOURCE_EXHAUSTED|quota (exceeded|reached|exhausted)",
-    re.I,
-)
+_LIMIT_TEXT = accounts.LIMIT_TEXT
 # a "done" result whose ending says it is waiting on Sanjar (a merge, approval, decision...)
 _BLOCKED = re.compile(
     r"(once|after|when|until)\b[^.\n]{0,80}\b(merged?|approved?|approve|push(ed)? to main|you (decide|confirm|choose|answer|reply))"
@@ -362,9 +357,15 @@ def hit_limit(result: str, is_error: bool, rejected_until: float) -> float:
     if _LIMIT_TEXT.search(tail) or (rejected_until and (is_error or not tail.strip())):
         if rejected_until:
             return rejected_until
-        gem_reset = usagewatch.current_status(force=True).get("gemini", {}).get("resets_at")
-        if JARVIS_ENGINE == "antigravity" and gem_reset and float(gem_reset) > time.time():
-            return float(gem_reset)
+        if JARVIS_ENGINE == "antigravity":
+            gem = usagewatch.current_status(force=True).get("gemini", {})
+            w_rem = gem.get("weekly_remaining")
+            w_reset = float(gem.get("weekly_resets_at") or 0.0)
+            if w_rem is not None and float(w_rem) <= 0.0 and w_reset > time.time():
+                return w_reset
+            gem_reset = gem.get("resets_at")
+            if gem_reset and float(gem_reset) > time.time():
+                return float(gem_reset)
         return time.time() + LIMIT_FALLBACK
     return 0.0
 
@@ -794,6 +795,14 @@ class Runner:
         until = limited_until()
         state = limit_state()
         engine_name = state.get("engine") or ("Gemini" if JARVIS_ENGINE == "antigravity" else "Claude")
+        if until > time.time() and JARVIS_ENGINE == "antigravity":
+            sw = await accounts.check_available_after_limit()
+            if sw and sw.switched:
+                log.info("account %s is available; ending usage-limit hold", sw.new_email)
+                if sw.newly_switched and usagewatch.sender:
+                    peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                    await usagewatch.sender(f"🔄 Switched Antigravity account to {sw.new_email}{peers_note}; resuming workers.")
+                until = 1.0
         if until > time.time() and usagewatch.allowed_since(self._hold_since()):
             log.info("%s usage was reset early: ending the hold now", engine_name)
             until = 1.0                      # the "it has reset" branch below clears it
@@ -889,7 +898,8 @@ class Runner:
             workers.append({"project": card.project, "ref": ref, "title": card.title, "url": card.url,
                             "started": self.started.get(ref, 0.0), "step": step, "active": active})
         return {"count": len(workers), "workers": workers, "waiting": self.wait_reason, "at": time.time(),
-                "limits": usagewatch.current_status(), "limit_status": usagewatch.limit_summary()}
+                "limits": usagewatch.current_status(), "limit_status": usagewatch.limit_summary(),
+                "active_account": accounts.active_email(), "accounts": accounts.status_summary()}
 
     def progress(self, project: str, ticket: str = "") -> str:
         """For the worker_progress tool: the live log of a project's worker (or a past ticket's)."""
@@ -1014,6 +1024,9 @@ class Runner:
         rejected_until, paused = 0.0, 0.0
         path = LOGS / f"{card.project}-{card.ref}.jsonl"
         cancelled = False
+        await asyncio.to_thread(accounts.reconcile_local, True)
+        worker_email = accounts.active_email()
+        account_switches = 0
         try:
             while True:
                 bg: dict[str, str] = {}        # background tasks started in this run, still running
@@ -1126,6 +1139,29 @@ class Runner:
                     is_error, result = True, f"Worker exited with code {rc}."
                 unfinished = [d for d in [*bg.values(), *cut.values()] if d]
                 paused = hit_limit(result, is_error, rejected_until)
+                if paused and JARVIS_ENGINE == "antigravity" and account_switches < 3:
+                    sw = await accounts.handle_usage_limit(worker_email, resets_at=paused, reason="worker_quota")
+                    if sw.switched:
+                        account_switches += 1
+                        self._clear_limit_hold()
+                        if sw.newly_switched:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            note_msg = f"🔄 Usage limit reached on {sw.old_email or 'previous account'}; auto-switched to {sw.new_email}{peers_note}."
+                            if usagewatch.sender:
+                                with contextlib.suppress(Exception):
+                                    await usagewatch.sender(note_msg)
+                        await self._push_steps(card, [f"switched account to {sw.new_email}; continuing"])
+                        attempt += 1
+                        worker_email = sw.new_email
+                        prompt = (
+                            f"Note: the previous account ({sw.old_email or 'previous'}) hit its usage limit and Jarvis "
+                            f"switched to {sw.new_email}. Continue where you left off: check git status, your branch "
+                            "and what's already done first, and don't redo finished steps."
+                        )
+                        result, is_error, rejected_until, paused = "", False, 0.0, 0.0
+                        continue
+                    if sw.earliest_reset:
+                        paused = sw.earliest_reset
                 if handle.ended_late and result:   # it had finished: don't resume it for its leftover watcher
                     log.info("%s: finished, but background work was still running %d min later: stopped it (%s)",
                              card.ref, BG_AFTER_RESULT // 60, "; ".join(unfinished[:6]))
@@ -1213,6 +1249,13 @@ class Runner:
             REQUEUED.write_text(json.dumps(counts))
         log.info("%s %s", card.ref, status)
         await self.notify(card, kind, question or result, photos)
+
+    @staticmethod
+    def _clear_limit_hold() -> None:
+        state = limit_state()
+        if "until" in state:
+            state.pop("until", None)
+            USAGE_LIMIT.write_text(json.dumps(state))
 
     @staticmethod
     def _hold_since() -> float:

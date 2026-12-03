@@ -239,10 +239,24 @@ def make_server(source: str) -> MCPServer:
         text = await board.status_text(project)
         if hooks.runner.wait_reason:          # e.g. a ticket held back because RAM is short
             text += f"\n\nRunner: {hooks.runner.wait_reason}"
-        from . import usagewatch
+        from . import accounts, usagewatch
         if line := usagewatch.status_line():
             text += f"\n{line}"
+        if acct_line := accounts.status_text():
+            text += f"\n{acct_line}"
         return text + asks_line()
+
+    @server.tool()
+    async def switch_account(email: str = "") -> str:
+        """Switch the active Antigravity account across Mac, Andijon, and Namangan.
+        Leave `email` empty to switch to the best available account in the pool."""
+        from . import accounts
+        sw = await accounts.switch_to_account(email)
+        if not sw.switched:
+            known = ", ".join(accounts.list_emails()) or "none"
+            return f"Couldn't switch account ({sw.reason}). Saved accounts: {known}."
+        peers = f" Synced to: {', '.join(sw.synced_nodes)}." if sw.synced_nodes else ""
+        return f"Switched Antigravity account from {sw.old_email or 'none'} to {sw.new_email}.{peers}"
 
     @server.tool()
     async def project_board(project: str, sprint: str = "", status: str = "") -> str:
