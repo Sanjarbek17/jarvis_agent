@@ -479,7 +479,8 @@ def current_status(force: bool = False) -> dict:
 
     res: dict = {
         "engine": eff,
-        "configured_engine": JARVIS_ENGINE,
+        "configured_engine": accounts.configured_engine(JARVIS_ENGINE),
+        "manual_engine": accounts.manual_engine(),
         "fallback": accounts.is_claude_fallback(JARVIS_ENGINE),
     }
     if active := accounts.active_email():

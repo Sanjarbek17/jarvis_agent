@@ -972,6 +972,7 @@ async function send(chat, text, audio, images = [], reply = null) {
     thinking.delete(chat.id);
     if (audio && !res.heard) toast("Jarvis couldn't make out that voice message.");
     followChat(chat, res.chat_project || res.reply?.chat_project);
+    if (res.command || res.reply?.command) pollWorkers();
   } catch (e) {
     thinking.delete(chat.id);
     if (e.status === 401) return;

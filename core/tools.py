@@ -259,6 +259,18 @@ def make_server(source: str) -> MCPServer:
         return f"Switched Antigravity account from {sw.old_email or 'none'} to {sw.new_email}.{peers}"
 
     @server.tool()
+    async def switch_engine(engine: str = "") -> str:
+        """Switch the active AI engine ('claude', 'antigravity'/'gemini', 'auto', or '' to toggle)
+        and sync the change across Mac, Andijon, and Namangan."""
+        from . import accounts, chatcmd
+        res = await accounts.switch_engine(engine)
+        if not res.switched:
+            return f"Couldn't switch engine ({res.reason})."
+        chatcmd._clear_runner_hold()
+        peers = f" Synced to: {', '.join(res.synced_nodes)}." if res.synced_nodes else ""
+        return f"Switched engine from {res.old_engine} to {res.new_engine}.{peers}"
+
+    @server.tool()
     async def project_board(project: str, sprint: str = "", status: str = "") -> str:
         """A project's board with counts per status and per sprint, then the tickets (with refs).
         Filter when a board is big: sprint = an exact sprint like "S5"; status = "open" (default),
