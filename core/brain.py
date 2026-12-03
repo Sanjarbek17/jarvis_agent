@@ -9,10 +9,11 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from pathlib import Path
 from typing import AsyncIterator, Callable
 
-from . import coremem, memory, origin, usagewatch
+from . import accounts, coremem, memory, origin, usagewatch
 from .config import (
     AGY_BRAIN_MODEL,
     AGY_CLI,
@@ -356,11 +357,18 @@ class Brain:
         self.proc: asyncio.subprocess.Process | None = None
         self.lock = asyncio.Lock()
         self.session_id = ""      # to resume the conversation when restarted
+        self.running_engine = ""  # active engine of the running proc ("antigravity" or "claude")
+        self.running_email = ""   # active Antigravity account email of the running proc
+        self.engine_sessions: dict[str, str] = {}   # separate resume/conversation ids per engine
         self.version = 0          # projects_version() the running process was started with
         self.core_version = 0     # coremem.version() it was started with
+        self.account_gen = 0      # accounts.generation() it was started with
         self.notes: list[str] = []  # things that happened elsewhere, sent along with the next message
         self.origin = ""          # "app:<chat id>" for app chats: tool calls say where he asked (core/origin.py)
         self.was_stopped = False
+
+    def _engine(self) -> str:
+        return accounts.active_engine(JARVIS_ENGINE)
 
     def _system(self) -> str:
         if self.guest_prompt:
@@ -374,9 +382,16 @@ class Brain:
         return base_prompt() + core + "\n\n" + CHAT_STYLE
 
     async def start(self):
+        engine = self._engine()
+        if not self.running_engine and self.session_id and engine not in self.engine_sessions:
+            self.engine_sessions[engine] = self.session_id
+        self.running_engine = engine
+        self.running_email = accounts.active_email() if engine == "antigravity" else ""
+        self.session_id = self.engine_sessions.get(engine, "")
         self.version = projects_version()
         self.core_version = coremem.version()
-        if JARVIS_ENGINE == "antigravity":
+        self.account_gen = accounts.generation()
+        if engine == "antigravity":
             resume = ["--conversation", self.session_id] if self.session_id else []
             cmd = [
                 AGY_CLI,
@@ -434,6 +449,8 @@ class Brain:
             if self.notes:
                 text = "\n\n".join([*self.notes, text])
                 self.notes.clear()
+            cur_engine = self._engine()
+            cur_email = accounts.active_email() if cur_engine == "antigravity" else ""
             if self.mode in ("call", "chat") and self.proc and self.version != projects_version():
                 # projects.json changed: restart with the new list and folders, same conversation
                 log.info("projects changed, restarting the %s brain", self.mode)
@@ -448,14 +465,26 @@ class Brain:
                 await self.stop()
                 await self.proc.wait()
                 self.proc = None
-            for attempt in (0, 1):
+            elif self.proc and (
+                self.account_gen != accounts.generation()
+                or self.running_engine != cur_engine
+                or (cur_engine == "antigravity" and cur_email and self.running_email and cur_email != self.running_email)
+            ):
+                log.info("engine/account changed (%s -> %s), restarting the %s brain", self.running_engine or "none", cur_engine, self.mode)
+                await self.stop()
+                await self.proc.wait()
+                self.proc = None
+            limit_retried = False
+            attempt = 0
+            while attempt < 3:
                 if self.proc is None or self.proc.returncode is not None:
                     await self.start()
                 had_session = bool(self.session_id)
                 got_output = False
                 missing_session = False
+                limit_hit_err = ""
                 with origin.active(self.origin):
-                    if JARVIS_ENGINE == "antigravity":
+                    if self.running_engine == "antigravity":
                         orchestrator_guard = (
                             "[ORCHESTRATOR RULE: You are Jarvis, an orchestrator and butler, NOT a developer agent. "
                             "You must NEVER analyze code to solve bugs, suggest implementation plans, ask to confirm edits, "
@@ -476,13 +505,17 @@ class Brain:
                             event = json.loads(line)
                         except json.JSONDecodeError:
                             continue
-                        if "event" in event:
+                        if isinstance(event.get("event"), str):
                             event_type = event.get("event")
                             if event_type == "init":
                                 self.session_id = event.get("conversation_id") or self.session_id
+                                if self.session_id:
+                                    self.engine_sessions[self.running_engine] = self.session_id
                             elif event_type == "step_update":
                                 step = event.get("step_update", {})
                                 self.session_id = step.get("conversation_id") or self.session_id
+                                if self.session_id:
+                                    self.engine_sessions[self.running_engine] = self.session_id
                                 delta = step.get("text_delta")
                                 if delta:
                                     got_output = True
@@ -501,14 +534,23 @@ class Brain:
                                     if had_session and not got_output and "not found" in err_txt.lower() and attempt == 0:
                                         missing_session = True
                                         break
+                                    if self.running_engine == "antigravity" and not got_output and not limit_retried and accounts.LIMIT_TEXT.search(err_txt):
+                                        limit_hit_err = err_txt
+                                        break
                                     self.session_id = res.get("conversation_id") or self.session_id
+                                    if self.session_id:
+                                        self.engine_sessions[self.running_engine] = self.session_id
                                     log.error("brain error: %s", err_txt)
                                 else:
                                     self.session_id = res.get("conversation_id") or self.session_id
+                                    if self.session_id:
+                                        self.engine_sessions[self.running_engine] = self.session_id
                                 return
                             continue
 
                         self.session_id = event.get("session_id") or self.session_id
+                        if self.session_id:
+                            self.engine_sessions[self.running_engine] = self.session_id
                         kind = event.get("type")
                         if kind == "stream_event":
                             delta = event["event"].get("delta", {})
@@ -535,14 +577,46 @@ class Brain:
                             if event.get("is_error"):
                                 log.error("brain error: %s", err_txt)
                             return
+                if limit_hit_err:
+                    limit_retried = True
+                    sw = await accounts.handle_usage_limit(self.running_email or accounts.active_email(), reason="brain_quota")
+                    await self.stop()
+                    self.was_stopped = False
+                    if self.proc:
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(self.proc.wait(), 3)
+                    self.proc = None
+                    if sw.switched:
+                        if sw.newly_switched and usagewatch.sender:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            with contextlib.suppress(Exception):
+                                await usagewatch.sender(f"🔄 Usage limit reached on {sw.old_email or 'previous account'}; auto-switched to {sw.new_email}{peers_note}.")
+                        attempt += 1
+                        continue
+                    if sw.fallback_engine == "claude":
+                        if sw.fallback_activated and usagewatch.sender:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            at = time.strftime("%H:%M", time.localtime(sw.earliest_reset)) if sw.earliest_reset else "reset"
+                            with contextlib.suppress(Exception):
+                                await usagewatch.sender(
+                                    f"🔄 All Antigravity accounts hit their quota limit; falling back to Claude until {at}{peers_note}."
+                                )
+                        attempt += 1
+                        continue
+                    log.error("brain error (all accounts limited): %s", limit_hit_err)
+                    yield "The Antigravity usage limit was reached on all saved accounts. I'll resume automatically once one resets."
+                    return
                 if missing_session:
                     log.warning("session %s not found on %s; starting a fresh brain session", self.session_id, NODE_NAME)
                     await self.stop()
+                    self.was_stopped = False
                     if self.proc:
                         with contextlib.suppress(Exception):
                             await asyncio.wait_for(self.proc.wait(), 3)
                     self.proc = None
                     self.session_id = ""
+                    self.engine_sessions.pop(self.running_engine, None)
+                    attempt += 1
                     continue
                 if self.was_stopped:
                     self.proc = None
@@ -564,7 +638,21 @@ class Brain:
                     await asyncio.wait_for(self.proc.wait(), 5)
             self.proc = None
             self.session_id = ""
+            self.running_engine = ""
+            self.running_email = ""
+            self.engine_sessions.clear()
             self.notes.clear()
+
+    async def stop_if_idle(self):
+        """Stop an idle CLI subprocess without dropping saved per-engine session IDs."""
+        if self.proc and not self.lock.locked():
+            async with self.lock:
+                if self.proc:
+                    await self.stop()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(self.proc.wait(), 3)
+                    self.proc = None
+                    self.was_stopped = False
 
     async def stop(self):
         self.was_stopped = True

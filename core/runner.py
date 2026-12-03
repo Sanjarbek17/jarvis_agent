@@ -21,11 +21,11 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import autoanswer, board, hookset, grants, localboard, origin, ramguard, remote, tgfmt, usagewatch
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, origin, ramguard, remote, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from .config import (rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
-                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_dirs, project_host, reload_projects,
+                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_dirs, project_host, projects_version, reload_projects,
                      AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE)
 
 log = logging.getLogger("jarvis.runner")
@@ -137,12 +137,7 @@ async def close_chrome_of(owner: str, older_than: float = -1) -> None:
 LIMIT_MARGIN = 120           # start again this long after the announced reset
 PROBE_EVERY = 10 * 60        # while held for the limit, read the live usage this often (an early reset ends the hold)
 LIMIT_FALLBACK = 30 * 60     # no reset time known: try again after this long
-_LIMIT_TEXT = re.compile(
-    r"hit your (\S+ )?limit|usage limit reached|out of (extra )?usage|"
-    r"individual quota reached|MODEL_CAPACITY_EXHAUSTED|Allocation Quota Reached|"
-    r"RESOURCE_EXHAUSTED|quota (exceeded|reached|exhausted)",
-    re.I,
-)
+_LIMIT_TEXT = accounts.LIMIT_TEXT
 # a "done" result whose ending says it is waiting on Sanjar (a merge, approval, decision...)
 _BLOCKED = re.compile(
     r"(once|after|when|until)\b[^.\n]{0,80}\b(merged?|approved?|approve|push(ed)? to main|you (decide|confirm|choose|answer|reply))"
@@ -429,15 +424,22 @@ def limited_until() -> float:
     return until + LIMIT_MARGIN if until else 0.0
 
 
-def hit_limit(result: str, is_error: bool, rejected_until: float) -> float:
+def hit_limit(result: str, is_error: bool, rejected_until: float, engine: str = "") -> float:
     """Did this worker stop because of the usage limit? Returns when it resets (0 = no)."""
     tail = (result or "")[-400:]
     if _LIMIT_TEXT.search(tail) or (rejected_until and (is_error or not tail.strip())):
         if rejected_until:
             return rejected_until
-        gem_reset = usagewatch.current_status(force=True).get("gemini", {}).get("resets_at")
-        if JARVIS_ENGINE == "antigravity" and gem_reset and float(gem_reset) > time.time():
-            return float(gem_reset)
+        eff_engine = engine or accounts.active_engine(JARVIS_ENGINE)
+        if eff_engine == "antigravity":
+            gem = usagewatch.current_status(force=True).get("gemini", {})
+            w_rem = gem.get("weekly_remaining")
+            w_reset = float(gem.get("weekly_resets_at") or 0.0)
+            if w_rem is not None and float(w_rem) <= 0.0 and w_reset > time.time():
+                return w_reset
+            gem_reset = gem.get("resets_at")
+            if gem_reset and float(gem_reset) > time.time():
+                return float(gem_reset)
         return time.time() + LIMIT_FALLBACK
     return 0.0
 
@@ -637,7 +639,7 @@ def progress_text(path: Path, running: bool, steps: int = 12) -> str:
             started = e["timestamp"]
 
         # Antigravity format
-        if "event" in e:
+        if isinstance(e.get("event"), str):
             event_type = e.get("event")
             if event_type == "step_update":
                 step = e.get("step_update", {})
@@ -726,6 +728,9 @@ class Runner:
         self.started: dict[str, float] = {}             # ref -> when its ticket started (epoch)
         self._adopted: set[str] = set()                 # refs whose live worker was adopted after a restart
         self._probed = 0.0                              # last live usage reading asked for (monotonic)
+        self._agy_probed = 0.0                          # last early-reset Antigravity probe during Claude fallback
+        self._projects_ver = projects_version()
+        self._sync_task: asyncio.Task | None = None
 
     async def run_forever(self, recover: bool = True):
         """recover: at Jarvis's start (workers of the old process are gone). False when the self-check
@@ -882,6 +887,11 @@ class Runner:
         self.finished = {ref: ts for ref, ts in self.finished.items() if ts > cutoff}
         await self._requeue_after()
         await self._flush_pending()
+        cur_ver = projects_version()
+        if cur_ver != self._projects_ver:
+            self._projects_ver = cur_ver
+            if gitsync.auto_enabled() and (self._sync_task is None or self._sync_task.done()):
+                self._sync_task = asyncio.create_task(gitsync.sync_all_local_async(), name="gitsync-projects-reload")
         if RESTART_PENDING.exists():         # let the waiting restart happen; the queue resumes right after
             if time.monotonic() - self.held_logged > 300:
                 log.info("restart pending: not starting new workers")
@@ -889,7 +899,24 @@ class Runner:
             return
         until = limited_until()
         state = limit_state()
-        engine_name = state.get("engine") or ("Gemini" if JARVIS_ENGINE == "antigravity" else "Claude")
+        eff_engine = accounts.active_engine(JARVIS_ENGINE)
+        engine_name = state.get("engine") or ("Gemini" if eff_engine == "antigravity" else "Claude")
+        if accounts.configured_engine(JARVIS_ENGINE) == "antigravity" and (until > time.time() or accounts.is_claude_fallback(JARVIS_ENGINE)):
+            probe_early = False
+            if accounts.is_claude_fallback(JARVIS_ENGINE) and time.monotonic() - self._agy_probed > PROBE_EVERY:
+                self._agy_probed = time.monotonic()
+                probe_early = True
+            sw = await accounts.check_available_after_limit(probe_early=probe_early)
+            if sw and sw.switched:
+                log.info("account %s is available; ending %s", sw.new_email, "Claude fallback" if sw.returned_from_fallback else "usage-limit hold")
+                if sw.newly_switched and usagewatch.sender:
+                    peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                    if sw.returned_from_fallback:
+                        await usagewatch.sender(f"🔄 Antigravity account {sw.new_email} reset{peers_note}; switching back from Claude to Antigravity.")
+                    else:
+                        await usagewatch.sender(f"🔄 Switched Antigravity account to {sw.new_email}{peers_note}; resuming workers.")
+                self._clear_limit_hold()
+                until = 0.0
         if until > time.time() and usagewatch.allowed_since(self._hold_since()):
             log.info("%s usage was reset early: ending the hold now", engine_name)
             until = 1.0                      # the "it has reset" branch below clears it
@@ -990,7 +1017,10 @@ class Runner:
                             "host": self.hosts.get(ref, NODE_NAME),
                             "started": self.started.get(ref, 0.0), "step": step, "active": active})
         return {"count": len(workers), "workers": workers, "waiting": self.wait_reason, "at": time.time(),
-                "limits": usagewatch.current_status(), "limit_status": usagewatch.limit_summary()}
+                "limits": usagewatch.current_status(), "limit_status": usagewatch.limit_summary(),
+                "active_account": accounts.active_email(), "accounts": accounts.status_summary(),
+                "active_engine": accounts.active_engine(JARVIS_ENGINE),
+                "fallback": accounts.fallback_info()}
 
     def progress(self, project: str, ticket: str = "") -> str:
         """For the worker_progress tool: the live log of a project's worker (or a past ticket's)."""
@@ -1053,6 +1083,8 @@ class Runner:
                 self.finished[card.ref] = time.monotonic()   # board unreachable: leave it Queued, retry later
                 self.hosts.pop(card.ref, None)
                 return
+        if not adopt:
+            await gitsync.auto_ensure_project(card.project)
 
         worktrees: list[tuple[Path, Path]] = [(Path(a), Path(b)) for a, b in (adopt or {}).get("worktrees", [])]
         origins: dict[str, str] = dict((adopt or {}).get("origins") or {})
@@ -1108,14 +1140,17 @@ class Runner:
         self.current[card.ref] = card
         self.started[card.ref] = time.time()
 
-        def make_cmd(prompt: str) -> list[str]:
-            if JARVIS_ENGINE == "antigravity":
+        def engine_session_key(engine: str) -> str:
+            return session_key if engine == JARVIS_ENGINE else f"{session_key}:{engine}"
+
+        def make_cmd(prompt: str, engine: str) -> list[str]:
+            if engine == "antigravity":
                 cmd = [AGY_CLI, "-p", prompt, "--model", AGY_WORKER_MODEL,
                        "--output-format", "stream-json",
                        "--dangerously-skip-permissions"]
                 for extra in dirs[1:]:
                     cmd += ["--add-dir", str(extra)]
-                session = _load_sessions().get(session_key)
+                session = _load_sessions().get(engine_session_key("antigravity"))
                 if session:
                     cmd += ["--conversation", session]
                 return cmd
@@ -1127,7 +1162,7 @@ class Runner:
                    "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)"]
             for extra in dirs[1:]:
                 cmd += ["--add-dir", str(extra)]
-            session = _load_sessions().get(session_key)
+            session = _load_sessions().get(engine_session_key("claude"))
             if session:
                 cmd += ["--resume", session]
             return cmd
@@ -1151,6 +1186,10 @@ class Runner:
         path = LOGS / f"{card.project}-{card.ref}.jsonl"
         cancelled = False
         remote_handle: RemoteWorkerProc | None = None
+        await asyncio.to_thread(accounts.reconcile_local, True)
+        run_engine = str((adopt or {}).get("engine") or accounts.active_engine(JARVIS_ENGINE))
+        worker_email = accounts.active_email() if run_engine == "antigravity" else ""
+        account_switches = 0
         try:
             while True:
                 bg: dict[str, str] = {}        # background tasks started in this run, still running
@@ -1172,7 +1211,8 @@ class Runner:
                             "cwd": remote_dirs[0] if remote_dirs else "",
                             "add_dirs": remote_dirs[1:],
                             "prompt": prompt,
-                            "session_id": _load_sessions().get(session_key, ""),
+                            "engine": run_engine,
+                            "session_id": _load_sessions().get(engine_session_key(run_engine), ""),
                             "attempt": attempt,
                             "app_chat": origin.get(card.ref).get("chat", ""),
                             "worktrees": [[str(a), str(b)] for a, b in worktrees],
@@ -1184,8 +1224,8 @@ class Runner:
                         _set_worker(card.ref, {
                             "pid": handle.pid, "project": card.project, "log": str(path),
                             "offset": 0, "remote_offset": remote_off, "attempt": attempt,
-                            "started": time.time(), "host": host, "remote_dirs": remote_dirs,
-                            "origins": origins, "non_git": non_git,
+                            "started": time.time(), "host": host, "engine": run_engine,
+                            "remote_dirs": remote_dirs, "origins": origins, "non_git": non_git,
                             "worktrees": [[str(a), str(b)] for a, b in worktrees],
                         })
                     remote_handle = handle
@@ -1201,14 +1241,14 @@ class Runner:
                         offset, replay_until = path.stat().st_size if attempt and path.exists() else 0, -1
                         with path.open("ab" if attempt else "wb") as out:
                             proc = await asyncio.create_subprocess_exec(
-                                *make_cmd(prompt), cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
+                                *make_cmd(prompt, run_engine), cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
                                 env={**os.environ, **GIT_ENV, "JARVIS_APP_CHAT": origin.get(card.ref).get("chat", ""),
                                      "JARVIS_OWNER": card.ref},
                                 stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
                         handle = WorkerProc(proc.pid, proc)
                         _set_worker(card.ref, {"pid": proc.pid, "project": card.project, "log": str(path),
                                                "offset": offset, "attempt": attempt, "started": time.time(),
-                                               "host": NODE_NAME,
+                                               "host": NODE_NAME, "engine": run_engine,
                                                "worktrees": [[str(a), str(b)] for a, b in worktrees]})
                     stream = _follow(path, offset, handle, replay_until)
                 self.procs[card.ref] = handle
@@ -1217,17 +1257,17 @@ class Runner:
                         event = json.loads(line)
                     except json.JSONDecodeError:
                         continue
-                    if "event" in event:
+                    if isinstance(event.get("event"), str):
                         event_type = event.get("event")
                         if event_type == "init":
                             cid = event.get("conversation_id")
                             if cid:
-                                _save_session(session_key, cid)
+                                _save_session(engine_session_key(run_engine), cid)
                         elif event_type == "step_update":
                             step = event.get("step_update", {})
                             cid = step.get("conversation_id")
                             if cid:
-                                _save_session(session_key, cid)
+                                _save_session(engine_session_key(run_engine), cid)
                             stype = step.get("step_type")
                             if stype in ("tool", "tool_call"):
                                 handle.end_by = 0.0
@@ -1241,7 +1281,7 @@ class Runner:
                             res = event.get("result", {})
                             cid = res.get("conversation_id")
                             if cid:
-                                _save_session(session_key, cid)
+                                _save_session(engine_session_key(run_engine), cid)
                             result = res.get("response", "") or res.get("error", "")
                             is_error = res.get("status") != "SUCCESS"
                             handle.end_by = time.time() + BG_AFTER_RESULT if bg else 0.0
@@ -1253,7 +1293,7 @@ class Runner:
                         continue
 
                     if event.get("session_id"):
-                        _save_session(session_key, event["session_id"])
+                        _save_session(engine_session_key(run_engine), event["session_id"])
                     kind = event.get("type")
                     if kind == "assistant":
                         handle.end_by = 0.0    # woken again (a background task ended): it's working, no deadline
@@ -1298,7 +1338,53 @@ class Runner:
                 if rc and not result:
                     is_error, result = True, f"Worker exited with code {rc}."
                 unfinished = [d for d in [*bg.values(), *cut.values()] if d]
-                paused = hit_limit(result, is_error, rejected_until)
+                paused = hit_limit(result, is_error, rejected_until, engine=run_engine)
+                if paused and run_engine == "antigravity" and account_switches < 3:
+                    sw = await accounts.handle_usage_limit(worker_email, resets_at=paused, reason="worker_quota")
+                    if sw.switched:
+                        account_switches += 1
+                        self._clear_limit_hold()
+                        if sw.newly_switched:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            note_msg = f"🔄 Usage limit reached on {sw.old_email or 'previous account'}; auto-switched to {sw.new_email}{peers_note}."
+                            if usagewatch.sender:
+                                with contextlib.suppress(Exception):
+                                    await usagewatch.sender(note_msg)
+                        await self._push_steps(card, [f"switched account to {sw.new_email}; continuing"])
+                        attempt += 1
+                        worker_email = sw.new_email
+                        prompt = (
+                            f"Note: the previous account ({sw.old_email or 'previous'}) hit its usage limit and Jarvis "
+                            f"switched to {sw.new_email}. Continue where you left off: check git status, your branch "
+                            "and what's already done first, and don't redo finished steps."
+                        )
+                        result, is_error, rejected_until, paused = "", False, 0.0, 0.0
+                        continue
+                    if sw.fallback_engine == "claude":
+                        account_switches += 1
+                        self._clear_limit_hold()
+                        if sw.fallback_activated and usagewatch.sender:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            at = time.strftime("%H:%M", time.localtime(sw.earliest_reset)) if sw.earliest_reset else "reset"
+                            with contextlib.suppress(Exception):
+                                await usagewatch.sender(
+                                    f"🔄 All Antigravity accounts hit their quota limit; falling back to Claude until {at}{peers_note}."
+                                )
+                        await self._push_steps(card, ["all Antigravity accounts limited; falling back to Claude and continuing"])
+                        attempt += 1
+                        run_engine = "claude"
+                        worker_email = ""
+                        prompt = (
+                            _worker_prompt(card, shots)
+                            + (parallel_note(card.ref, worktrees) if worktrees else "")
+                            + "\n\nNote: Antigravity accounts hit their quota limit mid-work and Jarvis switched this task "
+                            "to Claude. Continue where the previous attempt left off: check git status, your branch, and "
+                            "what's already done first, and don't redo finished steps."
+                        )
+                        result, is_error, rejected_until, paused = "", False, 0.0, 0.0
+                        continue
+                    if sw.earliest_reset:
+                        paused = sw.earliest_reset
                 if handle.ended_late and result:   # it had finished: don't resume it for its leftover watcher
                     log.info("%s: finished, but background work was still running %d min later: stopped it (%s)",
                              card.ref, BG_AFTER_RESULT // 60, "; ".join(unfinished[:6]))
@@ -1373,7 +1459,7 @@ class Runner:
             return
 
         if paused:
-            await self._pause_for_limit(card, paused, result)
+            await self._pause_for_limit(card, paused, result, engine=run_engine)
             return
 
         photos = sorted(shots.glob("*.png"))
@@ -1388,6 +1474,7 @@ class Runner:
             return
         if status == "Done":
             grants.revoke(card.ref)          # a permission covers one ticket's work, not later ones
+            await gitsync.auto_sync_project(card.project)
         await self._write(card, jarvis=status, note=question or result[-1900:],
                           stage="done" if status == "Done" else None, log_lines=[f"Jarvis {status}: {result[-1800:]}"])
         self.finished[card.ref] = time.monotonic()   # don't re-pick it while the board catches up
@@ -1396,6 +1483,13 @@ class Runner:
             REQUEUED.write_text(json.dumps(counts))
         log.info("%s %s", card.ref, status)
         await self.notify(card, kind, question or result, photos)
+
+    @staticmethod
+    def _clear_limit_hold() -> None:
+        state = limit_state()
+        if "until" in state:
+            state.pop("until", None)
+            USAGE_LIMIT.write_text(json.dumps(state))
 
     @staticmethod
     def _hold_since() -> float:
@@ -1408,11 +1502,12 @@ class Runner:
         except OSError:
             return time.time()
 
-    async def _pause_for_limit(self, card: Ticket, until: float, result: str):
+    async def _pause_for_limit(self, card: Ticket, until: float, result: str, engine: str = ""):
         """The usage limit stopped this worker: back to Queued (not Failed), no new starts until the
         reset, then it continues in the same session (Sanjar, 2026-11-04: "when reset we should make
         them continue")."""
-        engine_name = "Gemini" if JARVIS_ENGINE == "antigravity" or "quota" in (result or "").lower() else "Claude"
+        eff = engine or accounts.active_engine(JARVIS_ENGINE)
+        engine_name = "Gemini" if eff == "antigravity" or ("quota" in (result or "").lower() and eff == "antigravity") else "Claude"
         state = limit_state()
         state["until"] = max(float(state.get("until") or 0), until)
         state.setdefault("set_at", time.time())          # readings after this can end the hold early
@@ -1469,3 +1564,8 @@ class Runner:
             await board.append_log(card.page_id, [f"• {s}" for s in steps])
         except Exception:
             log.warning("couldn't update steps on %s", card.ref)
+
+
+def clear_limit_hold() -> None:
+    """Clear any queued usage-limit pause so workers resume on a newly switched engine or account."""
+    Runner._clear_limit_hold()

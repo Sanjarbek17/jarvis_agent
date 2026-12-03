@@ -74,6 +74,7 @@ SYNC_EXCLUDE_STATE_FILES = {
     "workers.json",
     "cluster_lease.json",
     "cluster_local.json",
+    "agy_applied.json",
     "boards.db",
     "boards.db-wal",
     "boards.db-shm",
@@ -321,6 +322,10 @@ def unpack_state(blob: bytes) -> dict:
                 if rel.parts[0] in SYNC_EXCLUDE_STATE_DIRS:
                     continue
                 dst = STATE / rel
+                if rel == Path("agy_accounts.json"):
+                    from . import accounts
+                    accounts.merge_from_bytes(item.read_bytes(), target_path=dst)
+                    continue
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 tmp = dst.with_name(f".{dst.name}.sync.tmp")
                 tmp.write_bytes(item.read_bytes())
@@ -498,9 +503,79 @@ async def push_heartbeat_and_state(client: httpx.AsyncClient, base_url: str, blo
     return res
 
 
+async def push_accounts_to_peers(client: httpx.AsyncClient | None = None) -> list[str]:
+    """Push the local Antigravity account pool and active selection to reachable standby peers."""
+    peers = lower_peers(NODE_NAME)
+    if not peers or not cluster_token():
+        return []
+    from . import accounts
+
+    store = await asyncio.to_thread(accounts.export_store)
+    if not (store.get("accounts") or store.get("preferred_engine") or store.get("engine_at") or store.get("fallback_at")):
+        return []
+    headers = auth_headers()
+    own_client = client is None
+    c = httpx.AsyncClient() if own_client else client
+    synced: list[str] = []
+    try:
+        async def _push(name: str, url: str) -> None:
+            try:
+                r = await c.post(
+                    f"{url}/cluster/account",
+                    json={"store": store},
+                    headers=headers,
+                    timeout=REQUEST_TIMEOUT,
+                )
+                r.raise_for_status()
+                synced.append(name)
+            except Exception as e:
+                log.debug("cluster account push to %s skipped/failed: %s", name, _err_text(e))
+
+        await asyncio.gather(*(_push(name, url) for name, url in peers))
+    finally:
+        if own_client:
+            await c.aclose()
+    return synced
+
+
+async def harvest_accounts_from_peers(client: httpx.AsyncClient | None = None) -> None:
+    """Fetch account pools from reachable lower-tier peers and merge into local store."""
+    peers = lower_peers(NODE_NAME)
+    if not peers or not cluster_token():
+        return
+    from . import accounts
+
+    headers = auth_headers()
+    own_client = client is None
+    c = httpx.AsyncClient() if own_client else client
+    try:
+        async def _pull(name: str, url: str) -> dict | None:
+            try:
+                r = await c.get(f"{url}/cluster/account", headers=headers, timeout=REQUEST_TIMEOUT)
+                r.raise_for_status()
+                data = r.json()
+                return data.get("store") if isinstance(data, dict) else None
+            except Exception as e:
+                log.debug("cluster account harvest from %s skipped/failed: %s", name, _err_text(e))
+                return None
+
+        stores = await asyncio.gather(*(_pull(name, url) for name, url in peers))
+        for st in stores:
+            if isinstance(st, dict) and (
+                st.get("accounts") or st.get("preferred_engine") or st.get("engine_at") or st.get("fallback_at")
+            ):
+                await asyncio.to_thread(accounts.merge_from_cluster, st, True)
+    finally:
+        if own_client:
+            await c.aclose()
+
+
 async def acquire_before_start() -> str:
     """Run before Jarvis connects to Telegram/appserver on primary (or higher-tier) start.
     Returns the previous holder name if state was recovered from a failover node, else ''."""
+    from . import accounts
+
+    await asyncio.to_thread(accounts.reconcile_local, True)
     peers = lower_peers(NODE_NAME)
     if not peers or not cluster_token():
         return ""
@@ -565,6 +640,11 @@ async def acquire_before_start() -> str:
             except Exception:
                 log.exception("cluster: failed to pull state from %s", best_name)
                 best_name = ""
+
+        # Sync Antigravity account pool across peers (harvest any offline switches/accounts, then broadcast active)
+        with contextlib.suppress(Exception):
+            await harvest_accounts_from_peers(client)
+            await push_accounts_to_peers(client)
 
         # Send fast lightweight initial heartbeat so standby nodes lock our active lease immediately;
         # hot state (~2 MB) and media buckets sync asynchronously via background loops.
@@ -704,6 +784,10 @@ async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> Non
                     last_confirmed_hb = last_hb_sent
                     local_meta = {**local_meta, "last_active_ts": last_hb_sent, "seq": seq}
                     save_local_meta(local_meta)
+                from . import accounts
+                with contextlib.suppress(Exception):
+                    if await asyncio.to_thread(accounts.reconcile_local, True):
+                        await push_accounts_to_peers(client)
     finally:
         state_sync_task.cancel()
         file_sync_task.cancel()

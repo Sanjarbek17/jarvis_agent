@@ -52,6 +52,16 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "CAMERA", ["-f", "lavfi", "-i", "testsrc=size=320x240:rate=30"])   # even a direct call
     monkeypatch.setattr(runner, "online", lambda timeout=3: True)
     monkeypatch.setattr(runner, "project_host", lambda p: runner.NODE_NAME)
-    from core import origin
+    from core import accounts, origin
     monkeypatch.setattr(origin, "FILE", tmp_path / "ticket_origin.json")
+    monkeypatch.setattr(accounts, "ACCOUNTS_FILE", tmp_path / "agy_accounts.json")
+    monkeypatch.setattr(accounts, "APPLIED_FILE", tmp_path / "agy_applied.json")
+    monkeypatch.setattr(accounts, "LINUX_TOKEN_PATHS", [tmp_path / "antigravity-oauth-token"])
+    monkeypatch.setattr(accounts, "read_os_credential", lambda: None)
+    monkeypatch.setattr(accounts, "write_os_credential", lambda payload: True)
+
+    async def _no_acct_probe(*a, **kw):
+        return None
+
+    monkeypatch.setattr(accounts, "probe_current_quota", _no_acct_probe)
 

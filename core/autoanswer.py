@@ -15,7 +15,7 @@ import json
 import logging
 import re
 
-from . import memory
+from . import accounts, memory
 from .brain import BRAIN_MODEL
 from .config import AGY_BRAIN_MODEL, AGY_CLI, DEV, JARVIS_ENGINE, PROJECTS, reload_projects, rules_text
 
@@ -84,36 +84,44 @@ async def answer(card, question: str, result: str) -> dict | None:
     prompt = PROMPT.format(project=card.project, ref=card.ref, title=card.title, url=card.url,
                            question=question, result=result[-3000:], memories=memories or "(nothing found)",
                            rules=rules_text() or "(none)", folders=", ".join(folders) or "(none)")
-    if JARVIS_ENGINE == "antigravity":
-        cmd = [AGY_CLI, "-p", prompt, "--model", AGY_BRAIN_MODEL, "--output-format", "json",
-               "--dangerously-skip-permissions", "--add-dir", str(DEV)]
-        for f in folders:
-            cmd += ["--add-dir", f]
-    else:
-        cmd = ["claude", "-p", prompt, "--model", BRAIN_MODEL, "--output-format", "json",
-               "--tools", "Read,Glob,Grep", "--add-dir", str(DEV), "--setting-sources", "",
-               "--strict-mcp-config", "--no-session-persistence"]
-        for f in folders:
-            cmd += ["--add-dir", f]
-    proc = await asyncio.create_subprocess_exec(*cmd, cwd=folders[0] if folders else None,
-                                                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                                                stderr=asyncio.subprocess.DEVNULL)
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), TIMEOUT)
-        envelope = json.loads(out)
-        text = envelope.get("response") or envelope.get("result") or ""
-        m = re.search(r"\{.*\}", text, re.S)
-        data = json.loads(m.group(0)) if m else {"answer": text.strip(), "basis": "your call"}
-        out = {"answer": str(data.get("answer") or "").strip(), "basis": str(data.get("basis") or ""),
-               "needs_sanjar": bool(data.get("needs_sanjar")), "ask_sanjar": str(data.get("ask_sanjar") or "").strip()}
-        if out["needs_sanjar"] and not out["ask_sanjar"]:
-            out["ask_sanjar"] = question
-        return out if (out["answer"] or out["needs_sanjar"]) else None
-    except Exception as e:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        log.warning("auto-answer failed for %s: %r", card.ref, e)
-        return None
+    for attempt in (0, 1):
+        run_engine = accounts.active_engine(JARVIS_ENGINE)
+        if run_engine == "antigravity":
+            cmd = [AGY_CLI, "-p", prompt, "--model", AGY_BRAIN_MODEL, "--output-format", "json",
+                   "--dangerously-skip-permissions", "--add-dir", str(DEV)]
+            for f in folders:
+                cmd += ["--add-dir", f]
+        else:
+            cmd = ["claude", "-p", prompt, "--model", BRAIN_MODEL, "--output-format", "json",
+                   "--tools", "Read,Glob,Grep", "--add-dir", str(DEV), "--setting-sources", "",
+                   "--strict-mcp-config", "--no-session-persistence"]
+            for f in folders:
+                cmd += ["--add-dir", f]
+        proc = await asyncio.create_subprocess_exec(*cmd, cwd=folders[0] if folders else None,
+                                                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.DEVNULL)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), TIMEOUT)
+            envelope = json.loads(out)
+            err_txt = str(envelope.get("error") or envelope.get("result") or "")
+            if attempt == 0 and run_engine == "antigravity" and (envelope.get("is_error") or envelope.get("status") == "ERROR") and accounts.LIMIT_TEXT.search(err_txt):
+                sw = await accounts.handle_usage_limit(accounts.active_email(), reason="autoanswer_quota")
+                if sw.switched or sw.fallback_engine == "claude":
+                    continue
+            text = envelope.get("response") or envelope.get("result") or ""
+            m = re.search(r"\{.*\}", text, re.S)
+            data = json.loads(m.group(0)) if m else {"answer": text.strip(), "basis": "your call"}
+            out = {"answer": str(data.get("answer") or "").strip(), "basis": str(data.get("basis") or ""),
+                   "needs_sanjar": bool(data.get("needs_sanjar")), "ask_sanjar": str(data.get("ask_sanjar") or "").strip()}
+            if out["needs_sanjar"] and not out["ask_sanjar"]:
+                out["ask_sanjar"] = question
+            return out if (out["answer"] or out["needs_sanjar"]) else None
+        except Exception as e:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            log.warning("auto-answer failed for %s: %r", card.ref, e)
+            return None
+    return None
 
 
 def enabled(project: str) -> bool:

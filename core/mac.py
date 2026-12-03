@@ -6,6 +6,7 @@ The brain hands jobs over with the mac_task tool. A quick job's result goes stra
 the brain; a slow one keeps running and its result comes later via `notify`.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .config import AGY_CLI, AGY_WORKER_MODEL, HERE, INBOX, JARVIS_ENGINE, LOGS, MAC_NEVER_DO, SHOTS, STATE
-from . import hookset, usagewatch
+from . import accounts, hookset, usagewatch
 from .runner import NEEDS_ME, progress_text
 
 log = logging.getLogger("jarvis.mac")
@@ -73,11 +74,28 @@ class MacWorker:
         self.current = ""          # task being done
         self.log_path: Path | None = None
 
-    def _session(self) -> str:
+    def _load_sessions(self) -> dict:
         try:
-            return json.loads(SESSION.read_text()).get("id", "")
+            data = json.loads(SESSION.read_text())
+            return data if isinstance(data, dict) else {}
         except (FileNotFoundError, json.JSONDecodeError):
-            return ""
+            return {}
+
+    def _session(self, engine: str = "") -> str:
+        data = self._load_sessions()
+        eng = (engine or accounts.active_engine(JARVIS_ENGINE)).lower()
+        if sid := data.get(eng):
+            return str(sid)
+        return str(data.get("id") or "") if eng == JARVIS_ENGINE else ""
+
+    def _save_session(self, engine: str, sid: str) -> None:
+        if not sid:
+            return
+        data = self._load_sessions()
+        data[engine] = sid
+        if engine == JARVIS_ENGINE:
+            data["id"] = sid
+        SESSION.write_text(json.dumps(data))
 
     async def run(self, task: str, words: str, app_chat: str = "") -> tuple[str, list[Path], bool]:
         """Do one task (waits for the one before it). Returns (text for Sanjar, photos, is_question)."""
@@ -86,64 +104,86 @@ class MacWorker:
             shots = SHOTS / f"mac-{stamp}"
             shots.mkdir(exist_ok=True)
             self.current, self.log_path = task, LOGS / f"mac-{stamp}.jsonl"
-            if JARVIS_ENGINE == "antigravity":
-                cmd = [
-                    AGY_CLI, "-p", _prompt(task, words, shots), "--model", AGY_WORKER_MODEL,
-                    "--output-format", "stream-json", "--dangerously-skip-permissions",
-                    "--add-dir", str(Path.home()),
-                ]
-                if session := self._session():
-                    cmd += ["--conversation", session]
-            else:
-                cmd = ["claude", "-p", _prompt(task, words, shots), "--settings", hookset.SETTINGS, "--output-format", "stream-json",
-                       "--verbose", "--permission-mode", "bypassPermissions", "--add-dir", str(Path.home()),
-                       "--disallowedTools", "Bash(sudo:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
-                       "Bash(diskutil erase:*)", "Bash(csrutil:*)"]
-                if session := self._session():
-                    cmd += ["--resume", session]
             log.info("mac task: %s", task)
             result, is_error = "", False
-            try:
-                with self.log_path.open("w") as logfile:
-                    self.proc = await asyncio.create_subprocess_exec(
-                        *cmd, cwd=WORKDIR, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.STDOUT, limit=50_000_000,
-                        env={**os.environ, "JARVIS_APP_CHAT": app_chat, "JARVIS_OWNER": "mac"})
-                    while line := await self.proc.stdout.readline():
-                        logfile.write(line.decode(errors="replace"))
-                        logfile.flush()
-                        try:
-                            event = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        if "event" in event:
-                            event_type = event.get("event")
-                            if event_type == "init":
-                                cid = event.get("conversation_id")
-                                if cid:
-                                    SESSION.write_text(json.dumps({"id": cid}))
-                            elif event_type == "result":
-                                res = event.get("result", {})
-                                cid = res.get("conversation_id")
-                                if cid:
-                                    SESSION.write_text(json.dumps({"id": cid}))
-                                result = res.get("response", "") or res.get("error", "")
-                                is_error = res.get("status") != "SUCCESS"
-                            continue
-                        if event.get("session_id"):
-                            SESSION.write_text(json.dumps({"id": event["session_id"]}))
-                        if event.get("type") == "rate_limit_event":
-                            await usagewatch.report(event.get("rate_limit_info") or {})
-                        if event.get("type") == "result":
-                            result, is_error = event.get("result") or "", bool(event.get("is_error"))
-                    await self.proc.wait()
-                    if self.proc.returncode and not result:
-                        is_error, result = True, f"The Mac worker stopped (exit code {self.proc.returncode})."
-            except Exception as e:
-                log.exception("mac worker crashed")
-                is_error, result = True, f"The Mac worker crashed: {e}"
-            finally:
-                self.proc, self.current = None, ""
+            for attempt in (0, 1):
+                result, is_error = "", False
+                run_engine = accounts.active_engine(JARVIS_ENGINE)
+                if run_engine == "antigravity":
+                    cmd = [
+                        AGY_CLI, "-p", _prompt(task, words, shots), "--model", AGY_WORKER_MODEL,
+                        "--output-format", "stream-json", "--dangerously-skip-permissions",
+                        "--add-dir", str(Path.home()),
+                    ]
+                    if session := self._session("antigravity"):
+                        cmd += ["--conversation", session]
+                else:
+                    cmd = ["claude", "-p", _prompt(task, words, shots), "--settings", hookset.SETTINGS, "--output-format", "stream-json",
+                           "--verbose", "--permission-mode", "bypassPermissions", "--add-dir", str(Path.home()),
+                           "--disallowedTools", "Bash(sudo:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
+                           "Bash(diskutil erase:*)", "Bash(csrutil:*)"]
+                    if session := self._session("claude"):
+                        cmd += ["--resume", session]
+                mac_email = accounts.active_email() if run_engine == "antigravity" else ""
+                try:
+                    with self.log_path.open("a" if attempt else "w") as logfile:
+                        self.proc = await asyncio.create_subprocess_exec(
+                            *cmd, cwd=WORKDIR, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.STDOUT, limit=50_000_000,
+                            env={**os.environ, "JARVIS_APP_CHAT": app_chat, "JARVIS_OWNER": "mac"})
+                        while line := await self.proc.stdout.readline():
+                            logfile.write(line.decode(errors="replace"))
+                            logfile.flush()
+                            try:
+                                event = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if isinstance(event.get("event"), str):
+                                event_type = event.get("event")
+                                if event_type == "init":
+                                    cid = event.get("conversation_id")
+                                    if cid:
+                                        self._save_session("antigravity", cid)
+                                elif event_type == "result":
+                                    res = event.get("result", {})
+                                    cid = res.get("conversation_id")
+                                    if cid:
+                                        self._save_session("antigravity", cid)
+                                    result = res.get("response", "") or res.get("error", "")
+                                    is_error = res.get("status") != "SUCCESS"
+                                continue
+                            if event.get("session_id"):
+                                self._save_session("claude", event["session_id"])
+                            if event.get("type") == "rate_limit_event":
+                                await usagewatch.report(event.get("rate_limit_info") or {})
+                            if event.get("type") == "result":
+                                result, is_error = event.get("result") or "", bool(event.get("is_error"))
+                        await self.proc.wait()
+                        if self.proc.returncode and not result:
+                            is_error, result = True, f"The Mac worker stopped (exit code {self.proc.returncode})."
+                except Exception as e:
+                    log.exception("mac worker crashed")
+                    is_error, result = True, f"The Mac worker crashed: {e}"
+                finally:
+                    self.proc, self.current = None, ""
+                if attempt == 0 and run_engine == "antigravity" and is_error and accounts.LIMIT_TEXT.search(result[-400:]):
+                    sw = await accounts.handle_usage_limit(mac_email, reason="mac_quota")
+                    if sw.switched:
+                        if sw.newly_switched and usagewatch.sender:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            with contextlib.suppress(Exception):
+                                await usagewatch.sender(f"🔄 Usage limit reached on {sw.old_email or 'previous account'}; auto-switched to {sw.new_email}{peers_note}.")
+                        continue
+                    if sw.fallback_engine == "claude":
+                        if sw.fallback_activated and usagewatch.sender:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            at = time.strftime("%H:%M", time.localtime(sw.earliest_reset)) if sw.earliest_reset else "reset"
+                            with contextlib.suppress(Exception):
+                                await usagewatch.sender(
+                                    f"🔄 All Antigravity accounts hit their quota limit; falling back to Claude until {at}{peers_note}."
+                                )
+                        continue
+                break
             lines = result.strip().splitlines()
             question = bool(lines) and lines[-1].strip().upper().startswith(NEEDS_ME)
             if question:

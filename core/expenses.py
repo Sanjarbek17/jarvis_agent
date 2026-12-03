@@ -21,6 +21,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+from . import accounts
 from .config import AGY_BRAIN_MODEL, AGY_CLI, FLATMATES_GROUP_ID, JARVIS_ENGINE, OWNER_ID, STATE, VAR
 
 log = logging.getLogger("jarvis.expenses")
@@ -288,34 +289,41 @@ def _file_of(m) -> tuple[str, str]:
 
 async def ask_model(path) -> dict:
     """What one check says. Only the Read tool, in the folder of these files; the answer is only ever read as numbers."""
-    if JARVIS_ENGINE == "antigravity":
-        cmd = [
-            AGY_CLI, "-p", CHECK_PROMPT.format(name=path.name), "--model", AGY_BRAIN_MODEL,
-            "--output-format", "json", "--dangerously-skip-permissions"
-        ]
-    else:
-        cmd = [
-            "claude", "-p", CHECK_PROMPT.format(name=path.name), "--model", MODEL, "--output-format", "json", "--tools", "Read",
-            "--allowedTools", "Read", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"
-        ]
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=path.parent, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise
-    envelope = json.loads(out)
-    if envelope.get("is_error") or envelope.get("status") == "ERROR":
-        err = envelope.get("error") or envelope.get("result")
-        raise RuntimeError(str(err)[:200])
-    text = envelope.get("response") or envelope.get("result") or ""
-    found = re.search(r"\{.*\}", text, re.S)
-    if not found:
-        raise ValueError("no answer")
-    return json.loads(found.group(0))
+    for attempt in (0, 1):
+        run_engine = accounts.active_engine(JARVIS_ENGINE)
+        if run_engine == "antigravity":
+            cmd = [
+                AGY_CLI, "-p", CHECK_PROMPT.format(name=path.name), "--model", AGY_BRAIN_MODEL,
+                "--output-format", "json", "--dangerously-skip-permissions"
+            ]
+        else:
+            cmd = [
+                "claude", "-p", CHECK_PROMPT.format(name=path.name), "--model", MODEL, "--output-format", "json", "--tools", "Read",
+                "--allowedTools", "Read", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"
+            ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=path.parent, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise
+        envelope = json.loads(out)
+        if envelope.get("is_error") or envelope.get("status") == "ERROR":
+            err = str(envelope.get("error") or envelope.get("result") or "")
+            if attempt == 0 and run_engine == "antigravity" and accounts.LIMIT_TEXT.search(err):
+                sw = await accounts.handle_usage_limit(accounts.active_email(), reason="expenses_quota")
+                if sw.switched or sw.fallback_engine == "claude":
+                    continue
+            raise RuntimeError(err[:200])
+        text = envelope.get("response") or envelope.get("result") or ""
+        found = re.search(r"\{.*\}", text, re.S)
+        if not found:
+            raise ValueError("no answer")
+        return json.loads(found.group(0))
+    raise RuntimeError("expenses check failed after retries")
 
 
 async def read_check(tg, m, ext: str) -> dict:

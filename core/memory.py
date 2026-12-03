@@ -37,6 +37,7 @@ import numpy as np
 from google import genai
 from google.genai import types
 
+from . import accounts
 from .config import AGY_BRAIN_MODEL, AGY_CLI, CALLS, DEV, GEMINI_API_KEY, HERE, JARVIS_ENGINE, STATE
 
 log = logging.getLogger("jarvis.memory")
@@ -215,21 +216,22 @@ RETRYABLE_ENGINE_ERRORS = (
 
 async def _ask_claude_json(prompt: str, model: str = TOPIC_MODEL, timeout: float = TOPIC_TIMEOUT) -> dict:
     """One quick, tool-less Claude/Antigravity call through the CLI; returns the JSON object it answers with."""
-    if JARVIS_ENGINE == "antigravity":
-        cmd = [
-            AGY_CLI,
-            "-p", prompt,
-            "--model", AGY_BRAIN_MODEL,
-            "--output-format", "json",
-            "--dangerously-skip-permissions",
-        ]
-    else:
-        cmd = [
-            "claude", "-p", prompt, "--model", model, "--output-format", "json", "--tools", "",
-            "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"
-        ]
     max_tries = 3
     for attempt in range(max_tries):
+        run_engine = accounts.active_engine(JARVIS_ENGINE)
+        if run_engine == "antigravity":
+            cmd = [
+                AGY_CLI,
+                "-p", prompt,
+                "--model", AGY_BRAIN_MODEL,
+                "--output-format", "json",
+                "--dangerously-skip-permissions",
+            ]
+        else:
+            cmd = [
+                "claude", "-p", prompt, "--model", model, "--output-format", "json", "--tools", "",
+                "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"
+            ]
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
@@ -248,6 +250,10 @@ async def _ask_claude_json(prompt: str, model: str = TOPIC_MODEL, timeout: float
             raise
         if envelope.get("is_error") or envelope.get("status") == "ERROR":
             err = str(envelope.get("error") or envelope.get("result") or "")
+            if attempt < max_tries - 1 and run_engine == "antigravity" and accounts.LIMIT_TEXT.search(err):
+                sw = await accounts.handle_usage_limit(accounts.active_email(), reason="memory_quota")
+                if sw.switched or sw.fallback_engine == "claude":
+                    continue
             if attempt < max_tries - 1 and any(sub in err.lower() for sub in RETRYABLE_ENGINE_ERRORS):
                 log.warning("engine startup error (%s), retrying (%d/%d)...", err[:120], attempt + 1, max_tries)
                 await asyncio.sleep(0.5 * (attempt + 1))

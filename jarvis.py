@@ -45,7 +45,7 @@ from telethon.tl.functions.messages import GetFullChatRequest
 from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 
 from core.paths import VAR
-from core import answering, appserver, blocked, board, cluster, received, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
+from core import accounts, answering, appserver, blocked, board, chatcmd, cluster, received, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
 from core.board import Ticket
 from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_ON, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
@@ -1117,6 +1117,15 @@ async def on_message(event):
             saved = " (Couldn't update core memory first; the chat log still has everything.)"
         await chat.clear()
         await event.reply("Cleared." + saved)
+    elif chatcmd.is_command(text):
+        show_on_site("me", text)
+        gen_before = accounts.generation()
+        reply = await chatcmd.execute(text)
+        if accounts.generation() != gen_before:
+            await chat.stop_if_idle()
+            await appserver.stop_idle_chat_brains()
+        await tgfmt.reply(event, tgfmt.md(reply), link_preview=False)
+        show_on_site("jarvis", reply)
     else:
         await chat_turn(event, await reply_context(event) + text, shown=text)
 
