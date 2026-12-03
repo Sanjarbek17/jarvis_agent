@@ -21,11 +21,11 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, hookset, grants, localboard, origin, ramguard, tgfmt, usagewatch
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, origin, ramguard, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from .config import (rules_text, GIT_FLOW, HERE, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
-                     SHOTS, STATE, project_dirs, AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE)
+                     SHOTS, STATE, project_dirs, projects_version, AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE)
 
 log = logging.getLogger("jarvis.runner")
 SESSIONS = STATE / "sessions.json"
@@ -640,6 +640,8 @@ class Runner:
         self.started: dict[str, float] = {}             # ref -> when its ticket started (epoch)
         self._adopted: set[str] = set()                 # refs whose live worker was adopted after a restart
         self._probed = 0.0                              # last live usage reading asked for (monotonic)
+        self._projects_ver = projects_version()
+        self._sync_task: asyncio.Task | None = None
 
     async def run_forever(self, recover: bool = True):
         """recover: at Jarvis's start (workers of the old process are gone). False when the self-check
@@ -787,6 +789,11 @@ class Runner:
         self.finished = {ref: ts for ref, ts in self.finished.items() if ts > cutoff}
         await self._requeue_after()
         await self._flush_pending()
+        cur_ver = projects_version()
+        if cur_ver != self._projects_ver:
+            self._projects_ver = cur_ver
+            if gitsync.auto_enabled() and (self._sync_task is None or self._sync_task.done()):
+                self._sync_task = asyncio.create_task(gitsync.sync_all_local_async(), name="gitsync-projects-reload")
         if RESTART_PENDING.exists():         # let the waiting restart happen; the queue resumes right after
             if time.monotonic() - self.held_logged > 300:
                 log.info("restart pending: not starting new workers")
@@ -974,6 +981,8 @@ class Runner:
                 return
         elif not worktrees:
             self.in_main[card.project] = card.ref
+            if not adopt:
+                await gitsync.auto_ensure_project(card.project)
 
         def in_tree(d: Path) -> Path:
             for repo, wt in worktrees:
@@ -1241,6 +1250,7 @@ class Runner:
             return
         if status == "Done":
             grants.revoke(card.ref)          # a permission covers one ticket's work, not later ones
+            await gitsync.auto_sync_project(card.project)
         await self._write(card, jarvis=status, note=question or result[-1900:],
                           stage="done" if status == "Done" else None, log_lines=[f"Jarvis {status}: {result[-1800:]}"])
         self.finished[card.ref] = time.monotonic()   # don't re-pick it while the board catches up
