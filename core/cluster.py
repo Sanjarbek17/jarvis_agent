@@ -709,8 +709,32 @@ async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> Non
         file_sync_task.cancel()
 
 
+async def _ssh_ask_fallback(host: str, question: str) -> dict | None:
+    """Fall back to SSH RPC when `node-<host>.sanjarbek17.uz` is unreachable from Mac."""
+    if not IS_MAC:
+        return None
+    cmd_remote = "cd ~/dev/side_project/projects/jarvis && .venv/bin/python scripts/node_agent.py --rpc POST /ask"
+    proc = await asyncio.create_subprocess_exec(
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, cmd_remote,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(json.dumps({"question": question}).encode()), timeout=95.0)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        return None
+    if proc.returncode != 0:
+        return None
+    with contextlib.suppress(Exception):
+        return json.loads(out.decode(errors="replace").splitlines()[-1])
+    return None
+
+
 async def ask_server(server: str, question: str) -> str:
-    """Query an always-on Node Agent (Andijon or Namangan) over HTTPS without SSH."""
+    """Query an always-on Node Agent (Andijon or Namangan) over HTTPS, falling back to SSH."""
     key = server.strip().lower()
     urls = node_urls()
     match = next((n for n in urls if n == key or key in n), None)
@@ -719,15 +743,17 @@ async def ask_server(server: str, question: str) -> str:
     tok = cluster_token()
     if not tok:
         return "JARVIS_CLUSTER_TOKEN is not configured in .env."
-    if not question.strip():
+    q = question.strip()
+    if not q:
         return "Please provide a question for the server agent."
+    https_err = ""
     try:
         async with httpx.AsyncClient() as client:
             r = await client.post(
                 f"{urls[match]}/ask",
-                json={"question": question.strip()},
+                json={"question": q},
                 headers={"Authorization": f"Bearer {tok}"},
-                timeout=130.0,
+                timeout=90.0,
             )
         if r.status_code == 401:
             return f"Authentication failed when talking to {match} node agent."
@@ -737,4 +763,12 @@ async def ask_server(server: str, question: str) -> str:
             return f"{match} agent error: {data.get('error', 'unknown error')}"
         return data.get("answer") or "(empty answer)"
     except Exception as e:
-        return f"Couldn't reach {match} node agent ({urls[match]}): {e}"
+        https_err = _err_text(e)
+        log.warning("HTTPS ask_server %s failed (%s); trying SSH fallback", match, https_err)
+
+    ssh_data = await _ssh_ask_fallback(match, q)
+    if ssh_data:
+        if not ssh_data.get("ok"):
+            return f"{match} agent error (via SSH): {ssh_data.get('error', 'unknown error')}"
+        return ssh_data.get("answer") or "(empty answer)"
+    return f"Couldn't reach {match} node agent ({urls[match]}: {https_err}, SSH fallback also failed)."

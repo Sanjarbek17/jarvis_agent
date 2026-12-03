@@ -1,0 +1,348 @@
+"""Remote build, workspace sync, and continuous hosting client for Andijon / Namangan.
+
+Uses `https://node-<host>.sanjarbek17.uz` first and falls back automatically to
+`ssh <host> ... scripts/node_agent.py --rpc` when HTTPS is unreachable or times out.
+"""
+import asyncio
+import base64
+import contextlib
+import json
+import logging
+import os
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+
+from . import cluster
+from .config import DEV, PROJECTS, REMOTE_HOSTS, reload_projects
+
+log = logging.getLogger("jarvis.remote")
+
+REMOTE_JARVIS_DIR = "~/dev/side_project/projects/jarvis"
+ORIGIN_CERT = Path.home() / ".cloudflared" / "cert-sanjarbek17.pem"
+TUNNEL_IDS = {
+    "andijon": "6557231f-46fa-4cd6-a1c5-899ff42f3160",
+    "namangan": "7c8d255b-0af6-4e19-b061-b338c06597cb",
+}
+_SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15")
+_RSYNC_EXCLUDES = (
+    ".venv",
+    "node_modules",
+    ".gradle",
+    "build",
+    ".dart_tool",
+    ".git",
+    "__pycache__",
+    "*.pyc",
+    ".env",
+    ".env.*",
+)
+
+
+def _node_url(host: str) -> str:
+    return cluster.node_urls().get(host.lower(), "")
+
+
+async def _ssh_rpc(host: str, method: str, path: str, payload: dict | None = None, timeout: float = 30.0) -> dict:
+    cmd_remote = f"cd {REMOTE_JARVIS_DIR} && .venv/bin/python scripts/node_agent.py --rpc {shlex.quote(method)} {shlex.quote(path)}"
+    proc = await asyncio.create_subprocess_exec(
+        "ssh", *_SSH_OPTS, host, cmd_remote,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    body = json.dumps(payload).encode() if payload is not None else b""
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(body), timeout=timeout)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        raise TimeoutError(f"SSH RPC {method} {path} to {host} timed out after {timeout}s")
+    if proc.returncode != 0:
+        msg = err.decode(errors="replace").strip() or out.decode(errors="replace").strip()
+        raise RuntimeError(f"SSH RPC {method} {path} on {host} failed ({proc.returncode}): {msg[:300]}")
+    text = out.decode(errors="replace").strip()
+    if not text:
+        return {"ok": False, "error": "empty SSH RPC response"}
+    return json.loads(text.splitlines()[-1])
+
+
+async def call_node(host: str, method: str, path: str, payload: dict | None = None, timeout: float = 20.0) -> dict:
+    """Invoke a Node Agent endpoint via HTTPS first, falling back to SSH RPC."""
+    url = _node_url(host)
+    headers = cluster.auth_headers()
+    if url and headers:
+        try:
+            async with httpx.AsyncClient() as client:
+                if method.upper() == "GET":
+                    r = await client.get(f"{url}{path}", headers=headers, timeout=timeout)
+                else:
+                    r = await client.post(f"{url}{path}", json=payload or {}, headers=headers, timeout=timeout)
+                if r.status_code < 500 and r.status_code != 401:
+                    return r.json()
+                log.warning("HTTPS %s %s on %s returned HTTP %s; falling back to SSH", method, path, host, r.status_code)
+        except Exception as e:
+            log.warning("HTTPS %s %s on %s failed (%s); falling back to SSH", method, path, host, type(e).__name__)
+    return await _ssh_rpc(host, method.upper(), path, payload, timeout=max(timeout, 30.0))
+
+
+async def call_node_bytes(host: str, path: str, timeout: float = 25.0) -> bytes | None:
+    """Fetch binary content (e.g. screenshot PNG) over HTTPS with SSH RPC base64 fallback."""
+    url = _node_url(host)
+    headers = cluster.auth_headers()
+    if url and headers:
+        try:
+            async with httpx.AsyncClient() as client:
+                r = await client.get(f"{url}{path}", headers=headers, timeout=timeout)
+                if r.status_code == 200:
+                    return r.content
+                if r.status_code == 404:
+                    return None
+        except Exception as e:
+            log.warning("HTTPS GET %s on %s failed (%s); falling back to SSH", path, host, type(e).__name__)
+    res = await _ssh_rpc(host, "GET", path, None, timeout=max(timeout, 30.0))
+    if res.get("ok") and res.get("b64"):
+        return base64.b64decode(res["b64"])
+    return None
+
+
+def discover_project_repos(rel_folders: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Return (origin_urls_by_folder, non_git_folders) inspecting Mac ~/dev."""
+    origins: dict[str, str] = {}
+    non_git: list[str] = []
+    for rel in rel_folders:
+        fp = (DEV / rel).resolve()
+        if (fp / ".git").exists():
+            r = subprocess.run(
+                ["git", "-C", str(fp), "remote", "get-url", "origin"],
+                capture_output=True, text=True, timeout=15,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                origins[rel] = r.stdout.strip()
+                continue
+        if fp.exists():
+            non_git.append(rel)
+    return origins, non_git
+
+
+async def sync_env_files(host: str, rel_folders: list[str]) -> list[str]:
+    """Copy local untracked .env* files (excluding .env.example) to matching remote folders over SSH (chmod 600)."""
+    synced: list[str] = []
+    for rel in rel_folders:
+        local_dir = (DEV / rel).resolve()
+        if not local_dir.is_dir():
+            continue
+        for env_file in sorted(local_dir.glob(".env*")):
+            if not env_file.is_file() or env_file.name == ".env.example":
+                continue
+            remote_dir = f"~/dev/{rel}"
+            remote_file = f"{remote_dir}/{env_file.name}"
+            cmd = f"mkdir -p {shlex.quote(remote_dir)} && cat > {shlex.quote(remote_file)} && chmod 600 {shlex.quote(remote_file)}"
+            proc = await asyncio.create_subprocess_exec(
+                "ssh", *_SSH_OPTS, host, cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, err = await asyncio.wait_for(proc.communicate(env_file.read_bytes()), timeout=20.0)
+            if proc.returncode == 0:
+                synced.append(f"{rel}/{env_file.name}")
+            else:
+                log.warning("failed syncing %s/%s to %s: %s", rel, env_file.name, host, err.decode(errors="replace")[:160])
+    return synced
+
+
+async def _rsync(src: str, dst: str, timeout: float = 120.0) -> None:
+    excl_args: list[str] = []
+    for pat in _RSYNC_EXCLUDES:
+        excl_args += ["--exclude", pat]
+    proc = await asyncio.create_subprocess_exec(
+        "rsync", "-az", "--delete", *excl_args,
+        "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10",
+        src, dst,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    if proc.returncode not in (0, 24):
+        raise RuntimeError(f"rsync {src} -> {dst} failed ({proc.returncode}): {err.decode(errors='replace')[:200]}")
+
+
+async def sync_to_remote(host: str, rel_folders: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Ensure repos & non-origin folders + .env secrets exist on target server."""
+    origins, non_git = await asyncio.to_thread(discover_project_repos, rel_folders)
+    for rel in non_git:
+        local_dir = (DEV / rel).resolve()
+        if local_dir.is_dir():
+            await _rsync(f"{local_dir}/", f"{host}:~/dev/{rel}/")
+    await sync_env_files(host, rel_folders)
+    return origins, non_git
+
+
+async def sync_from_remote(host: str, rel_folders: list[str], origins: dict[str, str], non_git: list[str]) -> None:
+    """Keep Mac checkout up to date cleanly after a remote worker finishes (no heavy builds)."""
+    for rel in origins:
+        local_dir = (DEV / rel).resolve()
+        if (local_dir / ".git").exists():
+            def _ff_pull(p=local_dir):
+                st = subprocess.run(["git", "-C", str(p), "status", "--porcelain"], capture_output=True, text=True, timeout=15)
+                if st.returncode == 0 and not st.stdout.strip():
+                    subprocess.run(["git", "-C", str(p), "fetch", "--prune", "origin"], capture_output=True, text=True, timeout=60)
+                    subprocess.run(["git", "-C", str(p), "merge", "--ff-only", "origin/dev"], capture_output=True, text=True, timeout=30)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(_ff_pull)
+    for rel in non_git:
+        local_dir = (DEV / rel).resolve()
+        if local_dir.is_dir():
+            with contextlib.suppress(Exception):
+                await _rsync(f"{host}:~/dev/{rel}/", f"{local_dir}/")
+
+
+async def prepare_remote_work(
+    host: str, project: str, ref: str, rel_folders: list[str], origins: dict[str, str], parallel: bool
+) -> dict:
+    return await call_node(
+        host,
+        "POST",
+        "/workers/prepare",
+        {"project": project, "ref": ref, "folders": rel_folders, "origin_urls": origins, "parallel": parallel},
+        timeout=90.0,
+    )
+
+
+async def start_remote_worker(host: str, payload: dict) -> dict:
+    return await call_node(host, "POST", "/workers/start", payload, timeout=30.0)
+
+
+async def poll_remote_worker(host: str, ref: str, offset: int) -> dict:
+    return await call_node(host, "GET", f"/workers/status/{ref}?offset={offset}", None, timeout=20.0)
+
+
+async def stop_remote_worker(host: str, ref: str, remove_worktrees: bool = True) -> dict:
+    return await call_node(host, "POST", f"/workers/stop/{ref}", {"remove_worktrees": remove_worktrees}, timeout=30.0)
+
+
+async def cleanup_remote_worker(host: str, ref: str, remove_worktrees: bool = True) -> dict:
+    return await call_node(host, "POST", f"/workers/cleanup/{ref}", {"remove_worktrees": remove_worktrees}, timeout=30.0)
+
+
+async def download_remote_shots(host: str, ref: str, shot_names: list[str], local_dir: Path) -> list[Path]:
+    local_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[Path] = []
+    for name in shot_names:
+        dst = local_dir / name
+        if not dst.exists():
+            raw = await call_node_bytes(host, f"/workers/shot/{ref}/{name}")
+            if raw:
+                dst.write_bytes(raw)
+        if dst.exists():
+            saved.append(dst)
+    return saved
+
+
+def ensure_preview_dns(host: str, domain: str) -> bool:
+    """Create/update Cloudflare DNS CNAME for a hosted preview domain pointing to `host`'s tunnel."""
+    tid = TUNNEL_IDS.get(host.lower())
+    if not tid or not ORIGIN_CERT.exists():
+        return False
+    cloudflared = os.environ.get("CLOUDFLARED_BIN") or "/opt/homebrew/bin/cloudflared"
+    if not Path(cloudflared).exists():
+        cloudflared = "cloudflared"
+    try:
+        r = subprocess.run(
+            [cloudflared, "--origincert", str(ORIGIN_CERT), "tunnel", "route", "dns", "--overwrite-dns", tid, domain],
+            capture_output=True, text=True, timeout=30,
+        )
+        return r.returncode == 0
+    except Exception as e:
+        log.warning("DNS route failed for %s -> %s: %s", domain, host, e)
+        return False
+
+
+async def sync_hosted_dns(host: str) -> list[dict]:
+    """Fetch hosted services from `host` and ensure Cloudflare DNS CNAMEs exist when on Mac."""
+    res = await call_node(host, "GET", "/services/list", None, timeout=15.0)
+    services = res.get("services") or []
+    for svc in services:
+        if svc.get("domain") and svc.get("active"):
+            await asyncio.to_thread(ensure_preview_dns, host, svc["domain"])
+    return services
+
+
+async def manage_hosted_services(
+    server: str = "",
+    action: str = "list",
+    slug: str = "",
+    cwd: str = "",
+    cmd: str = "",
+    port: int | None = None,
+    health_path: str = "/health",
+    continuous: bool = True,
+    description: str = "",
+) -> str:
+    """List, start, or stop continuous/preview hosted services on Andijon / Namangan."""
+    act = (action or "list").strip().lower()
+    targets = [server.strip().lower()] if server.strip() else list(REMOTE_HOSTS)
+    targets = [t for t in targets if t in REMOTE_HOSTS]
+    if not targets:
+        return f"Unknown server {server!r}. Choose 'andijon' or 'namangan'."
+
+    if act == "list":
+        lines: list[str] = []
+        for h in targets:
+            try:
+                services = await sync_hosted_dns(h)
+                if not services:
+                    lines.append(f"- {h}: no hosted services configured.")
+                    continue
+                for s in services:
+                    state = "🟢 active" if s.get("active") else "⚪ stopped"
+                    health = "healthy" if s.get("healthy") else "unhealthy"
+                    mode = "continuous" if s.get("continuous", True) else "preview"
+                    lines.append(
+                        f"- {h} `{s.get('slug')}` ({mode}): {s.get('url')} -> :{s.get('port')} "
+                        f"[{state}, {health}]"
+                        + (f" — {s.get('description')}" if s.get("description") else "")
+                    )
+            except Exception as e:
+                lines.append(f"- {h}: unreachable ({e})")
+        return "\n".join(lines) if lines else "No hosted services found."
+
+    if len(targets) != 1 or not slug.strip():
+        return "Specify both `server` ('andijon' or 'namangan') and `service` slug."
+    host = targets[0]
+
+    if act == "stop":
+        res = await call_node(host, "POST", "/services/stop", {"slug": slug.strip(), "remove": False}, timeout=20.0)
+        return f"Stopped `{res.get('slug', slug)}` on {host}."
+
+    if act == "start":
+        if not cwd.strip() or not cmd.strip():
+            return "Starting a service requires `cwd` and `cmd`."
+        res = await call_node(
+            host,
+            "POST",
+            "/services/start",
+            {
+                "slug": slug.strip(),
+                "cwd": cwd.strip(),
+                "cmd": cmd.strip(),
+                "port": port,
+                "health_path": health_path,
+                "continuous": continuous,
+                "description": description,
+            },
+            timeout=40.0,
+        )
+        svc = res.get("service") or {}
+        if svc.get("domain"):
+            await asyncio.to_thread(ensure_preview_dns, host, svc["domain"])
+        return (
+            f"Hosted `{svc.get('slug')}` on {host}: {svc.get('url')} (:{svc.get('port')}, "
+            f"active={svc.get('active')}, healthy={svc.get('healthy')})"
+        )
+
+    return f"Unknown action {action!r}. Use 'list', 'start', or 'stop'."

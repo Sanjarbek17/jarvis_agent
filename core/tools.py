@@ -16,7 +16,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, grants, memory, origin
+from . import board, cluster, coremem, grants, memory, origin, remote
 from .config import DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, reload_projects
 from .mac import MacWorker, run_quick
 
@@ -660,6 +660,23 @@ def make_server(source: str) -> MCPServer:
         """Ask the always-on Node Agent on a remote server ("andijon" or "namangan") a read-only question
         about its system state, disk/RAM/GPU, Docker containers, logs, running services, or failover lease."""
         return await cluster.ask_server(server, question)
+
+    @server.tool()
+    async def hosted_services(
+        server: str = "",
+        action: str = "list",
+        service: str = "",
+        cwd: str = "",
+        cmd: str = "",
+        preview: bool = False,
+    ) -> str:
+        """Inspect, start, or stop continuously hosted or preview project services on Andijon / Namangan.
+        server: "andijon", "namangan", or "" (both for list).
+        action: "list" (shows live URLs, ports, active & health status), "start", or "stop".
+        service: URL slug (<slug>.sanjarbek17.uz) when action is "start" or "stop"."""
+        return await remote.manage_hosted_services(
+            server=server, action=action, slug=service, cwd=cwd, cmd=cmd, continuous=not preview
+        )
 
     return server
 

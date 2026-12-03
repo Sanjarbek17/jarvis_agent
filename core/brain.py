@@ -97,6 +97,10 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - "open X in Antigravity / open the project / open that file" -> open_in_antigravity, never a ticket
 - questions about Andijon or Namangan servers (status, GPU, disk, Docker, logs, running services) ->
   ask_server(server, question) directly without filing a ticket or using SSH
+- continuous / preview hosted project services on Andijon or Namangan (list live URLs & health, start,
+  or stop one when Sanjar asks) -> hosted_services(server, action, service, ...)
+- workers route builds automatically per projects.json (frontend -> andijon, backend/full-stack -> namangan,
+  Mac/iOS/Instagram -> mac) so Mac stays free
 - workers never push to main; when Sanjar clearly says a ticket may ("merge it", "push to main,
   I allow it"), repeat it back, then allow_push_to_main for that ticket and queue/answer it
 - a ticket queued by mistake -> unqueue_ticket; not needed at all -> drop_ticket; on the wrong

@@ -21,11 +21,12 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import autoanswer, board, hookset, grants, localboard, origin, ramguard, tgfmt, usagewatch
+from . import autoanswer, board, hookset, grants, localboard, origin, ramguard, remote, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
-from .config import (rules_text, GIT_FLOW, HERE, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
-                     SHOTS, STATE, project_dirs, AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE)
+from .config import (rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
+                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_dirs, project_host, reload_projects,
+                     AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE)
 
 log = logging.getLogger("jarvis.runner")
 SESSIONS = STATE / "sessions.json"
@@ -224,6 +225,7 @@ class WorkerProc:
 
     def __init__(self, pid: int, proc: asyncio.subprocess.Process | None = None):
         self.pid, self.proc = pid, proc
+        self.host = NODE_NAME
         self.end_by = 0.0          # it gave its final answer with background work still running: stop it at this time
         self.ended_late = False    # ...and that happened
 
@@ -236,6 +238,27 @@ class WorkerProc:
     def terminate(self) -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(self.pid, signal.SIGTERM)     # the worker leads its own group: its tools stop too
+
+
+class RemoteWorkerProc(WorkerProc):
+    """Detached worker running on a remote build server (andijon / namangan)."""
+
+    def __init__(self, host: str, ref: str, pid: int, log_path: Path, remote_offset: int = 0):
+        super().__init__(pid, proc=None)
+        self.host = host
+        self.ref = ref
+        self.log_path = log_path
+        self.remote_offset = remote_offset
+        self._rc: int | None = None
+        self.remote_shots: list[str] = []
+
+    @property
+    def returncode(self) -> int | None:
+        return self._rc
+
+    def terminate(self) -> None:
+        with contextlib.suppress(RuntimeError):
+            asyncio.create_task(remote.stop_remote_worker(self.host, self.ref))
 
 
 def _workers() -> dict:
@@ -258,9 +281,59 @@ def _set_worker(ref: str, entry: dict | None) -> None:
 
 def _has_result(path: Path) -> bool:
     try:
-        return '"type":"result"' in path.read_text(errors="replace").replace('"type": "result"', '"type":"result"')
+        txt = path.read_text(errors="replace").replace('"type": "result"', '"type":"result"').replace('"event": "result"', '"event":"result"')
+        return '"type":"result"' in txt or '"event":"result"' in txt
     except OSError:
         return False
+
+
+async def _follow_remote(path: Path, handle: RemoteWorkerProc, replay_until: int = -1):
+    """Stream lines from a remote worker via node_agent (HTTPS + SSH fallback), mirroring into local `path`."""
+    buf = b""
+    if replay_until > 0 and path.exists():
+        with path.open("rb") as rf:
+            raw_replay = rf.read(replay_until)
+        for line in raw_replay.splitlines():
+            if line.strip():
+                yield line, True
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        try:
+            st = await remote.poll_remote_worker(handle.host, handle.ref, handle.remote_offset)
+        except Exception as e:
+            log.warning("poll remote worker %s on %s failed: %s", handle.ref, handle.host, e)
+            await asyncio.sleep(3.0)
+            continue
+
+        handle.remote_shots = list(st.get("shots") or handle.remote_shots)
+        chunk_txt = st.get("chunk") or ""
+        new_off = int(st.get("next_offset") or handle.remote_offset)
+        if chunk_txt:
+            raw = chunk_txt.encode(errors="replace")
+            with path.open("ab") as lf:
+                lf.write(raw)
+            handle.remote_offset = new_off
+            buf += raw
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                if line.strip():
+                    yield line, False
+
+        if st.get("alive"):
+            if handle.end_by and time.time() > handle.end_by and not handle.ended_late:
+                handle.ended_late = True
+                handle.terminate()
+            await asyncio.sleep(2.5)
+            continue
+
+        # Worker exited cleanly or unknown: drain tail if any and finish
+        if not chunk_txt:
+            handle._rc = 0 if st.get("known", True) else 1
+            if buf.strip():
+                yield buf, False
+            return
+        await asyncio.sleep(0.5)
 
 
 async def _follow(path: Path, offset: int, handle: WorkerProc, replay_until: int = -1):
@@ -384,6 +457,19 @@ checkout is clean (`git -C <main checkout> status --porcelain` prints nothing), 
 (`git -C <main checkout> merge --no-ff ticket-{ref}`) and push. Otherwise another worker is busy with dev:
 wait a minute and try again. Jarvis removes your worktree after you finish (it keeps one with uncommitted
 work), so don't remove it yourself."""
+
+
+def _remote_worker_note(t: Ticket, target_host: str) -> str:
+    remote_root = f"/home/{target_host}/dev/side_project/projects/jarvis"
+    remote_shots = f"{remote_root}/var/shots/{t.ref}"
+    return f"""
+
+REMOTE SERVER ENVIRONMENT ({target_host.upper()}):
+- You are executing directly on the **{target_host.upper()} Ubuntu build server** (31 GB RAM; Node 22, Python 3.12 + uv, OpenJDK 17, Android SDK, Flutter, Docker available — run heavy builds directly without Mac `heavy.py`).
+- Synced from GitHub `dev` branch; after testing, merge your ticket branch into `dev` and run `git push origin dev`.
+- If you build or run a web app, frontend preview, or backend API that Sanjar should inspect live or keep hosted continuously on `{target_host}`:
+  start or update it with `{remote_root}/.venv/bin/python {remote_root}/scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" --health <path> --project "{t.project}"` (use `--preview` for temporary previews; picks an isolated port in `8900-8999`, sets up systemd user unit + nginx on `https://<slug>.sanjarbek17.uz`), test its health locally, and report the live `https://<slug>.sanjarbek17.uz` URL + health status in your summary so Sanjar can keep or stop it.
+- Save visual screenshots (headless Chrome/Playwright PNGs) in `{remote_shots}/` so Jarvis downloads and forwards them to Sanjar."""
 
 
 def _worker_prompt(t: Ticket, shots: Path) -> str:
@@ -628,6 +714,7 @@ class Runner:
         self.project_of: dict[str, str] = {}            # ref -> its project (set when the task starts)
         self.procs: dict[str, WorkerProc] = {}
         self.current: dict[str, Ticket] = {}            # ref -> ticket being worked on
+        self.hosts: dict[str, str] = {}                 # ref -> execution host ('mac', 'andijon', 'namangan')
         self.stop_reasons: dict[str, str] = {}          # ref -> why its worker was stopped on purpose
         self.in_main: dict[str, str] = {}               # project -> ref of the worker in its main checkout
         self.finished: dict[str, float] = {}            # ticket ref -> when it finished (monotonic)
@@ -699,8 +786,17 @@ class Runner:
             if t.ref in pending:
                 continue                      # its result is saved; _flush_pending writes it
             w = alive.get(t.ref)
-            same_host = (w.get("host", NODE_NAME) == NODE_NAME) if w else False
-            if w and same_host and (_pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", "")))):
+            w_host = (w.get("host") or NODE_NAME) if w else NODE_NAME
+            adopted = False
+            if w and w_host == NODE_NAME:
+                if _pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", ""))):
+                    adopted = True
+            elif w and IS_MAC and w_host in REMOTE_HOSTS:
+                with contextlib.suppress(Exception):
+                    st = await remote.poll_remote_worker(w_host, t.ref, 0)
+                    if st.get("known") and (st.get("alive") or _has_result(Path(w.get("log", "")))):
+                        adopted = True
+            if adopted:
                 self._adopt(t, w)             # still running (or finished meanwhile): carry on with it
                 continue
             n = counts.get(t.ref, 0) + 1
@@ -818,11 +914,15 @@ class Runner:
             if not await asyncio.to_thread(online):
                 self._waiting(t, "no internet (workers would fail at once); it starts when it's back")
                 return
-            pids = [p.pid for p in self.procs.values() if p.returncode is None]
-            ok, why = ramguard.can_start(len(self.running), worker_pids=pids)
-            if not ok:                       # 8 GB Mac: the ticket waits in the queue until RAM frees up
-                self._waiting(t, why)
-                return
+            t_host = project_host(t.project)
+            if t_host == NODE_NAME:
+                local_count = sum(1 for r in self.running if project_host(self.project_of.get(r, "")) == NODE_NAME)
+                pids = [p.pid for p in self.procs.values()
+                        if getattr(p, "host", NODE_NAME) == NODE_NAME and p.returncode is None]
+                ok, why = ramguard.can_start(local_count, worker_pids=pids)
+                if not ok:                       # 8 GB Mac: local tickets wait until RAM frees up; remote builds keep running
+                    self._waiting(t, why)
+                    return
             self._waiting(None, "")
             self._launch(t)
 
@@ -887,6 +987,7 @@ class Runner:
             path = worker_log(card.project, ref)
             step, active = last_step(path) if path else ("starting", 0.0)
             workers.append({"project": card.project, "ref": ref, "title": card.title, "url": card.url,
+                            "host": self.hosts.get(ref, NODE_NAME),
                             "started": self.started.get(ref, 0.0), "step": step, "active": active})
         return {"count": len(workers), "workers": workers, "waiting": self.wait_reason, "at": time.time(),
                 "limits": usagewatch.current_status(), "limit_status": usagewatch.limit_summary()}
@@ -933,45 +1034,77 @@ class Runner:
     async def _work(self, card: Ticket, adopt: dict | None = None):
         """adopt: a worker still running from before a Jarvis restart (WORKERS entry): follow it, don't start one."""
         _mark_from_sanjar(card)
+        host = (adopt or {}).get("host") or project_host(card.project)
+        if not IS_MAC and host == "mac":
+            host = NODE_NAME
+        is_remote = host != NODE_NAME and host in REMOTE_HOSTS
+        rel_folders = list(PROJECTS.get(card.project, {}).get("folders", [])) if is_remote else []
         dirs = project_dirs(card.project)
         shots = SHOTS / card.ref
         shots.mkdir(exist_ok=True)
+        self.hosts[card.ref] = host
         if adopt:
-            log.info("following %s's worker again (pid %s)", card.ref, adopt.get("pid"))
+            log.info("following %s's worker again on %s (pid %s)", card.ref, host, adopt.get("pid"))
             if not adopt.get("worktrees"):
                 self.in_main[card.project] = card.ref
         else:
-            log.info("start %s in %s", card.line(), dirs[0])
-            if not await self._write(card, jarvis="Working", note="starting", stage="doing", keep=False):
+            log.info("start %s on %s (%s)", card.line(), host, rel_folders[0] if rel_folders else dirs[0])
+            if not await self._write(card, jarvis="Working", note=f"starting on {host}", stage="doing", keep=False):
                 self.finished[card.ref] = time.monotonic()   # board unreachable: leave it Queued, retry later
+                self.hosts.pop(card.ref, None)
                 return
-        # the first worker of a project works in its main checkout; others (ticket e60b042f) each get a git
-        # worktree of every repo the project has, on their own branch, so nobody edits another one's files
-        worktrees: list[tuple[Path, Path]] = [(Path(a), Path(b)) for a, b in (adopt or {}).get("worktrees", [])]
-        busy_main = self.in_main.get(card.project)
-        if not adopt and busy_main and busy_main != card.ref and busy_main in self.current:
-            try:
-                for d in dirs:
-                    repo = await asyncio.to_thread(git_root, d)
-                    if repo and all(r != repo for r, _ in worktrees):
-                        worktrees.append((repo, await asyncio.to_thread(add_worktree, repo, card.ref)))
-            except Exception as e:
-                log.warning("%s: no worktree, back to the queue: %s", card.ref, e)
-                for repo, wt in worktrees:
-                    await asyncio.to_thread(remove_worktree, repo, wt, card.ref)
-                await self._write(card, jarvis="Queued", note=f"waiting: couldn't make its own worktree ({str(e)[:200]})")
-                self.finished[card.ref] = time.monotonic()
-                return
-        elif not worktrees:
-            self.in_main[card.project] = card.ref
 
-        def in_tree(d: Path) -> Path:
-            for repo, wt in worktrees:
-                if d == repo or repo in d.parents:
-                    return wt / d.relative_to(repo)
-            return d
-        dirs = [in_tree(d) for d in dirs]
-        session_key = f"{card.project}#{card.ref}" if worktrees else card.project
+        worktrees: list[tuple[Path, Path]] = [(Path(a), Path(b)) for a, b in (adopt or {}).get("worktrees", [])]
+        origins: dict[str, str] = dict((adopt or {}).get("origins") or {})
+        non_git: list[str] = list((adopt or {}).get("non_git") or [])
+        remote_dirs: list[str] = list((adopt or {}).get("remote_dirs") or [])
+        busy_main = self.in_main.get(card.project)
+        need_parallel = bool(not adopt and busy_main and busy_main != card.ref and busy_main in self.current)
+
+        if is_remote:
+            if not adopt:
+                try:
+                    origins, non_git = await remote.sync_to_remote(host, rel_folders)
+                    prep = await remote.prepare_remote_work(host, card.project, card.ref, rel_folders, origins, need_parallel)
+                    if not prep.get("ok"):
+                        raise RuntimeError(prep.get("error") or "remote prepare failed")
+                    remote_dirs = [str(d) for d in (prep.get("dirs") or [])]
+                    worktrees = [(Path(a), Path(b)) for a, b in (prep.get("worktrees") or [])]
+                except Exception as e:
+                    log.warning("%s: remote prepare on %s failed, back to queue: %s", card.ref, host, e)
+                    await self._write(card, jarvis="Queued", note=f"waiting: {host} unavailable ({str(e)[:160]})")
+                    self.finished[card.ref] = time.monotonic()
+                    self.hosts.pop(card.ref, None)
+                    return
+            if not worktrees:
+                self.in_main[card.project] = card.ref
+            session_key = f"{card.project}#{card.ref}@{host}" if worktrees else f"{card.project}@{host}"
+        else:
+            if need_parallel:
+                try:
+                    for d in dirs:
+                        repo = await asyncio.to_thread(git_root, d)
+                        if repo and all(r != repo for r, _ in worktrees):
+                            worktrees.append((repo, await asyncio.to_thread(add_worktree, repo, card.ref)))
+                except Exception as e:
+                    log.warning("%s: no worktree, back to the queue: %s", card.ref, e)
+                    for repo, wt in worktrees:
+                        await asyncio.to_thread(remove_worktree, repo, wt, card.ref)
+                    await self._write(card, jarvis="Queued", note=f"waiting: couldn't make its own worktree ({str(e)[:200]})")
+                    self.finished[card.ref] = time.monotonic()
+                    self.hosts.pop(card.ref, None)
+                    return
+            elif not worktrees:
+                self.in_main[card.project] = card.ref
+
+            def in_tree(d: Path) -> Path:
+                for repo, wt in worktrees:
+                    if d == repo or repo in d.parents:
+                        return wt / d.relative_to(repo)
+                return d
+            dirs = [in_tree(d) for d in dirs]
+            session_key = f"{card.project}#{card.ref}" if worktrees else card.project
+
         self.current[card.ref] = card
         self.started[card.ref] = time.time()
 
@@ -1000,7 +1133,10 @@ class Runner:
             return cmd
 
         result, is_error, last_push, pending = "", False, 0.0, []
-        prompt, attempt = _worker_prompt(card, shots), int((adopt or {}).get("attempt", 0))
+        prompt = _worker_prompt(card, shots)
+        if is_remote:
+            prompt += _remote_worker_note(card, host)
+        attempt = int((adopt or {}).get("attempt", 0))
         if worktrees:
             prompt += parallel_note(card.ref, worktrees)
         state = limit_state()
@@ -1014,32 +1150,69 @@ class Runner:
         rejected_until, paused = 0.0, 0.0
         path = LOGS / f"{card.project}-{card.ref}.jsonl"
         cancelled = False
+        remote_handle: RemoteWorkerProc | None = None
         try:
             while True:
                 bg: dict[str, str] = {}        # background tasks started in this run, still running
                 cut: dict[str, str] = {}       # ...and ones killed before finishing
                 stopped_on_purpose: set[str] = set()
-                if adopt:                      # still running from before the restart: read its log from its start
-                    offset, replay_until = int(adopt.get("offset", 0)), path.stat().st_size if path.exists() else 0
-                    handle = WorkerProc(int(adopt["pid"]))
-                    adopt = None
+                if is_remote:
+                    if adopt:
+                        replay_until = path.stat().st_size if path.exists() else 0
+                        remote_off = int(adopt.get("remote_offset", 0))
+                        handle = RemoteWorkerProc(host, card.ref, int(adopt["pid"]), path, remote_off)
+                        adopt = None
+                    else:
+                        if not attempt:
+                            path.write_bytes(b"")
+                        replay_until = -1
+                        start_res = await remote.start_remote_worker(host, {
+                            "project": card.project,
+                            "ref": card.ref,
+                            "cwd": remote_dirs[0] if remote_dirs else "",
+                            "add_dirs": remote_dirs[1:],
+                            "prompt": prompt,
+                            "session_id": _load_sessions().get(session_key, ""),
+                            "attempt": attempt,
+                            "app_chat": origin.get(card.ref).get("chat", ""),
+                            "worktrees": [[str(a), str(b)] for a, b in worktrees],
+                        })
+                        if not start_res.get("ok"):
+                            raise RuntimeError(start_res.get("error") or f"failed starting worker on {host}")
+                        remote_off = int(start_res.get("offset") or 0)
+                        handle = RemoteWorkerProc(host, card.ref, int(start_res["pid"]), path, remote_off)
+                        _set_worker(card.ref, {
+                            "pid": handle.pid, "project": card.project, "log": str(path),
+                            "offset": 0, "remote_offset": remote_off, "attempt": attempt,
+                            "started": time.time(), "host": host, "remote_dirs": remote_dirs,
+                            "origins": origins, "non_git": non_git,
+                            "worktrees": [[str(a), str(b)] for a, b in worktrees],
+                        })
+                    remote_handle = handle
+                    stream = _follow_remote(path, handle, replay_until)
                 else:
-                    # detached (own session) and writing straight into its log, so a Jarvis restart doesn't
-                    # kill it (ticket 2475b845); worker_progress reads the same file live
-                    offset, replay_until = path.stat().st_size if attempt and path.exists() else 0, -1
-                    with path.open("ab" if attempt else "wb") as out:
-                        proc = await asyncio.create_subprocess_exec(
-                            *make_cmd(prompt), cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
-                            env={**os.environ, **GIT_ENV, "JARVIS_APP_CHAT": origin.get(card.ref).get("chat", ""),
-                                 "JARVIS_OWNER": card.ref},
-                            stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
-                    handle = WorkerProc(proc.pid, proc)
-                    _set_worker(card.ref, {"pid": proc.pid, "project": card.project, "log": str(path),
-                                           "offset": offset, "attempt": attempt, "started": time.time(),
-                                           "host": NODE_NAME,
-                                           "worktrees": [[str(a), str(b)] for a, b in worktrees]})
+                    if adopt:                      # still running from before the restart: read its log from its start
+                        offset, replay_until = int(adopt.get("offset", 0)), path.stat().st_size if path.exists() else 0
+                        handle = WorkerProc(int(adopt["pid"]))
+                        adopt = None
+                    else:
+                        # detached (own session) and writing straight into its log, so a Jarvis restart doesn't
+                        # kill it (ticket 2475b845); worker_progress reads the same file live
+                        offset, replay_until = path.stat().st_size if attempt and path.exists() else 0, -1
+                        with path.open("ab" if attempt else "wb") as out:
+                            proc = await asyncio.create_subprocess_exec(
+                                *make_cmd(prompt), cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
+                                env={**os.environ, **GIT_ENV, "JARVIS_APP_CHAT": origin.get(card.ref).get("chat", ""),
+                                     "JARVIS_OWNER": card.ref},
+                                stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+                        handle = WorkerProc(proc.pid, proc)
+                        _set_worker(card.ref, {"pid": proc.pid, "project": card.project, "log": str(path),
+                                               "offset": offset, "attempt": attempt, "started": time.time(),
+                                               "host": NODE_NAME,
+                                               "worktrees": [[str(a), str(b)] for a, b in worktrees]})
+                    stream = _follow(path, offset, handle, replay_until)
                 self.procs[card.ref] = handle
-                async for line, replayed in _follow(path, offset, handle, replay_until):
+                async for line, replayed in stream:
                     try:
                         event = json.loads(line)
                     except json.JSONDecodeError:
@@ -1162,6 +1335,7 @@ class Runner:
             # the slot is always given back, whatever fails below: a failed write here once left a finished
             # ticket "working" for hours and blocked its board (ticket 9304deae)
             self.procs.pop(card.ref, None)
+            self.hosts.pop(card.ref, None)
             if self.in_main.get(card.project) == card.ref:
                 self.in_main.pop(card.project, None)
             stopped = self.stop_reasons.pop(card.ref, None)
@@ -1172,9 +1346,18 @@ class Runner:
             if not cancelled:
                 _set_worker(card.ref, None)
                 try:
-                    await close_chrome_of(card.ref)          # the Chrome windows it opened for this ticket
-                    kept = [why for repo, wt in worktrees
-                            if (why := await asyncio.to_thread(remove_worktree, repo, wt, card.ref))]
+                    if is_remote:
+                        clean = await remote.cleanup_remote_worker(host, card.ref, remove_worktrees=True)
+                        kept = list(clean.get("kept") or [])
+                        if remote_handle and remote_handle.remote_shots:
+                            await remote.download_remote_shots(host, card.ref, remote_handle.remote_shots, shots)
+                        await remote.sync_from_remote(host, rel_folders, origins, non_git)
+                        with contextlib.suppress(Exception):
+                            await remote.sync_hosted_dns(host)
+                    else:
+                        await close_chrome_of(card.ref)          # the Chrome windows it opened for this ticket
+                        kept = [why for repo, wt in worktrees
+                                if (why := await asyncio.to_thread(remove_worktree, repo, wt, card.ref))]
                 except Exception as e:
                     kept = [f"cleanup failed: {e}"]
                 if kept:
