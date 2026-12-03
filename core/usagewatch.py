@@ -187,21 +187,25 @@ def observe_gemini(data: dict) -> list[str]:
     if "gemini_weekly" in data:
         gem.update(weekly_remaining=gwk.get("remaining"), weekly_resets_at=gwk.get("resets_at"))
 
+    from . import accounts
+    in_fallback = accounts.is_claude_fallback(JARVIS_ENGINE)
+
     notes = []
     if not rejected and float(gem.get("reset_due") or 0) > now:
         gem["reset_due"] = now          # reset early: "work goes on" now
 
     if rejected and gem.get("hit") != hit_window:
         gem.update(hit=hit_window, warned=hit_window, reset_due=hit_window)
-        kind_label = "weekly" if weekly_rejected else "5-hour"
-        notes.append(f"⛔ The Gemini {kind_label} limit is used up. Workers pause and carry on by themselves after {_at(hit_window)}.")
+        if not in_fallback:
+            kind_label = "weekly" if weekly_rejected else "5-hour"
+            notes.append(f"⛔ The Gemini {kind_label} limit is used up. Workers pause and carry on by themselves after {_at(hit_window)}.")
     elif not rejected and util >= WARN_AT and gem.get("warned") != window and gem.get("hit") != window:
         gem["warned"] = window
-        notes.append(f"⚠️ Gemini's 5-hour usage is at {util:.0%}. It resets at {_at(window)}.")
+        if not in_fallback:
+            notes.append(f"⚠️ Gemini's 5-hour usage is at {util:.0%}. It resets at {_at(window)}.")
 
     s["gemini"] = gem
-    s["engine"] = "antigravity"
-    if JARVIS_ENGINE == "antigravity" or not s.get("window"):
+    if not in_fallback or not s.get("window"):
         s.update(engine="antigravity", window=window, util=util, remaining=rem, seen_at=now, allowed=not rejected)
         if "reset_due" in gem:
             s["reset_due"] = gem["reset_due"]
@@ -223,6 +227,7 @@ def reset_for_account_switch(email: str = "", quota: dict | None = None) -> None
     s = _load()
     for key in ("hit", "warned", "reset_due", "window", "util", "remaining"):
         s.pop(key, None)
+    s["engine"] = "antigravity"
     s["allowed"] = True
     gem = s.get("gemini") or {}
     for key in ("hit", "warned", "reset_due", "window", "util", "remaining", "weekly_remaining", "weekly_resets_at"):
@@ -323,12 +328,15 @@ async def report_reset() -> None:
 
 def allowed_since(ts: float) -> bool:
     """A reading taken after `ts` says model takes work again (ticket 59f4e775: the limit was reset early)."""
+    from . import accounts
     s = _load()
-    if JARVIS_ENGINE == "antigravity":
+    eff = accounts.active_engine(JARVIS_ENGINE)
+    if eff == "antigravity":
         gem = s.get("gemini") or {}
         if gem.get("allowed") is True and float(gem.get("seen_at") or 0) > ts:
             return True
-    return s.get("allowed") is True and float(s.get("seen_at") or 0) > ts
+        return s.get("allowed") is True and float(s.get("seen_at") or 0) > ts
+    return s.get("engine") != "antigravity" and s.get("allowed") is True and float(s.get("seen_at") or 0) > ts
 
 
 PROBE_CMD = ["claude", "-p", "Reply with the single word: ok", "--model", "haiku", "--output-format", "stream-json",
@@ -338,9 +346,8 @@ PROBE_CMD = ["claude", "-p", "Reply with the single word: ok", "--model", "haiku
 async def probe(timeout: float = 90) -> bool:
     """One tiny check, only to read the live 5-hour window. While the runner holds
     work for the limit nothing else may call the model, so without this an early reset would go unnoticed."""
-    if JARVIS_ENGINE == "antigravity":
-        from . import accounts
-
+    from . import accounts
+    if accounts.active_engine(JARVIS_ENGINE) == "antigravity":
         if accounts.active_email():
             quota = await accounts.probe_current_quota(timeout=min(timeout, 25.0))
             if quota:
@@ -374,7 +381,10 @@ async def probe(timeout: float = 90) -> bool:
 
 def recently_hit(window_s: float = 6 * 3600) -> bool:
     """He was already told the 5-hour limit is used up (so the runner's own pause note isn't sent again)."""
+    from . import accounts
     s = _load()
+    if accounts.is_claude_fallback(JARVIS_ENGINE):
+        return s.get("engine") == "claude" and bool(s.get("hit")) and s["hit"] > time.time() - window_s
     gem = s.get("gemini") or {}
     if gem.get("hit") and gem["hit"] > time.time() - window_s:
         return True
@@ -383,8 +393,15 @@ def recently_hit(window_s: float = 6 * 3600) -> bool:
 
 def status_line(engine: str = "", force: bool = False) -> str:
     """For get_status: the last reading of the 5-hour window."""
+    from . import accounts
     s = _load()
-    target_engine = (engine or s.get("engine") or JARVIS_ENGINE).lower()
+    eff = accounts.active_engine(JARVIS_ENGINE)
+    if engine:
+        target_engine = engine.lower()
+    elif accounts.is_claude_fallback(JARVIS_ENGINE):
+        target_engine = "claude"
+    else:
+        target_engine = (s.get("engine") or eff).lower()
 
     if target_engine in ("antigravity", "gemini"):
         refresh_gemini_quota(force=force)
@@ -399,7 +416,7 @@ def status_line(engine: str = "", force: bool = False) -> str:
         seen = gem.get("seen_at") or s.get("seen_at", 0)
         return f"Gemini 5-hour usage: {util:.0%} (read {_at(seen)}), resets at {_at(win)}."
 
-    if not s.get("window"):
+    if not s.get("window") or s.get("engine") == "antigravity":
         return ""
     if time.time() > s["window"]:
         return "Claude 5-hour usage: the last window has reset."
@@ -452,14 +469,19 @@ def refresh_gemini_quota(force: bool = False) -> dict | None:
 
 def current_status(force: bool = False) -> dict:
     """Returns structured limit data for the app and API."""
-    if JARVIS_ENGINE == "antigravity" or force:
+    from . import accounts
+    eff = accounts.active_engine(JARVIS_ENGINE)
+    if eff == "antigravity" or force:
         refresh_gemini_quota(force=force)
 
     s = _load()
     gem = s.get("gemini") or {}
-    from . import accounts
 
-    res: dict = {"engine": JARVIS_ENGINE}
+    res: dict = {
+        "engine": eff,
+        "configured_engine": JARVIS_ENGINE,
+        "fallback": accounts.is_claude_fallback(JARVIS_ENGINE),
+    }
     if active := accounts.active_email():
         res["active_account"] = active
         res["account_count"] = len(accounts.list_emails())
@@ -478,7 +500,7 @@ def current_status(force: bool = False) -> dict:
             "weekly_resets_at": gem.get("weekly_resets_at"),
             "seen_at": gem.get("seen_at", 0),
         }
-    if s.get("window") and JARVIS_ENGINE != "antigravity":
+    if s.get("window") and (eff != "antigravity" or s.get("engine") == "claude"):
         win = s["window"]
         util = float(s.get("util") or 0.0)
         res["claude"] = {
@@ -495,7 +517,7 @@ def current_status(force: bool = False) -> dict:
 def limit_summary(force: bool = False) -> str:
     """A short one-line string for app waiting text or headers."""
     stat = current_status(force=force)
-    if "gemini" in stat and JARVIS_ENGINE == "antigravity":
+    if "gemini" in stat and stat.get("engine") == "antigravity":
         g = stat["gemini"]
         return f"Gemini 5h: {g['remaining']:.0%} remaining · resets {g['resets_at_str']}"
     if "claude" in stat:

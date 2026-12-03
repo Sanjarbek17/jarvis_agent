@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -210,7 +211,17 @@ def write_os_credential(payload: dict) -> bool:
 
 
 def _default_store() -> dict:
-    return {"active_email": "", "switched_at": 0.0, "switched_by": "", "accounts": {}}
+    return {
+        "active_email": "",
+        "switched_at": 0.0,
+        "switched_by": "",
+        "fallback_engine": "",
+        "fallback_at": 0.0,
+        "fallback_until": 0.0,
+        "fallback_by": "",
+        "fallback_reason": "",
+        "accounts": {},
+    }
 
 
 def load_store() -> dict:
@@ -219,6 +230,12 @@ def load_store() -> dict:
     store["active_email"] = _norm_email(raw.get("active_email"))
     store["switched_at"] = float(raw.get("switched_at") or 0.0)
     store["switched_by"] = str(raw.get("switched_by") or "")
+    fb_eng = str(raw.get("fallback_engine") or "").strip().lower()
+    store["fallback_engine"] = fb_eng if fb_eng == "claude" else ""
+    store["fallback_at"] = float(raw.get("fallback_at") or 0.0)
+    store["fallback_until"] = float(raw.get("fallback_until") or 0.0)
+    store["fallback_by"] = str(raw.get("fallback_by") or "")
+    store["fallback_reason"] = str(raw.get("fallback_reason") or "")
     accts = raw.get("accounts")
     if isinstance(accts, dict):
         clean: dict[str, dict] = {}
@@ -228,6 +245,60 @@ def load_store() -> dict:
                 clean[email] = dict(v, email=email)
         store["accounts"] = clean
     return store
+
+
+def _set_fallback(
+    store: dict,
+    engine: str,
+    until: float = 0.0,
+    reason: str = "",
+    now: float | None = None,
+) -> bool:
+    """Update fallback fields on `store`. Returns True if `fallback_engine` transitioned."""
+    now = time.time() if now is None else now
+    target = "claude" if str(engine or "").strip().lower() == "claude" else ""
+    prev = str(store.get("fallback_engine") or "").strip().lower()
+    prev_at = float(store.get("fallback_at") or 0.0)
+    store["fallback_engine"] = target
+    store["fallback_at"] = max(now, prev_at + 0.001)
+    store["fallback_until"] = float(until or 0.0) if target else 0.0
+    store["fallback_by"] = NODE_NAME
+    store["fallback_reason"] = str(reason or "") if target else ""
+    return prev != target
+
+
+def active_engine(base_engine: str | None = None) -> str:
+    """Return the effective engine ('antigravity' or 'claude'), accounting for active Claude fallback."""
+    base = (JARVIS_ENGINE if base_engine is None else base_engine).strip().lower()
+    if base != "antigravity":
+        return base
+    store = load_store()
+    if str(store.get("fallback_engine") or "").strip().lower() == "claude":
+        return "claude"
+    return "antigravity"
+
+
+def is_claude_fallback(base_engine: str | None = None) -> bool:
+    """True when primary engine is Antigravity and Jarvis is currently in Claude fallback mode."""
+    base = (JARVIS_ENGINE if base_engine is None else base_engine).strip().lower()
+    return base == "antigravity" and active_engine(base) == "claude"
+
+
+def fallback_info(now: float | None = None) -> dict:
+    """Non-secret snapshot of the current Claude fallback state."""
+    now = time.time() if now is None else now
+    store = load_store()
+    eng = str(store.get("fallback_engine") or "").strip().lower()
+    active = JARVIS_ENGINE == "antigravity" and eng == "claude"
+    until = float(store.get("fallback_until") or 0.0)
+    return {
+        "active": active,
+        "engine": "claude" if active else JARVIS_ENGINE,
+        "at": float(store.get("fallback_at") or 0.0),
+        "until": until if (active and until > now) else (until if active else 0.0),
+        "by": str(store.get("fallback_by") or ""),
+        "reason": str(store.get("fallback_reason") or "") if active else "",
+    }
 
 
 def save_store(store: dict) -> None:
@@ -351,6 +422,8 @@ def reconcile_local(allow_initial_claim: bool = True) -> bool:
             if float(entry.get("limited_until") or 0.0) <= now:
                 entry["limited_until"] = 0.0
                 entry["limit_reason"] = ""
+                if store.get("fallback_engine"):
+                    _set_fallback(store, "", now=now)
             save_store(store)
             save_applied(os_email, now)
             _bump_generation()
@@ -439,6 +512,23 @@ def merge_stores(local: dict, incoming: dict) -> dict:
         merged["active_email"] = i_email
         merged["switched_at"] = i_ts
         merged["switched_by"] = str(incoming.get("switched_by") or "")
+
+    l_fb_at = float(local.get("fallback_at") or 0.0)
+    i_fb_at = float(incoming.get("fallback_at") or 0.0)
+    l_fb_eng = str(local.get("fallback_engine") or "").strip().lower()
+    i_fb_eng = str(incoming.get("fallback_engine") or "").strip().lower()
+    if i_fb_at > l_fb_at:
+        src_fb = incoming
+    elif l_fb_at > i_fb_at:
+        src_fb = local
+    else:
+        src_fb = incoming if (i_fb_eng == "claude" and l_fb_eng != "claude") else local
+    fb_eng = str(src_fb.get("fallback_engine") or "").strip().lower()
+    merged["fallback_engine"] = fb_eng if fb_eng == "claude" else ""
+    merged["fallback_at"] = float(src_fb.get("fallback_at") or 0.0)
+    merged["fallback_until"] = float(src_fb.get("fallback_until") or 0.0) if merged["fallback_engine"] else 0.0
+    merged["fallback_by"] = str(src_fb.get("fallback_by") or "")
+    merged["fallback_reason"] = str(src_fb.get("fallback_reason") or "") if merged["fallback_engine"] else ""
     return merged
 
 
@@ -459,12 +549,21 @@ def merge_from_cluster(incoming: dict, apply: bool = True) -> dict:
         return {"active_email": active_email(), "switched_at": 0.0, "applied": False}
     reconcile_local(allow_initial_claim=False)
     local = load_store()
+    before_email = _norm_email(local.get("active_email"))
+    before_fb = str(local.get("fallback_engine") or "").lower()
     merged = merge_stores(local, incoming)
     save_store(merged)
+    if (
+        _norm_email(merged.get("active_email")) != before_email
+        or str(merged.get("fallback_engine") or "").lower() != before_fb
+    ):
+        _bump_generation()
     applied_now = apply_if_needed() if apply else False
     return {
         "active_email": merged.get("active_email", ""),
         "switched_at": float(merged.get("switched_at") or 0.0),
+        "fallback_engine": merged.get("fallback_engine", ""),
+        "fallback_at": float(merged.get("fallback_at") or 0.0),
         "applied": applied_now,
     }
 
@@ -523,6 +622,11 @@ def status_text() -> str:
     cur = next((x for x in items if x["active"]), None)
     ready = sum(1 for x in items if not x["limited"])
     cur_email = cur["email"] if cur else "none"
+    if is_claude_fallback():
+        fb = fallback_info()
+        until = float(fb.get("until") or 0.0)
+        reset_note = f", resets at {time.strftime('%H:%M', time.localtime(until))}" if until > time.time() else ""
+        return f"Engine: Claude fallback (all {len(items)} Antigravity accounts limited{reset_note}; active {cur_email})"
     return f"Antigravity account: {cur_email} ({ready}/{len(items)} available)"
 
 
@@ -609,6 +713,32 @@ class SwitchResult:
     earliest_reset: float = 0.0
     synced_nodes: list[str] = field(default_factory=list)
     reason: str = ""
+    fallback_engine: str = ""
+    fallback_activated: bool = False
+    returned_from_fallback: bool = False
+
+
+def claude_cli() -> str:
+    """Return path to the local `claude` CLI binary if installed, else ''."""
+    candidates = [
+        os.environ.get("CLAUDE_CLI", ""),
+        shutil.which("claude") or "",
+        str(Path.home() / ".local" / "bin" / "claude"),
+        "/opt/homebrew/bin/claude",
+        "/usr/local/bin/claude",
+    ]
+    for c in candidates:
+        if c and Path(c).is_file():
+            return c
+    return ""
+
+
+def claude_fallback_enabled() -> bool:
+    """True if falling back to Claude when all Antigravity accounts hit quota is enabled & available."""
+    raw = os.environ.get("JARVIS_CLAUDE_FALLBACK", "1").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return bool(claude_cli())
 
 
 async def _sync_to_cluster() -> list[str]:
@@ -694,9 +824,12 @@ async def handle_usage_limit(
 
         if chosen_email:
             sw_ts = time.time()
+            was_fb = str(store.get("fallback_engine") or "").lower() == "claude"
             store["active_email"] = chosen_email
             store["switched_at"] = sw_ts
             store["switched_by"] = NODE_NAME
+            if was_fb:
+                _set_fallback(store, "", now=sw_ts)
             save_store(store)
             await asyncio.to_thread(save_applied, chosen_email, sw_ts)
             _bump_generation()
@@ -714,52 +847,93 @@ async def handle_usage_limit(
                 old_email=target,
                 new_email=chosen_email,
                 synced_nodes=synced,
+                returned_from_fallback=was_fb,
             )
 
         # No available candidates: restore original credential if we probed others, then report earliest reset.
         if orig_payload and candidates:
             await asyncio.to_thread(write_os_credential, orig_payload)
-        save_store(store)
-        await _sync_to_cluster()
         resets = [float(a.get("limited_until") or 0.0) for a in accounts.values() if float(a.get("limited_until") or 0.0) > now]
         earliest = min(resets) if resets else cooldown_until
-        log.warning("all %d Antigravity account(s) reached usage limit; earliest reset at %.0f", len(accounts), earliest)
+        fb_engine = ""
+        fb_activated = False
+        if accounts and claude_fallback_enabled():
+            fb_engine = "claude"
+            fb_activated = _set_fallback(store, "claude", until=earliest, reason=reason or "all_accounts_limited", now=now)
+            if fb_activated:
+                _bump_generation()
+        save_store(store)
+        synced = await _sync_to_cluster()
+        log.warning(
+            "all %d Antigravity account(s) reached usage limit; earliest reset at %.0f%s",
+            len(accounts),
+            earliest,
+            " (falling back to Claude)" if fb_engine == "claude" else "",
+        )
         return SwitchResult(
             switched=False,
             newly_switched=False,
             old_email=target,
             earliest_reset=earliest,
+            synced_nodes=synced,
             reason="all_accounts_limited",
+            fallback_engine=fb_engine,
+            fallback_activated=fb_activated,
         )
 
 
-async def check_available_after_limit() -> SwitchResult | None:
-    """Called while workers wait on a usage limit: detects manual switches or expired account cooldowns."""
+async def check_available_after_limit(probe_early: bool = False) -> SwitchResult | None:
+    """Called while waiting on a usage limit or running in Claude fallback:
+    detects manual switches, expired account cooldowns, or early Antigravity resets."""
     if JARVIS_ENGINE != "antigravity":
         return None
     async with _get_lock():
         before_email = active_email()
+        before_fb = str(load_store().get("fallback_engine") or "").strip().lower()
         changed = await asyncio.to_thread(reconcile_local, True)
         now = time.time()
         store = load_store()
         accounts = store.get("accounts", {})
         cur = _norm_email(store.get("active_email"))
+        in_fallback = str(store.get("fallback_engine") or "").strip().lower() == "claude"
 
         # Manual switch to a fresh account on Mac
         if changed and cur and cur != before_email:
             cur_acct = accounts.get(cur) or {}
             if float(cur_acct.get("limited_until") or 0.0) <= now:
+                was_fb = before_fb == "claude" or in_fallback
+                if in_fallback:
+                    _set_fallback(store, "", now=now)
+                    save_store(store)
+                    _bump_generation()
                 _reset_usagewatch(cur, None)
                 synced = await _sync_to_cluster()
-                return SwitchResult(switched=True, newly_switched=True, old_email=before_email, new_email=cur, synced_nodes=synced)
+                return SwitchResult(
+                    switched=True,
+                    newly_switched=True,
+                    old_email=before_email,
+                    new_email=cur,
+                    synced_nodes=synced,
+                    returned_from_fallback=was_fb,
+                )
 
-        # Any other account whose cooldown expired while current account is still waiting
+        # Any account whose cooldown expired while current account is waiting or in Claude fallback
         cur_until = float((accounts.get(cur) or {}).get("limited_until") or 0.0)
-        if cur and cur_until > now:
-            ready = [a for e, a in accounts.items() if e != cur and float(a.get("limited_until") or 0.0) <= now]
-            ready.sort(key=lambda a: _candidate_sort_key(a, now), reverse=True)
+        if (cur and cur_until > now) or in_fallback:
+            ready = [
+                a for e, a in accounts.items()
+                if (in_fallback or e != cur) and float(a.get("limited_until") or 0.0) <= now
+            ]
+            ready.sort(
+                key=lambda a: (*_candidate_sort_key(a, now), 1 if a["email"] == cur else 0),
+                reverse=True,
+            )
+            orig_payload = (accounts.get(cur) or {}).get("payload")
+            probed_other = False
             for cand in ready:
                 c_email = cand["email"]
+                if c_email != cur:
+                    probed_other = True
                 if not await asyncio.to_thread(write_os_credential, cand["payload"]):
                     continue
                 quota = await probe_current_quota()
@@ -772,15 +946,65 @@ async def check_available_after_limit() -> SwitchResult | None:
                         cand["limit_reason"] = q_reason
                         continue
                 sw_ts = time.time()
+                cand["limited_until"] = 0.0
+                cand["limit_reason"] = ""
                 store["active_email"] = c_email
                 store["switched_at"] = sw_ts
                 store["switched_by"] = NODE_NAME
+                if in_fallback:
+                    _set_fallback(store, "", now=sw_ts)
                 save_store(store)
                 await asyncio.to_thread(save_applied, c_email, sw_ts)
                 _bump_generation()
                 _reset_usagewatch(c_email, quota)
                 synced = await _sync_to_cluster()
-                return SwitchResult(switched=True, newly_switched=True, old_email=cur, new_email=c_email, synced_nodes=synced)
+                return SwitchResult(
+                    switched=True,
+                    newly_switched=True,
+                    old_email=cur,
+                    new_email=c_email,
+                    synced_nodes=synced,
+                    returned_from_fallback=in_fallback,
+                )
+            if orig_payload and probed_other:
+                await asyncio.to_thread(write_os_credential, orig_payload)
+
+            # While in Claude fallback, periodically probe the active account for an early reset.
+            if probe_early and in_fallback and cur and cur in accounts:
+                cur_acct = accounts[cur]
+                if float(cur_acct.get("limited_until") or 0.0) > now:
+                    await asyncio.to_thread(write_os_credential, cur_acct["payload"])
+                    quota = await probe_current_quota()
+                    if quota:
+                        _record_quota(store, cur, quota, now=now)
+                        exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now)
+                        if not exhausted:
+                            sw_ts = time.time()
+                            cur_acct["limited_until"] = 0.0
+                            cur_acct["limit_reason"] = ""
+                            _set_fallback(store, "", now=sw_ts)
+                            store["active_email"] = cur
+                            store["switched_at"] = sw_ts
+                            store["switched_by"] = NODE_NAME
+                            save_store(store)
+                            await asyncio.to_thread(save_applied, cur, sw_ts)
+                            _bump_generation()
+                            _reset_usagewatch(cur, quota)
+                            synced = await _sync_to_cluster()
+                            return SwitchResult(
+                                switched=True,
+                                newly_switched=True,
+                                old_email=cur,
+                                new_email=cur,
+                                synced_nodes=synced,
+                                returned_from_fallback=True,
+                            )
+                        cur_acct["limited_until"] = q_reset
+                        cur_acct["limit_set_at"] = now
+                        cur_acct["limit_reason"] = q_reason
+                        resets = [float(a.get("limited_until") or 0.0) for a in accounts.values() if float(a.get("limited_until") or 0.0) > now]
+                        if resets:
+                            store["fallback_until"] = min(resets)
             save_store(store)
         return None
 
@@ -794,13 +1018,17 @@ async def switch_to_account(email: str = "") -> SwitchResult:
         accounts = store.get("accounts", {})
         cur = _norm_email(store.get("active_email"))
         target = _norm_email(email)
+        was_fb = str(store.get("fallback_engine") or "").strip().lower() == "claude"
 
         if target:
             acct = accounts.get(target)
             if not acct:
                 return SwitchResult(switched=False, old_email=cur, reason=f"unknown_account:{target}")
         else:
-            cands = [a for e, a in accounts.items() if e != cur and float(a.get("limited_until") or 0.0) <= now]
+            cands = [
+                a for e, a in accounts.items()
+                if (was_fb or e != cur) and float(a.get("limited_until") or 0.0) <= now
+            ]
             if not cands:
                 cands = [a for e, a in accounts.items() if e != cur]
             cands.sort(key=lambda a: _candidate_sort_key(a, now), reverse=True)
@@ -814,8 +1042,19 @@ async def switch_to_account(email: str = "") -> SwitchResult:
 
         sw_ts = time.time()
         quota = await probe_current_quota()
+        exhausted = False
         if quota:
             _record_quota(store, target, quota, now=sw_ts)
+            exhausted, q_reset, q_reason = _quota_exhausted(quota, now=sw_ts)
+            if exhausted:
+                acct["limited_until"] = q_reset
+                acct["limit_set_at"] = sw_ts
+                acct["limit_reason"] = q_reason
+        if not exhausted:
+            acct["limited_until"] = 0.0
+            acct["limit_reason"] = ""
+            if was_fb:
+                _set_fallback(store, "", now=sw_ts)
         store["active_email"] = target
         store["switched_at"] = sw_ts
         store["switched_by"] = NODE_NAME
@@ -825,4 +1064,11 @@ async def switch_to_account(email: str = "") -> SwitchResult:
         _reset_usagewatch(target, quota)
         synced = await _sync_to_cluster()
         log.info("switched Antigravity account %s -> %s (synced: %s)", cur or "none", target, ",".join(synced) or "none")
-        return SwitchResult(switched=True, newly_switched=(target != cur), old_email=cur, new_email=target, synced_nodes=synced)
+        return SwitchResult(
+            switched=True,
+            newly_switched=(target != cur or (was_fb and not exhausted)),
+            old_email=cur,
+            new_email=target,
+            synced_nodes=synced,
+            returned_from_fallback=(was_fb and not exhausted),
+        )

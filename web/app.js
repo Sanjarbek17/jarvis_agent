@@ -1551,7 +1551,11 @@ function drawWorkers() {
   const limits = workers.limits || {};
   const gemini = limits.gemini;
   const claude = limits.claude;
-  const activeLimit = (limits.engine === "antigravity" && gemini) ? gemini : (gemini || claude);
+  const activeLimit = (limits.engine === "antigravity" && gemini)
+    ? gemini
+    : (limits.engine === "claude" && claude)
+      ? claude
+      : (gemini || claude);
 
   if (activeLimit && activeLimit.remaining !== undefined) {
     const isGemini = activeLimit === gemini;

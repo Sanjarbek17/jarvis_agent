@@ -214,11 +214,26 @@ def _is_cli_error(kind: str, rc: int, raw: str) -> bool:
     return False
 
 
+def _build_ask_cmd(kind: str, binary: str, prompt: str) -> list[str]:
+    if kind == "agy":
+        return [
+            binary, "-p", prompt,
+            "--output-format", "json",
+            "--dangerously-skip-permissions",
+            "--print-timeout", f"{max(10, int(ASK_TIMEOUT) - 5)}s",
+            "--model", os.environ.get("JARVIS_NODE_ASK_MODEL", "gemini-4-hydrogen-high"),
+        ]
+    return [binary, "-p", prompt, "--output-format", "json", "--permission-mode", "bypassPermissions"]
+
+
 async def answer_question(question: str) -> dict:
     """Answer a read-only question about this server using telemetry + local CLI brain."""
     log.info("/ask question on %s: %s", NODE_NAME, question.strip()[:120])
     telemetry = await collect_telemetry()
-    kind, binary = _find_cli_binary()
+    if accounts.is_claude_fallback() and (claude_bin := accounts.claude_cli()):
+        kind, binary = "claude", claude_bin
+    else:
+        kind, binary = _find_cli_binary()
     if not binary:
         return {"ok": False, "node": NODE_NAME, "error": "Neither agy nor claude CLI is installed on this node."}
 
@@ -228,18 +243,9 @@ async def answer_question(question: str) -> dict:
         + json.dumps(telemetry, indent=2, default=str)[:8000]
         + f"\n\nQUESTION FROM SANJAR:\n{question.strip()}\n"
     )
-    if kind == "agy":
-        cmd = [
-            binary, "-p", prompt,
-            "--output-format", "json",
-            "--dangerously-skip-permissions",
-            "--print-timeout", f"{max(10, int(ASK_TIMEOUT) - 5)}s",
-            "--model", os.environ.get("JARVIS_NODE_ASK_MODEL", "gemini-4-hydrogen-high"),
-        ]
-    else:
-        cmd = [binary, "-p", prompt, "--output-format", "json", "--permission-mode", "bypassPermissions"]
 
     for attempt in (0, 1):
+        cmd = _build_ask_cmd(kind, binary, prompt)
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=str(HERE),
@@ -261,6 +267,10 @@ async def answer_question(question: str) -> dict:
             sw = await accounts.handle_usage_limit(accounts.active_email(), reason="node_ask_quota")
             if sw.switched:
                 log.info("/ask switched account to %s and retrying on %s", sw.new_email, NODE_NAME)
+                continue
+            if sw.fallback_engine == "claude" and (claude_bin := accounts.claude_cli()):
+                kind, binary = "claude", claude_bin
+                log.info("/ask falling back to Claude on %s", NODE_NAME)
                 continue
         parsed = _parse_cli_output(kind, raw)
         if proc.returncode != 0 and not parsed:
