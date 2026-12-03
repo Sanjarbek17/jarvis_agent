@@ -639,6 +639,17 @@ class Brain:
             self.engine_sessions.clear()
             self.notes.clear()
 
+    async def stop_if_idle(self):
+        """Stop an idle CLI subprocess without dropping saved per-engine session IDs."""
+        if self.proc and not self.lock.locked():
+            async with self.lock:
+                if self.proc:
+                    await self.stop()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(self.proc.wait(), 3)
+                    self.proc = None
+                    self.was_stopped = False
+
     async def stop(self):
         self.was_stopped = True
         if self.proc:

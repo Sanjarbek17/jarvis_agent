@@ -215,6 +215,9 @@ def _default_store() -> dict:
         "active_email": "",
         "switched_at": 0.0,
         "switched_by": "",
+        "preferred_engine": "",
+        "engine_at": 0.0,
+        "engine_by": "",
         "fallback_engine": "",
         "fallback_at": 0.0,
         "fallback_until": 0.0,
@@ -224,12 +227,28 @@ def _default_store() -> dict:
     }
 
 
+def normalize_engine(name: str | None) -> str:
+    """Normalize an engine name ('claude', 'antigravity', 'auto') or return '' if unrecognized."""
+    low = str(name or "").strip().lower()
+    if low == "claude":
+        return "claude"
+    if low in ("antigravity", "gemini", "agy"):
+        return "antigravity"
+    if low in ("auto", "default", "reset"):
+        return "auto"
+    return ""
+
+
 def load_store() -> dict:
     raw = _read_json(ACCOUNTS_FILE, {})
     store = _default_store()
     store["active_email"] = _norm_email(raw.get("active_email"))
     store["switched_at"] = float(raw.get("switched_at") or 0.0)
     store["switched_by"] = str(raw.get("switched_by") or "")
+    pref_eng = normalize_engine(raw.get("preferred_engine"))
+    store["preferred_engine"] = pref_eng if pref_eng in ("antigravity", "claude") else ""
+    store["engine_at"] = float(raw.get("engine_at") or 0.0)
+    store["engine_by"] = str(raw.get("engine_by") or "")
     fb_eng = str(raw.get("fallback_engine") or "").strip().lower()
     store["fallback_engine"] = fb_eng if fb_eng == "claude" else ""
     store["fallback_at"] = float(raw.get("fallback_at") or 0.0)
@@ -267,33 +286,48 @@ def _set_fallback(
     return prev != target
 
 
-def active_engine(base_engine: str | None = None) -> str:
-    """Return the effective engine ('antigravity' or 'claude'), accounting for active Claude fallback."""
+def manual_engine() -> str:
+    """Return manually pinned engine ('antigravity' or 'claude'), or '' when following default."""
+    return str(load_store().get("preferred_engine") or "").strip().lower()
+
+
+def configured_engine(base_engine: str | None = None) -> str:
+    """Return the desired primary engine ('antigravity' or 'claude'), ignoring temporary quota fallback."""
     base = (JARVIS_ENGINE if base_engine is None else base_engine).strip().lower()
-    if base != "antigravity":
-        return base
+    pref = manual_engine()
+    return pref if pref in ("antigravity", "claude") else base
+
+
+def active_engine(base_engine: str | None = None) -> str:
+    """Return the effective engine ('antigravity' or 'claude'), accounting for manual switch and Claude fallback."""
     store = load_store()
+    pref = str(store.get("preferred_engine") or "").strip().lower()
+    base = (JARVIS_ENGINE if base_engine is None else base_engine).strip().lower()
+    target = pref if pref in ("antigravity", "claude") else base
+    if target != "antigravity":
+        return target
     if str(store.get("fallback_engine") or "").strip().lower() == "claude":
         return "claude"
     return "antigravity"
 
 
 def is_claude_fallback(base_engine: str | None = None) -> bool:
-    """True when primary engine is Antigravity and Jarvis is currently in Claude fallback mode."""
-    base = (JARVIS_ENGINE if base_engine is None else base_engine).strip().lower()
-    return base == "antigravity" and active_engine(base) == "claude"
+    """True when desired engine is Antigravity and Jarvis is currently in temporary Claude fallback mode."""
+    return configured_engine(base_engine) == "antigravity" and active_engine(base_engine) == "claude"
 
 
 def fallback_info(now: float | None = None) -> dict:
     """Non-secret snapshot of the current Claude fallback state."""
     now = time.time() if now is None else now
     store = load_store()
+    pref = str(store.get("preferred_engine") or "").strip().lower()
+    configured = pref if pref in ("antigravity", "claude") else JARVIS_ENGINE
     eng = str(store.get("fallback_engine") or "").strip().lower()
-    active = JARVIS_ENGINE == "antigravity" and eng == "claude"
+    active = configured == "antigravity" and eng == "claude"
     until = float(store.get("fallback_until") or 0.0)
     return {
         "active": active,
-        "engine": "claude" if active else JARVIS_ENGINE,
+        "engine": "claude" if active else configured,
         "at": float(store.get("fallback_at") or 0.0),
         "until": until if (active and until > now) else (until if active else 0.0),
         "by": str(store.get("fallback_by") or ""),
@@ -513,6 +547,21 @@ def merge_stores(local: dict, incoming: dict) -> dict:
         merged["switched_at"] = i_ts
         merged["switched_by"] = str(incoming.get("switched_by") or "")
 
+    l_eng_at = float(local.get("engine_at") or 0.0)
+    i_eng_at = float(incoming.get("engine_at") or 0.0)
+    l_pref = normalize_engine(local.get("preferred_engine"))
+    i_pref = normalize_engine(incoming.get("preferred_engine"))
+    if i_eng_at > l_eng_at:
+        src_eng = incoming
+    elif l_eng_at > i_eng_at:
+        src_eng = local
+    else:
+        src_eng = incoming if (i_pref in ("antigravity", "claude") and l_pref not in ("antigravity", "claude")) else local
+    pref = normalize_engine(src_eng.get("preferred_engine"))
+    merged["preferred_engine"] = pref if pref in ("antigravity", "claude") else ""
+    merged["engine_at"] = float(src_eng.get("engine_at") or 0.0)
+    merged["engine_by"] = str(src_eng.get("engine_by") or "")
+
     l_fb_at = float(local.get("fallback_at") or 0.0)
     i_fb_at = float(incoming.get("fallback_at") or 0.0)
     l_fb_eng = str(local.get("fallback_engine") or "").strip().lower()
@@ -551,17 +600,21 @@ def merge_from_cluster(incoming: dict, apply: bool = True) -> dict:
     local = load_store()
     before_email = _norm_email(local.get("active_email"))
     before_fb = str(local.get("fallback_engine") or "").lower()
+    before_pref = str(local.get("preferred_engine") or "").lower()
     merged = merge_stores(local, incoming)
     save_store(merged)
     if (
         _norm_email(merged.get("active_email")) != before_email
         or str(merged.get("fallback_engine") or "").lower() != before_fb
+        or str(merged.get("preferred_engine") or "").lower() != before_pref
     ):
         _bump_generation()
     applied_now = apply_if_needed() if apply else False
     return {
         "active_email": merged.get("active_email", ""),
         "switched_at": float(merged.get("switched_at") or 0.0),
+        "preferred_engine": merged.get("preferred_engine", ""),
+        "engine_at": float(merged.get("engine_at") or 0.0),
         "fallback_engine": merged.get("fallback_engine", ""),
         "fallback_at": float(merged.get("fallback_at") or 0.0),
         "applied": applied_now,
@@ -617,11 +670,14 @@ def status_summary(now: float | None = None) -> list[dict]:
 def status_text() -> str:
     """Short non-secret status line for `get_status`."""
     items = status_summary()
+    pref = manual_engine()
     if not items:
-        return ""
+        return "Engine: Claude (manual)" if pref == "claude" else ""
     cur = next((x for x in items if x["active"]), None)
     ready = sum(1 for x in items if not x["limited"])
     cur_email = cur["email"] if cur else "none"
+    if pref == "claude":
+        return f"Engine: Claude (manual; Antigravity account {cur_email}, {ready}/{len(items)} available)"
     if is_claude_fallback():
         fb = fallback_info()
         until = float(fb.get("until") or 0.0)
@@ -667,7 +723,7 @@ async def probe_current_quota(timeout: float = PROBE_TIMEOUT) -> dict | None:
     """Query `agy usage --json` for the currently active OS account and return parsed quota dict."""
     from . import usagewatch
 
-    if JARVIS_ENGINE != "antigravity" or not AGY_CLI:
+    if configured_engine() != "antigravity" or not AGY_CLI:
         return None
     proc = None
     try:
@@ -716,6 +772,22 @@ class SwitchResult:
     fallback_engine: str = ""
     fallback_activated: bool = False
     returned_from_fallback: bool = False
+    target_limited: bool = False
+
+
+@dataclass
+class EngineSwitchResult:
+    switched: bool
+    changed: bool = False
+    old_engine: str = ""
+    new_engine: str = ""
+    preferred_engine: str = ""
+    active_email: str = ""
+    synced_nodes: list[str] = field(default_factory=list)
+    reason: str = ""
+    account_switched: bool = False
+    old_email: str = ""
+    account_limited: bool = False
 
 
 def claude_cli() -> str:
@@ -768,7 +840,7 @@ async def handle_usage_limit(
     Safe under concurrent worker hits: if another worker already switched away from
     `failed_email`, returns `switched=True, newly_switched=False` without disturbing the new account.
     """
-    if JARVIS_ENGINE != "antigravity":
+    if configured_engine() != "antigravity":
         return SwitchResult(switched=False, old_email=failed_email, earliest_reset=resets_at, reason="not_antigravity")
 
     async with _get_lock():
@@ -885,7 +957,7 @@ async def handle_usage_limit(
 async def check_available_after_limit(probe_early: bool = False) -> SwitchResult | None:
     """Called while waiting on a usage limit or running in Claude fallback:
     detects manual switches, expired account cooldowns, or early Antigravity resets."""
-    if JARVIS_ENGINE != "antigravity":
+    if configured_engine() != "antigravity":
         return None
     async with _get_lock():
         before_email = active_email()
@@ -1009,6 +1081,181 @@ async def check_available_after_limit(probe_early: bool = False) -> SwitchResult
         return None
 
 
+def resolve_account(spec: str, store: dict | None = None) -> tuple[str, str]:
+    """Resolve an email, 1-based index, or unique prefix/substring to a saved account email."""
+    st = load_store() if store is None else store
+    accounts = st.get("accounts", {})
+    emails = sorted(accounts.keys())
+    raw = (spec or "").strip()
+    if not raw:
+        return "", "empty"
+    if raw.isdigit():
+        idx = int(raw)
+        if 1 <= idx <= len(emails):
+            return emails[idx - 1], ""
+        return "", f"invalid_index:{raw}"
+    low = _norm_email(raw)
+    if low in accounts:
+        return low, ""
+    prefix = [e for e in emails if e.startswith(low)]
+    if len(prefix) == 1:
+        return prefix[0], ""
+    if len(prefix) > 1:
+        return "", f"ambiguous_account:{raw}"
+    substr = [e for e in emails if low in e]
+    if len(substr) == 1:
+        return substr[0], ""
+    if len(substr) > 1:
+        return "", f"ambiguous_account:{raw}"
+    return "", f"unknown_account:{low}"
+
+
+async def switch_engine(target: str = "") -> EngineSwitchResult:
+    """Explicitly switch active engine ('claude', 'antigravity'/'gemini', 'auto', or '' to toggle) and sync cluster."""
+    async with _get_lock():
+        await asyncio.to_thread(reconcile_local, True)
+        now = time.time()
+        store = load_store()
+        old_pref = str(store.get("preferred_engine") or "").strip().lower()
+        old_fb = str(store.get("fallback_engine") or "").strip().lower()
+        old_base = old_pref if old_pref in ("antigravity", "claude") else JARVIS_ENGINE
+        old_eff = "claude" if (old_base == "antigravity" and old_fb == "claude") else old_base
+
+        norm = normalize_engine(target)
+        if (target or "").strip() and not norm:
+            return EngineSwitchResult(
+                switched=False,
+                old_engine=old_eff,
+                new_engine=old_eff,
+                preferred_engine=old_pref,
+                active_email=_norm_email(store.get("active_email")),
+                reason=f"unknown_engine:{target}",
+            )
+
+        if not norm:
+            desired = "claude" if old_eff == "antigravity" else "antigravity"
+            pref_val = desired
+        elif norm == "auto":
+            desired = JARVIS_ENGINE
+            pref_val = ""
+        else:
+            desired = norm
+            pref_val = norm
+
+        if desired == "claude" and not claude_cli():
+            return EngineSwitchResult(
+                switched=False,
+                old_engine=old_eff,
+                new_engine=old_eff,
+                preferred_engine=old_pref,
+                active_email=_norm_email(store.get("active_email")),
+                reason="claude_cli_missing",
+            )
+        if desired == "antigravity" and not AGY_CLI:
+            return EngineSwitchResult(
+                switched=False,
+                old_engine=old_eff,
+                new_engine=old_eff,
+                preferred_engine=old_pref,
+                active_email=_norm_email(store.get("active_email")),
+                reason="agy_cli_missing",
+            )
+
+        store["preferred_engine"] = pref_val
+        store["engine_at"] = max(now, float(store.get("engine_at") or 0.0) + 0.001)
+        store["engine_by"] = NODE_NAME
+        if old_fb:
+            _set_fallback(store, "", now=now)
+        save_store(store)
+
+        cur_email = _norm_email(store.get("active_email"))
+        old_email = cur_email
+        acct_switched = False
+        acct_limited = False
+
+        if desired == "antigravity":
+            accounts = store.get("accounts", {})
+            if cur_email and cur_email in accounts:
+                cur_acct = accounts[cur_email]
+                if float(cur_acct.get("limited_until") or 0.0) > now:
+                    quota = await probe_current_quota()
+                    if quota:
+                        _record_quota(store, cur_email, quota, now=now)
+                        exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now)
+                        if not exhausted:
+                            cur_acct["limited_until"] = 0.0
+                            cur_acct["limit_reason"] = ""
+                            _reset_usagewatch(cur_email, quota)
+                        else:
+                            cur_acct["limited_until"] = q_reset
+                            cur_acct["limit_set_at"] = now
+                            cur_acct["limit_reason"] = q_reason
+                            acct_limited = True
+                    else:
+                        acct_limited = True
+
+                if acct_limited:
+                    cands = [
+                        a for e, a in accounts.items()
+                        if e != cur_email and float(a.get("limited_until") or 0.0) <= now
+                    ]
+                    cands.sort(key=lambda a: _candidate_sort_key(a, now), reverse=True)
+                    orig_payload = cur_acct.get("payload")
+                    probed_other = False
+                    for cand in cands:
+                        probed_other = True
+                        if not await asyncio.to_thread(write_os_credential, cand["payload"]):
+                            continue
+                        cq = await probe_current_quota()
+                        if cq:
+                            _record_quota(store, cand["email"], cq, now=now)
+                            exh, qr, qrs = _quota_exhausted(cq, now=now)
+                            if exh:
+                                cand["limited_until"] = qr
+                                cand["limit_set_at"] = now
+                                cand["limit_reason"] = qrs
+                                continue
+                        sw_ts = time.time()
+                        store["active_email"] = cand["email"]
+                        store["switched_at"] = sw_ts
+                        store["switched_by"] = NODE_NAME
+                        await asyncio.to_thread(save_applied, cand["email"], sw_ts)
+                        _reset_usagewatch(cand["email"], cq)
+                        cur_email = cand["email"]
+                        acct_switched = True
+                        acct_limited = False
+                        break
+                    if not acct_switched and orig_payload and probed_other:
+                        await asyncio.to_thread(write_os_credential, orig_payload)
+
+            save_store(store)
+
+        changed = old_eff != desired or old_pref != pref_val or bool(old_fb) or acct_switched
+        if changed:
+            _bump_generation()
+        synced = await _sync_to_cluster()
+        log.info(
+            "switched engine %s -> %s (pref=%s, acct=%s, synced=%s)",
+            old_eff,
+            desired,
+            pref_val or "auto",
+            cur_email or "none",
+            ",".join(synced) or "none",
+        )
+        return EngineSwitchResult(
+            switched=True,
+            changed=old_eff != desired or old_pref != pref_val,
+            old_engine=old_eff,
+            new_engine=desired,
+            preferred_engine=pref_val,
+            active_email=cur_email,
+            synced_nodes=synced,
+            account_switched=acct_switched,
+            old_email=old_email,
+            account_limited=acct_limited,
+        )
+
+
 async def switch_to_account(email: str = "") -> SwitchResult:
     """Explicitly switch to `email` (or next best available account if `email` is empty) and sync cluster."""
     async with _get_lock():
@@ -1017,13 +1264,14 @@ async def switch_to_account(email: str = "") -> SwitchResult:
         store = load_store()
         accounts = store.get("accounts", {})
         cur = _norm_email(store.get("active_email"))
-        target = _norm_email(email)
         was_fb = str(store.get("fallback_engine") or "").strip().lower() == "claude"
+        pref_eng = str(store.get("preferred_engine") or "").strip().lower()
 
-        if target:
-            acct = accounts.get(target)
-            if not acct:
-                return SwitchResult(switched=False, old_email=cur, reason=f"unknown_account:{target}")
+        if (email or "").strip():
+            target, err = resolve_account(email, store)
+            if err:
+                return SwitchResult(switched=False, old_email=cur, reason=err)
+            acct = accounts[target]
         else:
             cands = [
                 a for e, a in accounts.items()
@@ -1053,7 +1301,7 @@ async def switch_to_account(email: str = "") -> SwitchResult:
         if not exhausted:
             acct["limited_until"] = 0.0
             acct["limit_reason"] = ""
-            if was_fb:
+            if was_fb and pref_eng != "claude":
                 _set_fallback(store, "", now=sw_ts)
         store["active_email"] = target
         store["switched_at"] = sw_ts
@@ -1066,9 +1314,10 @@ async def switch_to_account(email: str = "") -> SwitchResult:
         log.info("switched Antigravity account %s -> %s (synced: %s)", cur or "none", target, ",".join(synced) or "none")
         return SwitchResult(
             switched=True,
-            newly_switched=(target != cur or (was_fb and not exhausted)),
+            newly_switched=(target != cur or (was_fb and pref_eng != "claude" and not exhausted)),
             old_email=cur,
             new_email=target,
             synced_nodes=synced,
-            returned_from_fallback=(was_fb and not exhausted),
+            returned_from_fallback=(was_fb and pref_eng != "claude" and not exhausted),
+            target_limited=exhausted,
         )

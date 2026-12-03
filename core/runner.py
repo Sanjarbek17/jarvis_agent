@@ -805,7 +805,7 @@ class Runner:
         state = limit_state()
         eff_engine = accounts.active_engine(JARVIS_ENGINE)
         engine_name = state.get("engine") or ("Gemini" if eff_engine == "antigravity" else "Claude")
-        if JARVIS_ENGINE == "antigravity" and (until > time.time() or accounts.is_claude_fallback(JARVIS_ENGINE)):
+        if accounts.configured_engine(JARVIS_ENGINE) == "antigravity" and (until > time.time() or accounts.is_claude_fallback(JARVIS_ENGINE)):
             probe_early = False
             if accounts.is_claude_fallback(JARVIS_ENGINE) and time.monotonic() - self._agy_probed > PROBE_EVERY:
                 self._agy_probed = time.monotonic()
@@ -1380,3 +1380,8 @@ class Runner:
             await board.append_log(card.page_id, [f"• {s}" for s in steps])
         except Exception:
             log.warning("couldn't update steps on %s", card.ref)
+
+
+def clear_limit_hold() -> None:
+    """Clear any queued usage-limit pause so workers resume on a newly switched engine or account."""
+    Runner._clear_limit_hold()

@@ -230,7 +230,7 @@ async def answer_question(question: str) -> dict:
     """Answer a read-only question about this server using telemetry + local CLI brain."""
     log.info("/ask question on %s: %s", NODE_NAME, question.strip()[:120])
     telemetry = await collect_telemetry()
-    if accounts.is_claude_fallback() and (claude_bin := accounts.claude_cli()):
+    if accounts.active_engine() == "claude" and (claude_bin := accounts.claude_cli()):
         kind, binary = "claude", claude_bin
     else:
         kind, binary = _find_cli_binary()

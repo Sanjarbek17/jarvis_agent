@@ -59,7 +59,8 @@ Each chat is its own Claude conversation (resumed by session id, stopped when id
 project it is about, so Sanjar doesn't have to say it. Chats live in var/state/app_chats/.
 
 "Updates from Jarvis" is the same conversation as Telegram: same brain, and what is said on one side
-shows on the other (commands like /status and /2fa stay on Telegram).
+shows on the other (commands like /status and /2fa stay on Telegram; engine/account commands like
+/engine, /switch, /claude, /gemini, /account work in both Telegram and app/website chats).
 Whatever Jarvis tells Sanjar on its own (push()) also lands in the "Updates from Jarvis" chat (ticket
 e028892d); the app polls /api/notifications and shows a phone notification, no Google services needed.
 """
@@ -85,7 +86,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import answering, board, livestats, localboard, macremote
+from . import accounts, answering, board, chatcmd, livestats, localboard, macremote
 from .brain import Brain, is_silent
 from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
@@ -475,11 +476,27 @@ def _brain(chat: dict) -> Brain:
         brain = hit[0]
     else:
         brain = Brain("chat")
-        sessions = chat.get("sessions") or {}
-        brain.session_id = sessions.get(NODE_NAME) or (chat.get("session", "") if NODE_NAME == "mac" else "")
+        eng_sessions = (chat.get("engine_sessions") or {}).get(NODE_NAME)
+        if isinstance(eng_sessions, dict) and any(eng_sessions.values()):
+            brain.engine_sessions.update({str(k): str(v) for k, v in eng_sessions.items() if v})
+        else:
+            sessions = chat.get("sessions") or {}
+            legacy_sid = sessions.get(NODE_NAME) or (chat.get("session", "") if NODE_NAME == "mac" else "")
+            if legacy_sid:
+                legacy_eng = str(chat.get("session_engine") or accounts.active_engine())
+                brain.engine_sessions[legacy_eng] = legacy_sid
         brain.origin = f"app:{chat['id']}"     # tickets asked here report back here (ticket 799dda33)
     _brains[chat["id"]] = (brain, time.monotonic())
     return brain
+
+
+async def stop_idle_chat_brains() -> None:
+    """Stop idle chat brain subprocesses so a newly switched engine or account takes effect cleanly."""
+    if main_brain and hasattr(main_brain, "stop_if_idle"):
+        await main_brain.stop_if_idle()
+    for b, _ in list(_brains.values()):
+        if hasattr(b, "stop_if_idle"):
+            await b.stop_if_idle()
 
 
 def find_message(chat: dict, ts) -> dict | None:
@@ -525,13 +542,28 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     chat["messages"].append({"role": "me", "text": _kept(text), "ts": time.time(), **({"voice": True} if voice else {}),
                              **({"images": list(images)} if images else {}),
                              **({"reply": quote(answered)} if answered else {})})
-    if chat["title"] == "New chat":
+    is_cmd = not images and not voice and chatcmd.is_command(text)
+    if chat["title"] == "New chat" and not is_cmd:
         chat["title"] = (text[:40] + ("…" if len(text) > 40 else "")) if text else "Image"
     save_chat(chat)
     shared = _shared(chat)
     if shared:
         await _to_telegram(f"From the website: {text}" + (f" (+{len(images)} image{'s' * (len(images) > 1)})" if images else "")
                            + (f"\n(replying to: {(answered.get('text') or '[image]')[:200]})" if answered else ""))
+    if is_cmd:
+        gen_before = accounts.generation()
+        reply = await chatcmd.execute(text)
+        if accounts.generation() != gen_before:
+            await stop_idle_chat_brains()
+        chat = load_chat(chat["id"]) or chat
+        msg = {"role": "jarvis", "text": _kept(reply), "ts": time.time()}
+        chat["messages"].append(msg)
+        chat["updated"] = time.time()
+        save_chat(chat)
+        note_reply(chat, msg)
+        if shared:
+            await _to_telegram(msg["text"])
+        return {**msg, "chat_project": chat["project"], "command": True}
     attached = ""
     if images:
         paths = ", ".join(str(IMAGES / n) for n in images)
@@ -573,6 +605,10 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     chat["messages"].append(msg)
     sessions = chat.setdefault("sessions", {})
     sessions[NODE_NAME] = brain.session_id
+    if eng_sessions := getattr(brain, "engine_sessions", None):
+        chat.setdefault("engine_sessions", {})[NODE_NAME] = dict(eng_sessions)
+    if running_eng := getattr(brain, "running_engine", ""):
+        chat["session_engine"] = running_eng
     if NODE_NAME == "mac":
         chat["session"] = brain.session_id
     chat["updated"] = time.time()

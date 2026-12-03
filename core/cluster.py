@@ -511,7 +511,7 @@ async def push_accounts_to_peers(client: httpx.AsyncClient | None = None) -> lis
     from . import accounts
 
     store = await asyncio.to_thread(accounts.export_store)
-    if not store.get("accounts"):
+    if not (store.get("accounts") or store.get("preferred_engine") or store.get("engine_at") or store.get("fallback_at")):
         return []
     headers = auth_headers()
     own_client = client is None
@@ -561,7 +561,9 @@ async def harvest_accounts_from_peers(client: httpx.AsyncClient | None = None) -
 
         stores = await asyncio.gather(*(_pull(name, url) for name, url in peers))
         for st in stores:
-            if isinstance(st, dict) and st.get("accounts"):
+            if isinstance(st, dict) and (
+                st.get("accounts") or st.get("preferred_engine") or st.get("engine_at") or st.get("fallback_at")
+            ):
                 await asyncio.to_thread(accounts.merge_from_cluster, st, True)
     finally:
         if own_client:
