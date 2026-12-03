@@ -53,29 +53,51 @@ def _at(ts: float) -> str:
 # --- Gemini quota extraction & live retrieval --------------------------------------------------
 
 def parse_gemini_quota_summary(raw: dict) -> dict | None:
-    """Parses RetrieveUserQuotaSummary response into a standardized structure."""
+    """Parses RetrieveUserQuotaSummary or `agy usage --json` response into a standardized structure."""
     if not isinstance(raw, dict):
         return None
-    groups = (raw.get("response") or {}).get("groups") or raw.get("groups") or []
-    gemini_group = next((g for g in groups if "gemini" in (g.get("displayName") or "").lower()), None)
+    groups = (
+        ((raw.get("command") or {}).get("data") or {}).get("groups")
+        or (raw.get("response") or {}).get("groups")
+        or raw.get("groups")
+        or []
+    )
+    gemini_group = next(
+        (g for g in groups if "gemini" in (g.get("displayName") or g.get("name") or "").lower()),
+        None,
+    )
     if not gemini_group and groups:
         gemini_group = groups[0]
     if not gemini_group:
         return None
 
     buckets = gemini_group.get("buckets") or []
-    b5h = next((b for b in buckets if b.get("bucketId") == "gemini-5h" or b.get("window") == "5h"), None)
-    bwk = next((b for b in buckets if b.get("bucketId") == "gemini-weekly" or b.get("window") == "weekly"), None)
+    b5h = next(
+        (b for b in buckets if (b.get("bucketId") or b.get("id")) == "gemini-5h" or b.get("window") == "5h"),
+        None,
+    )
+    bwk = next(
+        (b for b in buckets if (b.get("bucketId") or b.get("id")) == "gemini-weekly" or b.get("window") == "weekly"),
+        None,
+    )
+
+    def _parse_bucket(bucket: dict) -> tuple[float, float]:
+        raw_rem = bucket.get("remainingFraction")
+        if raw_rem is None:
+            raw_rem = bucket.get("remaining_fraction")
+        rem = float(raw_rem if raw_rem is not None else 1.0)
+        reset_ts = 0.0
+        raw_reset = bucket.get("resetTime") or bucket.get("reset_time")
+        if raw_reset:
+            try:
+                reset_ts = datetime.fromisoformat(str(raw_reset).replace("Z", "+00:00")).timestamp()
+            except Exception:
+                reset_ts = 0.0
+        return rem, reset_ts
 
     res = {}
     if b5h:
-        rem = float(b5h.get("remainingFraction") if b5h.get("remainingFraction") is not None else 1.0)
-        reset_ts = 0.0
-        if b5h.get("resetTime"):
-            try:
-                reset_ts = datetime.fromisoformat(b5h["resetTime"].replace("Z", "+00:00")).timestamp()
-            except Exception:
-                reset_ts = 0.0
+        rem, reset_ts = _parse_bucket(b5h)
         res["gemini_5h"] = {
             "utilization": round(max(0.0, 1.0 - rem), 4),
             "remaining": round(rem, 4),
@@ -83,13 +105,7 @@ def parse_gemini_quota_summary(raw: dict) -> dict | None:
             "status": "rejected" if rem <= 0.0 else "allowed",
         }
     if bwk:
-        rem = float(bwk.get("remainingFraction") if bwk.get("remainingFraction") is not None else 1.0)
-        reset_ts = 0.0
-        if bwk.get("resetTime"):
-            try:
-                reset_ts = datetime.fromisoformat(bwk["resetTime"].replace("Z", "+00:00")).timestamp()
-            except Exception:
-                reset_ts = 0.0
+        rem, reset_ts = _parse_bucket(bwk)
         res["gemini_weekly"] = {
             "utilization": round(max(0.0, 1.0 - rem), 4),
             "remaining": round(rem, 4),
@@ -149,31 +165,36 @@ def five_hour(info: dict) -> dict:
 
 def observe_gemini(data: dict) -> list[str]:
     """Observe Gemini quota status and return notes to send (if any)."""
-    if "response" in data or "groups" in data:
+    if "response" in data or "groups" in data or "command" in data:
         data = parse_gemini_quota_summary(data) or {}
     g5h = data.get("gemini_5h") or {}
     if not g5h or not g5h.get("resets_at"):
         return []
     window = int(float(g5h["resets_at"]))
     util = float(g5h.get("utilization") or 0.0)
-    rem = float(g5h.get("remaining") or max(0.0, 1.0 - util))
-    rejected = g5h.get("status") == "rejected" or rem <= 0.0
+    rem = float(g5h["remaining"] if g5h.get("remaining") is not None else max(0.0, 1.0 - util))
     now = time.time()
+    gwk = data.get("gemini_weekly") or {}
+    w_rem = gwk.get("remaining")
+    w_reset = float(gwk.get("resets_at") or 0.0)
+    weekly_rejected = bool(gwk and w_rem is not None and float(w_rem) <= 0.0 and (not w_reset or w_reset > now))
+    rejected = g5h.get("status") == "rejected" or rem <= 0.0 or weekly_rejected
+    hit_window = int(w_reset) if (weekly_rejected and w_reset > now) else window
 
     s = _load()
     gem = s.get("gemini") or {}
     gem.update(window=window, util=util, remaining=rem, seen_at=now, allowed=not rejected)
     if "gemini_weekly" in data:
-        gwk = data["gemini_weekly"]
         gem.update(weekly_remaining=gwk.get("remaining"), weekly_resets_at=gwk.get("resets_at"))
 
     notes = []
     if not rejected and float(gem.get("reset_due") or 0) > now:
         gem["reset_due"] = now          # reset early: "work goes on" now
 
-    if rejected and gem.get("hit") != window:
-        gem.update(hit=window, warned=window, reset_due=window)
-        notes.append(f"⛔ The Gemini 5-hour limit is used up. Workers pause and carry on by themselves after {_at(window)}.")
+    if rejected and gem.get("hit") != hit_window:
+        gem.update(hit=hit_window, warned=hit_window, reset_due=hit_window)
+        kind_label = "weekly" if weekly_rejected else "5-hour"
+        notes.append(f"⛔ The Gemini {kind_label} limit is used up. Workers pause and carry on by themselves after {_at(hit_window)}.")
     elif not rejected and util >= WARN_AT and gem.get("warned") != window and gem.get("hit") != window:
         gem["warned"] = window
         notes.append(f"⚠️ Gemini's 5-hour usage is at {util:.0%}. It resets at {_at(window)}.")
@@ -195,6 +216,24 @@ def observe_gemini(data: dict) -> list[str]:
     for n in notes:
         log.info("gemini usage note: %s", n)
     return notes
+
+
+def reset_for_account_switch(email: str = "", quota: dict | None = None) -> None:
+    """Clear old hit/warn state after switching to a different account, optionally seeding new quota."""
+    s = _load()
+    for key in ("hit", "warned", "reset_due", "window", "util", "remaining"):
+        s.pop(key, None)
+    s["allowed"] = True
+    gem = s.get("gemini") or {}
+    for key in ("hit", "warned", "reset_due", "window", "util", "remaining", "weekly_remaining", "weekly_resets_at"):
+        gem.pop(key, None)
+    gem["allowed"] = True
+    if email:
+        gem["account_email"] = email
+    s["gemini"] = gem
+    _save(s)
+    if quota:
+        observe_gemini(quota)
 
 
 def observe(info: dict) -> list[str]:
@@ -300,6 +339,13 @@ async def probe(timeout: float = 90) -> bool:
     """One tiny check, only to read the live 5-hour window. While the runner holds
     work for the limit nothing else may call the model, so without this an early reset would go unnoticed."""
     if JARVIS_ENGINE == "antigravity":
+        from . import accounts
+
+        if accounts.active_email():
+            quota = await accounts.probe_current_quota(timeout=min(timeout, 25.0))
+            if quota:
+                await report_gemini(quota)
+                return True
         quota = await asyncio.to_thread(fetch_gemini_quota)
         if quota:
             await report_gemini(quota)
@@ -411,8 +457,12 @@ def current_status(force: bool = False) -> dict:
 
     s = _load()
     gem = s.get("gemini") or {}
+    from . import accounts
 
-    res = {"engine": JARVIS_ENGINE}
+    res: dict = {"engine": JARVIS_ENGINE}
+    if active := accounts.active_email():
+        res["active_account"] = active
+        res["account_count"] = len(accounts.list_emails())
     if gem.get("window"):
         now = time.time()
         win = gem["window"]

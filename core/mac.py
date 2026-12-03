@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .config import AGY_CLI, AGY_WORKER_MODEL, HERE, INBOX, JARVIS_ENGINE, LOGS, MAC_NEVER_DO, SHOTS, STATE
-from . import hookset, usagewatch
+from . import accounts, hookset, usagewatch
 from .runner import NEEDS_ME, progress_text
 
 log = logging.getLogger("jarvis.mac")
@@ -103,47 +103,59 @@ class MacWorker:
                     cmd += ["--resume", session]
             log.info("mac task: %s", task)
             result, is_error = "", False
-            try:
-                with self.log_path.open("w") as logfile:
-                    self.proc = await asyncio.create_subprocess_exec(
-                        *cmd, cwd=WORKDIR, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.STDOUT, limit=50_000_000,
-                        env={**os.environ, "JARVIS_APP_CHAT": app_chat, "JARVIS_OWNER": "mac"})
-                    while line := await self.proc.stdout.readline():
-                        logfile.write(line.decode(errors="replace"))
-                        logfile.flush()
-                        try:
-                            event = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        if "event" in event:
-                            event_type = event.get("event")
-                            if event_type == "init":
-                                cid = event.get("conversation_id")
-                                if cid:
-                                    SESSION.write_text(json.dumps({"id": cid}))
-                            elif event_type == "result":
-                                res = event.get("result", {})
-                                cid = res.get("conversation_id")
-                                if cid:
-                                    SESSION.write_text(json.dumps({"id": cid}))
-                                result = res.get("response", "") or res.get("error", "")
-                                is_error = res.get("status") != "SUCCESS"
-                            continue
-                        if event.get("session_id"):
-                            SESSION.write_text(json.dumps({"id": event["session_id"]}))
-                        if event.get("type") == "rate_limit_event":
-                            await usagewatch.report(event.get("rate_limit_info") or {})
-                        if event.get("type") == "result":
-                            result, is_error = event.get("result") or "", bool(event.get("is_error"))
-                    await self.proc.wait()
-                    if self.proc.returncode and not result:
-                        is_error, result = True, f"The Mac worker stopped (exit code {self.proc.returncode})."
-            except Exception as e:
-                log.exception("mac worker crashed")
-                is_error, result = True, f"The Mac worker crashed: {e}"
-            finally:
-                self.proc, self.current = None, ""
+            for attempt in (0, 1):
+                result, is_error = "", False
+                mac_email = accounts.active_email() if JARVIS_ENGINE == "antigravity" else ""
+                try:
+                    with self.log_path.open("a" if attempt else "w") as logfile:
+                        self.proc = await asyncio.create_subprocess_exec(
+                            *cmd, cwd=WORKDIR, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.STDOUT, limit=50_000_000,
+                            env={**os.environ, "JARVIS_APP_CHAT": app_chat, "JARVIS_OWNER": "mac"})
+                        while line := await self.proc.stdout.readline():
+                            logfile.write(line.decode(errors="replace"))
+                            logfile.flush()
+                            try:
+                                event = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if "event" in event:
+                                event_type = event.get("event")
+                                if event_type == "init":
+                                    cid = event.get("conversation_id")
+                                    if cid:
+                                        SESSION.write_text(json.dumps({"id": cid}))
+                                elif event_type == "result":
+                                    res = event.get("result", {})
+                                    cid = res.get("conversation_id")
+                                    if cid:
+                                        SESSION.write_text(json.dumps({"id": cid}))
+                                    result = res.get("response", "") or res.get("error", "")
+                                    is_error = res.get("status") != "SUCCESS"
+                                continue
+                            if event.get("session_id"):
+                                SESSION.write_text(json.dumps({"id": event["session_id"]}))
+                            if event.get("type") == "rate_limit_event":
+                                await usagewatch.report(event.get("rate_limit_info") or {})
+                            if event.get("type") == "result":
+                                result, is_error = event.get("result") or "", bool(event.get("is_error"))
+                        await self.proc.wait()
+                        if self.proc.returncode and not result:
+                            is_error, result = True, f"The Mac worker stopped (exit code {self.proc.returncode})."
+                except Exception as e:
+                    log.exception("mac worker crashed")
+                    is_error, result = True, f"The Mac worker crashed: {e}"
+                finally:
+                    self.proc, self.current = None, ""
+                if attempt == 0 and JARVIS_ENGINE == "antigravity" and is_error and accounts.LIMIT_TEXT.search(result[-400:]):
+                    sw = await accounts.handle_usage_limit(mac_email, reason="mac_quota")
+                    if sw.switched:
+                        if sw.newly_switched and usagewatch.sender:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            with contextlib.suppress(Exception):
+                                await usagewatch.sender(f"🔄 Usage limit reached on {sw.old_email or 'previous account'}; auto-switched to {sw.new_email}{peers_note}.")
+                        continue
+                break
             lines = result.strip().splitlines()
             question = bool(lines) and lines[-1].strip().upper().startswith(NEEDS_ME)
             if question:

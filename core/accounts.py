@@ -1,0 +1,828 @@
+"""Automatic Antigravity (`agy`) account pool, OS credential switching, and cluster sync.
+
+Tracks saved Google/Antigravity OAuth credentials in `var/state/agy_accounts.json`
+(gitignored, mode 0600) and records which account was last applied on this specific host
+in `var/state/agy_applied.json` (excluded from cluster state sync).
+
+Security invariant: NEVER log, print, commit, or write raw tokens, refresh tokens,
+id tokens, or base64 credential blobs to logs, tickets, or git. Only account emails,
+timestamps, and quota percentages may appear in logs or status text.
+"""
+import asyncio
+import base64
+import contextlib
+import json
+import logging
+import os
+import re
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from .config import AGY_CLI, IS_MAC, JARVIS_ENGINE, NODE_NAME, STATE
+
+log = logging.getLogger("jarvis.accounts")
+
+ACCOUNTS_FILE = STATE / "agy_accounts.json"
+APPLIED_FILE = STATE / "agy_applied.json"
+
+KEYCHAIN_SERVICE = "gemini"
+KEYCHAIN_ACCOUNT = "antigravity"
+KEYRING_PREFIX = "go-keyring-base64:"
+
+LINUX_TOKEN_PATHS: list[Path] = [
+    Path.home() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
+    Path.home() / ".gemini" / "jetski-standalone-oauth-token",
+]
+
+DEFAULT_COOLDOWN = 30 * 60
+PROBE_TIMEOUT = 20.0
+
+LIMIT_TEXT = re.compile(
+    r"hit your (\S+ )?limit|usage limit reached|out of (extra )?usage|"
+    r"individual quota reached|MODEL_CAPACITY_EXHAUSTED|Allocation Quota Reached|"
+    r"RESOURCE_EXHAUSTED|quota (exceeded|reached|exhausted)",
+    re.I,
+)
+
+_generation = 0
+_switch_lock: asyncio.Lock | None = None
+_switch_lock_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _get_lock() -> asyncio.Lock:
+    """Return an asyncio.Lock bound to the currently running event loop."""
+    global _switch_lock, _switch_lock_loop
+    loop = asyncio.get_running_loop()
+    if _switch_lock is None or _switch_lock_loop is not loop:
+        _switch_lock = asyncio.Lock()
+        _switch_lock_loop = loop
+    return _switch_lock
+
+
+def generation() -> int:
+    """Monotonic counter bumped whenever this host switches its active account."""
+    return _generation
+
+
+def _bump_generation() -> int:
+    global _generation
+    _generation += 1
+    return _generation
+
+
+def _norm_email(email: str | None) -> str:
+    return (email or "").strip().lower()
+
+
+def _token_expiry_ts(payload: dict) -> float:
+    """Parse token expiry ISO string to epoch seconds (0.0 if missing/invalid)."""
+    tok = payload.get("token") if isinstance(payload, dict) else None
+    if not isinstance(tok, dict):
+        return 0.0
+    exp = tok.get("expiry")
+    if not exp or not isinstance(exp, str):
+        return 0.0
+    try:
+        return datetime.fromisoformat(exp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _valid_payload(payload: object) -> bool:
+    return (
+        isinstance(payload, dict)
+        and bool(_norm_email(payload.get("id_token_email")))
+        and isinstance(payload.get("token"), dict)
+        and bool(payload["token"])
+    )
+
+
+def _write_json_0600(path: Path, data: dict) -> None:
+    """Atomically write JSON with 0600 permissions so credentials stay private."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    raw = json.dumps(data, separators=(",", ":"))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(raw)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+
+
+def _read_json(path: Path, default: dict) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else dict(default)
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return dict(default)
+
+
+def _decode_keyring_value(val: str) -> dict | None:
+    text = (val or "").strip()
+    if not text:
+        return None
+    if text.startswith(KEYRING_PREFIX):
+        try:
+            text = base64.b64decode(text[len(KEYRING_PREFIX):]).decode("utf-8")
+        except Exception:
+            return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return data if _valid_payload(data) else None
+
+
+def _encode_keyring_value(payload: dict) -> str:
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    return KEYRING_PREFIX + base64.b64encode(raw).decode("ascii")
+
+
+def read_os_credential() -> dict | None:
+    """Read the active `agy` OAuth payload from OS Keychain (Mac) or token file (Linux)."""
+    if IS_MAC:
+        try:
+            r = subprocess.run(
+                ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                decoded = _decode_keyring_value(r.stdout)
+                if decoded:
+                    return decoded
+        except Exception as e:
+            log.debug("macOS keychain read skipped/failed: %s", type(e).__name__)
+    for path in LINUX_TOKEN_PATHS:
+        if path.is_file():
+            data = _read_json(path, {})
+            if _valid_payload(data):
+                return data
+    return None
+
+
+def write_os_credential(payload: dict) -> bool:
+    """Write an `agy` OAuth payload to macOS Keychain and/or Linux token files."""
+    if not _valid_payload(payload):
+        return False
+    wrote = False
+    if IS_MAC:
+        encoded = _encode_keyring_value(payload)
+        # Pass the secret via stdin (`security -i`) so it never appears in process args (`ps`).
+        cmd_line = (
+            f"add-generic-password -U -T /usr/bin/security "
+            f"-s {KEYCHAIN_SERVICE} -a {KEYCHAIN_ACCOUNT} -w {encoded}\n"
+        )
+        try:
+            r = subprocess.run(["security", "-i"], input=cmd_line, capture_output=True, text=True, timeout=8)
+            if r.returncode == 0:
+                wrote = True
+            else:
+                log.warning("macOS keychain update failed (rc=%s)", r.returncode)
+        except Exception as e:
+            log.warning("macOS keychain update error: %s", type(e).__name__)
+        # Keep file fallback synced if it already exists on Mac
+        if LINUX_TOKEN_PATHS[0].exists():
+            with contextlib.suppress(OSError):
+                _write_json_0600(LINUX_TOKEN_PATHS[0], payload)
+                wrote = True
+    else:
+        primary = LINUX_TOKEN_PATHS[0]
+        try:
+            _write_json_0600(primary, payload)
+            wrote = True
+        except OSError as e:
+            log.warning("failed writing token file %s: %s", primary, e)
+        for extra in LINUX_TOKEN_PATHS[1:]:
+            if extra.exists():
+                with contextlib.suppress(OSError):
+                    _write_json_0600(extra, payload)
+    return wrote
+
+
+def _default_store() -> dict:
+    return {"active_email": "", "switched_at": 0.0, "switched_by": "", "accounts": {}}
+
+
+def load_store() -> dict:
+    raw = _read_json(ACCOUNTS_FILE, {})
+    store = _default_store()
+    store["active_email"] = _norm_email(raw.get("active_email"))
+    store["switched_at"] = float(raw.get("switched_at") or 0.0)
+    store["switched_by"] = str(raw.get("switched_by") or "")
+    accts = raw.get("accounts")
+    if isinstance(accts, dict):
+        clean: dict[str, dict] = {}
+        for k, v in accts.items():
+            email = _norm_email(k)
+            if email and isinstance(v, dict) and _valid_payload(v.get("payload")):
+                clean[email] = dict(v, email=email)
+        store["accounts"] = clean
+    return store
+
+
+def save_store(store: dict) -> None:
+    _write_json_0600(ACCOUNTS_FILE, store)
+
+
+def load_applied() -> dict:
+    raw = _read_json(APPLIED_FILE, {})
+    return {
+        "email": _norm_email(raw.get("email")),
+        "switched_at": float(raw.get("switched_at") or 0.0),
+    }
+
+
+def save_applied(email: str, switched_at: float) -> None:
+    _write_json_0600(APPLIED_FILE, {"email": _norm_email(email), "switched_at": float(switched_at)})
+
+
+def _upsert_account(store: dict, payload: dict, now: float | None = None) -> bool:
+    """Add or refresh an account entry in `store` from `payload`. Returns True if store changed."""
+    if not _valid_payload(payload):
+        return False
+    now = time.time() if now is None else now
+    email = _norm_email(payload.get("id_token_email"))
+    accounts = store.setdefault("accounts", {})
+    existing = accounts.get(email)
+    if existing is None:
+        accounts[email] = {
+            "email": email,
+            "payload": payload,
+            "added_at": now,
+            "updated_at": now,
+            "limited_until": 0.0,
+            "limit_set_at": 0.0,
+            "limit_reason": "",
+            "quota_5h_remaining": None,
+            "quota_5h_resets_at": 0.0,
+            "quota_weekly_remaining": None,
+            "quota_weekly_resets_at": 0.0,
+            "quota_checked_at": 0.0,
+        }
+        return True
+    old_payload = existing.get("payload") or {}
+    if payload != old_payload:
+        old_exp = _token_expiry_ts(old_payload)
+        new_exp = _token_expiry_ts(payload)
+        if new_exp >= old_exp or not old_payload:
+            existing["payload"] = payload
+            existing["updated_at"] = now
+            return True
+    return False
+
+
+def _apply_store_active_to_os(store: dict, os_email: str, applied: dict) -> bool:
+    """Write `store['active_email']` to the OS credential if newer/unapplied. Returns True if applied."""
+    active = _norm_email(store.get("active_email"))
+    store_ts = float(store.get("switched_at") or 0.0)
+    acct = (store.get("accounts") or {}).get(active)
+    if not active or not acct or not _valid_payload(acct.get("payload")):
+        return False
+    applied_email = _norm_email(applied.get("email"))
+    applied_ts = float(applied.get("switched_at") or 0.0)
+    needs = store_ts > applied_ts or (not applied_email and store_ts > 0 and os_email != active)
+    if not needs:
+        return False
+    if os_email == active:
+        save_applied(active, store_ts)
+        return False
+    if write_os_credential(acct["payload"]):
+        save_applied(active, store_ts)
+        _bump_generation()
+        log.info("applied switched account %s on %s", active, NODE_NAME)
+        return True
+    return False
+
+
+def reconcile_local(allow_initial_claim: bool = True) -> bool:
+    """Keep `agy_accounts.json`, `agy_applied.json`, and the OS credential in sync.
+
+    - If the cluster store has a newer `switched_at` than `agy_applied.json`, apply it locally.
+    - Otherwise, if the OS credential changed to another email (manual switch on Mac) or no
+      active account is set yet (`allow_initial_claim=True`), record the OS credential as active.
+    - If the OS credential holds a refreshed token for the same account, update `payload`.
+
+    Returns True if `agy_accounts.json` changed (so callers can propagate to peers).
+    """
+    store = load_store()
+    applied = load_applied()
+    os_cred = read_os_credential()
+    os_email = _norm_email(os_cred.get("id_token_email")) if os_cred else ""
+    now = time.time()
+    changed = False
+
+    store_active = _norm_email(store.get("active_email"))
+    store_ts = float(store.get("switched_at") or 0.0)
+    applied_email = applied["email"]
+    applied_ts = applied["switched_at"]
+
+    # Always enroll the current OS credential first so a local account is never lost.
+    if os_cred and _upsert_account(store, os_cred, now=now):
+        changed = True
+
+    # 1. Cluster / store has a newer switch not yet applied on this host.
+    if store_active and store_active in store["accounts"] and (
+        store_ts > applied_ts or (not applied_email and store_ts > 0 and not allow_initial_claim)
+    ):
+        _apply_store_active_to_os(store, os_email, applied)
+        if changed:
+            save_store(store)
+        return changed
+
+    # 2. Manual switch on this host, or initial bootstrap claim.
+    if os_cred and os_email:
+        manual_switch = bool(applied_email and os_email != applied_email and store_ts <= applied_ts)
+        initial_claim = allow_initial_claim and not store_active
+        if manual_switch or initial_claim:
+            store["active_email"] = os_email
+            store["switched_at"] = now
+            store["switched_by"] = NODE_NAME
+            entry = store["accounts"][os_email]
+            if float(entry.get("limited_until") or 0.0) <= now:
+                entry["limited_until"] = 0.0
+                entry["limit_reason"] = ""
+            save_store(store)
+            save_applied(os_email, now)
+            _bump_generation()
+            log.info("enrolled %s account %s on %s", "manual" if manual_switch else "initial", os_email, NODE_NAME)
+            return True
+        if os_email == store_active and (not applied_email or applied_ts < store_ts):
+            save_applied(os_email, store_ts)
+
+    if changed:
+        save_store(store)
+    return changed
+
+
+def apply_if_needed() -> bool:
+    """Apply `store['active_email']` to the OS credential if `store` is newer than `agy_applied.json`."""
+    store = load_store()
+    applied = load_applied()
+    os_cred = read_os_credential()
+    os_email = _norm_email(os_cred.get("id_token_email")) if os_cred else ""
+    if os_cred and _upsert_account(store, os_cred):
+        save_store(store)
+    return _apply_store_active_to_os(store, os_email, applied)
+
+
+def merge_stores(local: dict, incoming: dict) -> dict:
+    """Merge two `agy_accounts.json` structures without losing accounts or newer switches."""
+    merged = _default_store()
+    l_accts = local.get("accounts") if isinstance(local.get("accounts"), dict) else {}
+    i_accts = incoming.get("accounts") if isinstance(incoming.get("accounts"), dict) else {}
+
+    all_emails = sorted({_norm_email(k) for k in (*l_accts.keys(), *i_accts.keys())} - {""})
+    for email in all_emails:
+        la = l_accts.get(email) if isinstance(l_accts.get(email), dict) else None
+        ia = i_accts.get(email) if isinstance(i_accts.get(email), dict) else None
+        if la and not ia:
+            if _valid_payload(la.get("payload")):
+                merged["accounts"][email] = dict(la, email=email)
+            continue
+        if ia and not la:
+            if _valid_payload(ia.get("payload")):
+                merged["accounts"][email] = dict(ia, email=email)
+            continue
+        assert la is not None and ia is not None
+        l_valid = _valid_payload(la.get("payload"))
+        i_valid = _valid_payload(ia.get("payload"))
+        if not l_valid and not i_valid:
+            continue
+        base = dict(la if l_valid else ia, email=email)
+        other = ia if l_valid else la
+        if l_valid and i_valid:
+            l_key = (_token_expiry_ts(la["payload"]), float(la.get("updated_at") or 0.0))
+            i_key = (_token_expiry_ts(ia["payload"]), float(ia.get("updated_at") or 0.0))
+            if i_key > l_key:
+                base["payload"] = ia["payload"]
+                base["updated_at"] = max(float(la.get("updated_at") or 0.0), float(ia.get("updated_at") or 0.0))
+        base["added_at"] = min(
+            x for x in (float(la.get("added_at") or 0.0), float(ia.get("added_at") or 0.0)) if x > 0
+        ) if (la.get("added_at") or ia.get("added_at")) else 0.0
+
+        # Newest limit observation wins
+        if float(other.get("limit_set_at") or 0.0) > float(base.get("limit_set_at") or 0.0):
+            base["limited_until"] = float(other.get("limited_until") or 0.0)
+            base["limit_set_at"] = float(other.get("limit_set_at") or 0.0)
+            base["limit_reason"] = str(other.get("limit_reason") or "")
+
+        # Newest quota check wins
+        if float(other.get("quota_checked_at") or 0.0) > float(base.get("quota_checked_at") or 0.0):
+            for qk in ("quota_5h_remaining", "quota_5h_resets_at", "quota_weekly_remaining", "quota_weekly_resets_at", "quota_checked_at"):
+                base[qk] = other.get(qk)
+        merged["accounts"][email] = base
+
+    l_ts = float(local.get("switched_at") or 0.0)
+    i_ts = float(incoming.get("switched_at") or 0.0)
+    l_email = _norm_email(local.get("active_email"))
+    i_email = _norm_email(incoming.get("active_email"))
+
+    if i_ts > l_ts and i_email in merged["accounts"]:
+        merged["active_email"] = i_email
+        merged["switched_at"] = i_ts
+        merged["switched_by"] = str(incoming.get("switched_by") or "")
+    elif l_email in merged["accounts"]:
+        merged["active_email"] = l_email
+        merged["switched_at"] = l_ts
+        merged["switched_by"] = str(local.get("switched_by") or "")
+    elif i_email in merged["accounts"]:
+        merged["active_email"] = i_email
+        merged["switched_at"] = i_ts
+        merged["switched_by"] = str(incoming.get("switched_by") or "")
+    return merged
+
+
+def export_store() -> dict:
+    reconcile_local(allow_initial_claim=True)
+    return load_store()
+
+
+def export_for_cluster(is_active_host: bool = False) -> dict:
+    """Export account pool for a peer. Standby hosts share discovered tokens without claiming active switch."""
+    reconcile_local(allow_initial_claim=is_active_host)
+    return load_store()
+
+
+def merge_from_cluster(incoming: dict, apply: bool = True) -> dict:
+    """Merge an incoming cluster account payload into local store and optionally apply to OS."""
+    if not isinstance(incoming, dict):
+        return {"active_email": active_email(), "switched_at": 0.0, "applied": False}
+    reconcile_local(allow_initial_claim=False)
+    local = load_store()
+    merged = merge_stores(local, incoming)
+    save_store(merged)
+    applied_now = apply_if_needed() if apply else False
+    return {
+        "active_email": merged.get("active_email", ""),
+        "switched_at": float(merged.get("switched_at") or 0.0),
+        "applied": applied_now,
+    }
+
+
+def merge_from_bytes(raw: bytes, target_path: Path | None = None) -> None:
+    """Merge serialized `agy_accounts.json` bytes during cluster state unpack."""
+    try:
+        incoming = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return
+    if isinstance(incoming, dict):
+        dst = target_path or ACCOUNTS_FILE
+        local = _read_json(dst, _default_store()) if target_path else load_store()
+        merged = merge_stores(local, incoming)
+        _write_json_0600(dst, merged)
+
+
+def active_email() -> str:
+    store = load_store()
+    if email := _norm_email(store.get("active_email")):
+        return email
+    os_cred = read_os_credential()
+    return _norm_email(os_cred.get("id_token_email")) if os_cred else ""
+
+
+def list_emails() -> list[str]:
+    return sorted(load_store().get("accounts", {}).keys())
+
+
+def status_summary(now: float | None = None) -> list[dict]:
+    """Non-secret account pool summary (never includes tokens)."""
+    now = time.time() if now is None else now
+    store = load_store()
+    active = _norm_email(store.get("active_email"))
+    out = []
+    for email, acct in sorted(store.get("accounts", {}).items()):
+        until = float(acct.get("limited_until") or 0.0)
+        out.append({
+            "email": email,
+            "active": email == active,
+            "limited": until > now,
+            "limited_until": until if until > now else 0.0,
+            "limit_reason": acct.get("limit_reason", "") if until > now else "",
+            "quota_5h_remaining": acct.get("quota_5h_remaining"),
+            "quota_weekly_remaining": acct.get("quota_weekly_remaining"),
+            "updated_at": acct.get("updated_at", 0.0),
+        })
+    return out
+
+
+def status_text() -> str:
+    """Short non-secret status line for `get_status`."""
+    items = status_summary()
+    if not items:
+        return ""
+    cur = next((x for x in items if x["active"]), None)
+    ready = sum(1 for x in items if not x["limited"])
+    cur_email = cur["email"] if cur else "none"
+    return f"Antigravity account: {cur_email} ({ready}/{len(items)} available)"
+
+
+def _record_quota(store: dict, email: str, quota: dict, now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    acct = store.get("accounts", {}).get(email)
+    if not acct or not quota:
+        return
+    g5 = quota.get("gemini_5h") or {}
+    gw = quota.get("gemini_weekly") or {}
+    if g5:
+        acct["quota_5h_remaining"] = g5.get("remaining")
+        acct["quota_5h_resets_at"] = float(g5.get("resets_at") or 0.0)
+    if gw:
+        acct["quota_weekly_remaining"] = gw.get("remaining")
+        acct["quota_weekly_resets_at"] = float(gw.get("resets_at") or 0.0)
+    acct["quota_checked_at"] = now
+
+
+def _quota_exhausted(quota: dict | None, now: float | None = None) -> tuple[bool, float, str]:
+    """Return (exhausted, resets_at, reason) from parsed `usagewatch` Gemini quota dict."""
+    if not quota:
+        return False, 0.0, ""
+    now = time.time() if now is None else now
+    gw = quota.get("gemini_weekly") or {}
+    if gw and gw.get("remaining") is not None and float(gw["remaining"]) <= 0.0:
+        wreset = float(gw.get("resets_at") or 0.0)
+        if wreset > now or not wreset:
+            return True, wreset or (now + DEFAULT_COOLDOWN), "weekly"
+    g5 = quota.get("gemini_5h") or {}
+    if g5 and (g5.get("status") == "rejected" or (g5.get("remaining") is not None and float(g5["remaining"]) <= 0.0)):
+        r5 = float(g5.get("resets_at") or 0.0)
+        return True, r5 or (now + DEFAULT_COOLDOWN), "5h"
+    return False, 0.0, ""
+
+
+async def probe_current_quota(timeout: float = PROBE_TIMEOUT) -> dict | None:
+    """Query `agy usage --json` for the currently active OS account and return parsed quota dict."""
+    from . import usagewatch
+
+    if JARVIS_ENGINE != "antigravity" or not AGY_CLI:
+        return None
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            AGY_CLI,
+            "usage",
+            "--json",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except Exception as e:
+        log.debug("agy usage probe failed: %s", type(e).__name__)
+        if proc is not None:
+            with contextlib.suppress(Exception):
+                proc.kill()
+        return None
+    try:
+        raw = json.loads(out.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    return usagewatch.parse_gemini_quota_summary(raw)
+
+
+def _candidate_sort_key(acct: dict, now: float) -> tuple:
+    gw_rem = acct.get("quota_weekly_remaining")
+    gw_rst = float(acct.get("quota_weekly_resets_at") or 0.0)
+    weekly_ok = 1 if (gw_rem is None or float(gw_rem) > 0.0 or (gw_rst and gw_rst <= now)) else 0
+    g5_rem = acct.get("quota_5h_remaining")
+    rem_score = float(g5_rem) if g5_rem is not None else 0.5
+    if gw_rem is not None and (not gw_rst or gw_rst > now):
+        rem_score = min(rem_score, float(gw_rem))
+    return (weekly_ok, rem_score, -float(acct.get("limit_set_at") or 0.0))
+
+
+@dataclass
+class SwitchResult:
+    switched: bool
+    newly_switched: bool = False
+    old_email: str = ""
+    new_email: str = ""
+    earliest_reset: float = 0.0
+    synced_nodes: list[str] = field(default_factory=list)
+    reason: str = ""
+
+
+async def _sync_to_cluster() -> list[str]:
+    from . import cluster
+
+    try:
+        return await cluster.push_accounts_to_peers()
+    except Exception as e:
+        log.warning("cluster account push failed: %s", type(e).__name__)
+        return []
+
+
+def _reset_usagewatch(email: str, quota: dict | None) -> None:
+    from . import usagewatch
+
+    with contextlib.suppress(Exception):
+        usagewatch.reset_for_account_switch(email, quota)
+
+
+async def handle_usage_limit(
+    failed_email: str = "",
+    resets_at: float = 0.0,
+    reason: str = "quota",
+) -> SwitchResult:
+    """Mark `failed_email` limited and automatically switch to another available account.
+
+    Safe under concurrent worker hits: if another worker already switched away from
+    `failed_email`, returns `switched=True, newly_switched=False` without disturbing the new account.
+    """
+    if JARVIS_ENGINE != "antigravity":
+        return SwitchResult(switched=False, old_email=failed_email, earliest_reset=resets_at, reason="not_antigravity")
+
+    async with _get_lock():
+        await asyncio.to_thread(reconcile_local, True)
+        now = time.time()
+        store = load_store()
+        accounts = store.get("accounts", {})
+        cur = _norm_email(store.get("active_email"))
+        target = _norm_email(failed_email) or cur
+        cooldown_until = float(resets_at or 0.0)
+        if cooldown_until <= now:
+            cooldown_until = now + DEFAULT_COOLDOWN
+
+        if target and target in accounts:
+            accounts[target]["limited_until"] = max(float(accounts[target].get("limited_until") or 0.0), cooldown_until)
+            accounts[target]["limit_set_at"] = now
+            accounts[target]["limit_reason"] = reason
+
+        # Another worker (or manual switch) already moved us off `target`.
+        if cur and target and cur != target and cur in accounts:
+            cur_until = float(accounts[cur].get("limited_until") or 0.0)
+            if cur_until <= now:
+                save_store(store)
+                return SwitchResult(switched=True, newly_switched=False, old_email=target, new_email=cur)
+
+        candidates = [
+            acct for email, acct in accounts.items()
+            if email != target and float(acct.get("limited_until") or 0.0) <= now
+        ]
+        candidates.sort(key=lambda a: _candidate_sort_key(a, now), reverse=True)
+
+        orig_payload = (accounts.get(cur) or {}).get("payload")
+        chosen_email = ""
+        chosen_quota: dict | None = None
+
+        for cand in candidates:
+            c_email = cand["email"]
+            if not await asyncio.to_thread(write_os_credential, cand["payload"]):
+                continue
+            quota = await probe_current_quota()
+            if quota:
+                _record_quota(store, c_email, quota, now=now)
+                exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now)
+                if exhausted:
+                    cand["limited_until"] = q_reset
+                    cand["limit_set_at"] = now
+                    cand["limit_reason"] = q_reason
+                    log.info("skipping candidate account %s: %s quota already exhausted", c_email, q_reason)
+                    continue
+            chosen_email = c_email
+            chosen_quota = quota
+            break
+
+        if chosen_email:
+            sw_ts = time.time()
+            store["active_email"] = chosen_email
+            store["switched_at"] = sw_ts
+            store["switched_by"] = NODE_NAME
+            save_store(store)
+            await asyncio.to_thread(save_applied, chosen_email, sw_ts)
+            _bump_generation()
+            _reset_usagewatch(chosen_email, chosen_quota)
+            synced = await _sync_to_cluster()
+            log.info(
+                "auto-switched Antigravity account %s -> %s (synced: %s)",
+                target or "unknown",
+                chosen_email,
+                ",".join(synced) or "none",
+            )
+            return SwitchResult(
+                switched=True,
+                newly_switched=True,
+                old_email=target,
+                new_email=chosen_email,
+                synced_nodes=synced,
+            )
+
+        # No available candidates: restore original credential if we probed others, then report earliest reset.
+        if orig_payload and candidates:
+            await asyncio.to_thread(write_os_credential, orig_payload)
+        save_store(store)
+        await _sync_to_cluster()
+        resets = [float(a.get("limited_until") or 0.0) for a in accounts.values() if float(a.get("limited_until") or 0.0) > now]
+        earliest = min(resets) if resets else cooldown_until
+        log.warning("all %d Antigravity account(s) reached usage limit; earliest reset at %.0f", len(accounts), earliest)
+        return SwitchResult(
+            switched=False,
+            newly_switched=False,
+            old_email=target,
+            earliest_reset=earliest,
+            reason="all_accounts_limited",
+        )
+
+
+async def check_available_after_limit() -> SwitchResult | None:
+    """Called while workers wait on a usage limit: detects manual switches or expired account cooldowns."""
+    if JARVIS_ENGINE != "antigravity":
+        return None
+    async with _get_lock():
+        before_email = active_email()
+        changed = await asyncio.to_thread(reconcile_local, True)
+        now = time.time()
+        store = load_store()
+        accounts = store.get("accounts", {})
+        cur = _norm_email(store.get("active_email"))
+
+        # Manual switch to a fresh account on Mac
+        if changed and cur and cur != before_email:
+            cur_acct = accounts.get(cur) or {}
+            if float(cur_acct.get("limited_until") or 0.0) <= now:
+                _reset_usagewatch(cur, None)
+                synced = await _sync_to_cluster()
+                return SwitchResult(switched=True, newly_switched=True, old_email=before_email, new_email=cur, synced_nodes=synced)
+
+        # Any other account whose cooldown expired while current account is still waiting
+        cur_until = float((accounts.get(cur) or {}).get("limited_until") or 0.0)
+        if cur and cur_until > now:
+            ready = [a for e, a in accounts.items() if e != cur and float(a.get("limited_until") or 0.0) <= now]
+            ready.sort(key=lambda a: _candidate_sort_key(a, now), reverse=True)
+            for cand in ready:
+                c_email = cand["email"]
+                if not await asyncio.to_thread(write_os_credential, cand["payload"]):
+                    continue
+                quota = await probe_current_quota()
+                if quota:
+                    _record_quota(store, c_email, quota, now=now)
+                    exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now)
+                    if exhausted:
+                        cand["limited_until"] = q_reset
+                        cand["limit_set_at"] = now
+                        cand["limit_reason"] = q_reason
+                        continue
+                sw_ts = time.time()
+                store["active_email"] = c_email
+                store["switched_at"] = sw_ts
+                store["switched_by"] = NODE_NAME
+                save_store(store)
+                await asyncio.to_thread(save_applied, c_email, sw_ts)
+                _bump_generation()
+                _reset_usagewatch(c_email, quota)
+                synced = await _sync_to_cluster()
+                return SwitchResult(switched=True, newly_switched=True, old_email=cur, new_email=c_email, synced_nodes=synced)
+            save_store(store)
+        return None
+
+
+async def switch_to_account(email: str = "") -> SwitchResult:
+    """Explicitly switch to `email` (or next best available account if `email` is empty) and sync cluster."""
+    async with _get_lock():
+        await asyncio.to_thread(reconcile_local, True)
+        now = time.time()
+        store = load_store()
+        accounts = store.get("accounts", {})
+        cur = _norm_email(store.get("active_email"))
+        target = _norm_email(email)
+
+        if target:
+            acct = accounts.get(target)
+            if not acct:
+                return SwitchResult(switched=False, old_email=cur, reason=f"unknown_account:{target}")
+        else:
+            cands = [a for e, a in accounts.items() if e != cur and float(a.get("limited_until") or 0.0) <= now]
+            if not cands:
+                cands = [a for e, a in accounts.items() if e != cur]
+            cands.sort(key=lambda a: _candidate_sort_key(a, now), reverse=True)
+            if not cands:
+                return SwitchResult(switched=False, old_email=cur, reason="no_other_account")
+            acct = cands[0]
+            target = acct["email"]
+
+        if not await asyncio.to_thread(write_os_credential, acct["payload"]):
+            return SwitchResult(switched=False, old_email=cur, reason="write_failed")
+
+        sw_ts = time.time()
+        quota = await probe_current_quota()
+        if quota:
+            _record_quota(store, target, quota, now=sw_ts)
+        store["active_email"] = target
+        store["switched_at"] = sw_ts
+        store["switched_by"] = NODE_NAME
+        save_store(store)
+        await asyncio.to_thread(save_applied, target, sw_ts)
+        _bump_generation()
+        _reset_usagewatch(target, quota)
+        synced = await _sync_to_cluster()
+        log.info("switched Antigravity account %s -> %s (synced: %s)", cur or "none", target, ",".join(synced) or "none")
+        return SwitchResult(switched=True, newly_switched=(target != cur), old_email=cur, new_email=target, synced_nodes=synced)
