@@ -351,13 +351,14 @@ def limited_until() -> float:
     return until + LIMIT_MARGIN if until else 0.0
 
 
-def hit_limit(result: str, is_error: bool, rejected_until: float) -> float:
+def hit_limit(result: str, is_error: bool, rejected_until: float, engine: str = "") -> float:
     """Did this worker stop because of the usage limit? Returns when it resets (0 = no)."""
     tail = (result or "")[-400:]
     if _LIMIT_TEXT.search(tail) or (rejected_until and (is_error or not tail.strip())):
         if rejected_until:
             return rejected_until
-        if JARVIS_ENGINE == "antigravity":
+        eff_engine = engine or accounts.active_engine(JARVIS_ENGINE)
+        if eff_engine == "antigravity":
             gem = usagewatch.current_status(force=True).get("gemini", {})
             w_rem = gem.get("weekly_remaining")
             w_reset = float(gem.get("weekly_resets_at") or 0.0)
@@ -552,7 +553,7 @@ def progress_text(path: Path, running: bool, steps: int = 12) -> str:
             started = e["timestamp"]
 
         # Antigravity format
-        if "event" in e:
+        if isinstance(e.get("event"), str):
             event_type = e.get("event")
             if event_type == "step_update":
                 step = e.get("step_update", {})
@@ -640,6 +641,7 @@ class Runner:
         self.started: dict[str, float] = {}             # ref -> when its ticket started (epoch)
         self._adopted: set[str] = set()                 # refs whose live worker was adopted after a restart
         self._probed = 0.0                              # last live usage reading asked for (monotonic)
+        self._agy_probed = 0.0                          # last early-reset Antigravity probe during Claude fallback
         self._projects_ver = projects_version()
         self._sync_task: asyncio.Task | None = None
 
@@ -801,15 +803,24 @@ class Runner:
             return
         until = limited_until()
         state = limit_state()
-        engine_name = state.get("engine") or ("Gemini" if JARVIS_ENGINE == "antigravity" else "Claude")
-        if until > time.time() and JARVIS_ENGINE == "antigravity":
-            sw = await accounts.check_available_after_limit()
+        eff_engine = accounts.active_engine(JARVIS_ENGINE)
+        engine_name = state.get("engine") or ("Gemini" if eff_engine == "antigravity" else "Claude")
+        if JARVIS_ENGINE == "antigravity" and (until > time.time() or accounts.is_claude_fallback(JARVIS_ENGINE)):
+            probe_early = False
+            if accounts.is_claude_fallback(JARVIS_ENGINE) and time.monotonic() - self._agy_probed > PROBE_EVERY:
+                self._agy_probed = time.monotonic()
+                probe_early = True
+            sw = await accounts.check_available_after_limit(probe_early=probe_early)
             if sw and sw.switched:
-                log.info("account %s is available; ending usage-limit hold", sw.new_email)
+                log.info("account %s is available; ending %s", sw.new_email, "Claude fallback" if sw.returned_from_fallback else "usage-limit hold")
                 if sw.newly_switched and usagewatch.sender:
                     peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
-                    await usagewatch.sender(f"🔄 Switched Antigravity account to {sw.new_email}{peers_note}; resuming workers.")
-                until = 1.0
+                    if sw.returned_from_fallback:
+                        await usagewatch.sender(f"🔄 Antigravity account {sw.new_email} reset{peers_note}; switching back from Claude to Antigravity.")
+                    else:
+                        await usagewatch.sender(f"🔄 Switched Antigravity account to {sw.new_email}{peers_note}; resuming workers.")
+                self._clear_limit_hold()
+                until = 0.0
         if until > time.time() and usagewatch.allowed_since(self._hold_since()):
             log.info("%s usage was reset early: ending the hold now", engine_name)
             until = 1.0                      # the "it has reset" branch below clears it
@@ -906,7 +917,9 @@ class Runner:
                             "started": self.started.get(ref, 0.0), "step": step, "active": active})
         return {"count": len(workers), "workers": workers, "waiting": self.wait_reason, "at": time.time(),
                 "limits": usagewatch.current_status(), "limit_status": usagewatch.limit_summary(),
-                "active_account": accounts.active_email(), "accounts": accounts.status_summary()}
+                "active_account": accounts.active_email(), "accounts": accounts.status_summary(),
+                "active_engine": accounts.active_engine(JARVIS_ENGINE),
+                "fallback": accounts.fallback_info()}
 
     def progress(self, project: str, ticket: str = "") -> str:
         """For the worker_progress tool: the live log of a project's worker (or a past ticket's)."""
@@ -994,14 +1007,17 @@ class Runner:
         self.current[card.ref] = card
         self.started[card.ref] = time.time()
 
-        def make_cmd(prompt: str) -> list[str]:
-            if JARVIS_ENGINE == "antigravity":
+        def engine_session_key(engine: str) -> str:
+            return session_key if engine == JARVIS_ENGINE else f"{session_key}:{engine}"
+
+        def make_cmd(prompt: str, engine: str) -> list[str]:
+            if engine == "antigravity":
                 cmd = [AGY_CLI, "-p", prompt, "--model", AGY_WORKER_MODEL,
                        "--output-format", "stream-json",
                        "--dangerously-skip-permissions"]
                 for extra in dirs[1:]:
                     cmd += ["--add-dir", str(extra)]
-                session = _load_sessions().get(session_key)
+                session = _load_sessions().get(engine_session_key("antigravity"))
                 if session:
                     cmd += ["--conversation", session]
                 return cmd
@@ -1013,7 +1029,7 @@ class Runner:
                    "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)"]
             for extra in dirs[1:]:
                 cmd += ["--add-dir", str(extra)]
-            session = _load_sessions().get(session_key)
+            session = _load_sessions().get(engine_session_key("claude"))
             if session:
                 cmd += ["--resume", session]
             return cmd
@@ -1034,7 +1050,8 @@ class Runner:
         path = LOGS / f"{card.project}-{card.ref}.jsonl"
         cancelled = False
         await asyncio.to_thread(accounts.reconcile_local, True)
-        worker_email = accounts.active_email()
+        run_engine = str((adopt or {}).get("engine") or accounts.active_engine(JARVIS_ENGINE))
+        worker_email = accounts.active_email() if run_engine == "antigravity" else ""
         account_switches = 0
         try:
             while True:
@@ -1051,14 +1068,14 @@ class Runner:
                     offset, replay_until = path.stat().st_size if attempt and path.exists() else 0, -1
                     with path.open("ab" if attempt else "wb") as out:
                         proc = await asyncio.create_subprocess_exec(
-                            *make_cmd(prompt), cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
+                            *make_cmd(prompt, run_engine), cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
                             env={**os.environ, **GIT_ENV, "JARVIS_APP_CHAT": origin.get(card.ref).get("chat", ""),
                                  "JARVIS_OWNER": card.ref},
                             stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
                     handle = WorkerProc(proc.pid, proc)
                     _set_worker(card.ref, {"pid": proc.pid, "project": card.project, "log": str(path),
                                            "offset": offset, "attempt": attempt, "started": time.time(),
-                                           "host": NODE_NAME,
+                                           "host": NODE_NAME, "engine": run_engine,
                                            "worktrees": [[str(a), str(b)] for a, b in worktrees]})
                 self.procs[card.ref] = handle
                 async for line, replayed in _follow(path, offset, handle, replay_until):
@@ -1066,17 +1083,17 @@ class Runner:
                         event = json.loads(line)
                     except json.JSONDecodeError:
                         continue
-                    if "event" in event:
+                    if isinstance(event.get("event"), str):
                         event_type = event.get("event")
                         if event_type == "init":
                             cid = event.get("conversation_id")
                             if cid:
-                                _save_session(session_key, cid)
+                                _save_session(engine_session_key(run_engine), cid)
                         elif event_type == "step_update":
                             step = event.get("step_update", {})
                             cid = step.get("conversation_id")
                             if cid:
-                                _save_session(session_key, cid)
+                                _save_session(engine_session_key(run_engine), cid)
                             stype = step.get("step_type")
                             if stype in ("tool", "tool_call"):
                                 handle.end_by = 0.0
@@ -1090,7 +1107,7 @@ class Runner:
                             res = event.get("result", {})
                             cid = res.get("conversation_id")
                             if cid:
-                                _save_session(session_key, cid)
+                                _save_session(engine_session_key(run_engine), cid)
                             result = res.get("response", "") or res.get("error", "")
                             is_error = res.get("status") != "SUCCESS"
                             handle.end_by = time.time() + BG_AFTER_RESULT if bg else 0.0
@@ -1102,7 +1119,7 @@ class Runner:
                         continue
 
                     if event.get("session_id"):
-                        _save_session(session_key, event["session_id"])
+                        _save_session(engine_session_key(run_engine), event["session_id"])
                     kind = event.get("type")
                     if kind == "assistant":
                         handle.end_by = 0.0    # woken again (a background task ended): it's working, no deadline
@@ -1147,8 +1164,8 @@ class Runner:
                 if rc and not result:
                     is_error, result = True, f"Worker exited with code {rc}."
                 unfinished = [d for d in [*bg.values(), *cut.values()] if d]
-                paused = hit_limit(result, is_error, rejected_until)
-                if paused and JARVIS_ENGINE == "antigravity" and account_switches < 3:
+                paused = hit_limit(result, is_error, rejected_until, engine=run_engine)
+                if paused and run_engine == "antigravity" and account_switches < 3:
                     sw = await accounts.handle_usage_limit(worker_email, resets_at=paused, reason="worker_quota")
                     if sw.switched:
                         account_switches += 1
@@ -1166,6 +1183,29 @@ class Runner:
                             f"Note: the previous account ({sw.old_email or 'previous'}) hit its usage limit and Jarvis "
                             f"switched to {sw.new_email}. Continue where you left off: check git status, your branch "
                             "and what's already done first, and don't redo finished steps."
+                        )
+                        result, is_error, rejected_until, paused = "", False, 0.0, 0.0
+                        continue
+                    if sw.fallback_engine == "claude":
+                        account_switches += 1
+                        self._clear_limit_hold()
+                        if sw.fallback_activated and usagewatch.sender:
+                            peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                            at = time.strftime("%H:%M", time.localtime(sw.earliest_reset)) if sw.earliest_reset else "reset"
+                            with contextlib.suppress(Exception):
+                                await usagewatch.sender(
+                                    f"🔄 All Antigravity accounts hit their quota limit; falling back to Claude until {at}{peers_note}."
+                                )
+                        await self._push_steps(card, ["all Antigravity accounts limited; falling back to Claude and continuing"])
+                        attempt += 1
+                        run_engine = "claude"
+                        worker_email = ""
+                        prompt = (
+                            _worker_prompt(card, shots)
+                            + (parallel_note(card.ref, worktrees) if worktrees else "")
+                            + "\n\nNote: Antigravity accounts hit their quota limit mid-work and Jarvis switched this task "
+                            "to Claude. Continue where the previous attempt left off: check git status, your branch, and "
+                            "what's already done first, and don't redo finished steps."
                         )
                         result, is_error, rejected_until, paused = "", False, 0.0, 0.0
                         continue
@@ -1235,7 +1275,7 @@ class Runner:
             return
 
         if paused:
-            await self._pause_for_limit(card, paused, result)
+            await self._pause_for_limit(card, paused, result, engine=run_engine)
             return
 
         photos = sorted(shots.glob("*.png"))
@@ -1278,11 +1318,12 @@ class Runner:
         except OSError:
             return time.time()
 
-    async def _pause_for_limit(self, card: Ticket, until: float, result: str):
+    async def _pause_for_limit(self, card: Ticket, until: float, result: str, engine: str = ""):
         """The usage limit stopped this worker: back to Queued (not Failed), no new starts until the
         reset, then it continues in the same session (Sanjar, 2026-11-04: "when reset we should make
         them continue")."""
-        engine_name = "Gemini" if JARVIS_ENGINE == "antigravity" or "quota" in (result or "").lower() else "Claude"
+        eff = engine or accounts.active_engine(JARVIS_ENGINE)
+        engine_name = "Gemini" if eff == "antigravity" or ("quota" in (result or "").lower() and eff == "antigravity") else "Claude"
         state = limit_state()
         state["until"] = max(float(state.get("until") or 0), until)
         state.setdefault("set_at", time.time())          # readings after this can end the hold early
