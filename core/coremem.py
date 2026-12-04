@@ -30,8 +30,8 @@ CORE = STATE / "memory" / "CORE.md"
 STATE_FILE = STATE / "memory" / "core_state.json"      # {"last_ts": newest chat item already consolidated}
 SECTIONS = {"decision": "Decisions", "preference": "Preferences and rules", "fact": "Facts",
             "open": "Open requests"}
-MAX_CHARS = 7000                 # what goes into the prompt; newest entries win if it's longer
-MAX_ENTRIES = 90
+MAX_CHARS = 4500                 # what goes into the prompt; newest entries win if it's longer
+MAX_ENTRIES = 60
 MODEL = "claude-opus-5-5"        # once a day / per /clear: worth the best judgement
 LINE = re.compile(r"^- \[(\d{4}-\d{2}-\d{2})\] \(([\w.-]+)\) (.*)$")
 _lock = asyncio.Lock()
@@ -76,7 +76,7 @@ def put(text: str, kind: str = "fact", key: str = "", date: str = "") -> str:
     kind = kind if kind in SECTIONS else "fact"
     key = re.sub(r"[^\w.-]+", "-", (key or slug(text)).strip().lower()).strip("-")[:48]
     entries = load()
-    entries[key] = {"kind": kind, "date": date or time.strftime("%Y-%m-%d"), "text": " ".join(text.split())[:400]}
+    entries[key] = {"kind": kind, "date": date or time.strftime("%Y-%m-%d"), "text": " ".join(text.split())[:260]}
     save(entries)
     return key
 

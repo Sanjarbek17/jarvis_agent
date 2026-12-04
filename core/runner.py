@@ -404,6 +404,24 @@ def _save_session(project: str, session_id: str) -> None:
         log.warning("couldn't save the session of %s: %s", project, e)
 
 
+def _drop_ticket_sessions(ref: str) -> None:
+    """Remove per-ticket session entries from SESSIONS once a ticket finishes or is stopped cleanly."""
+    if not ref:
+        return
+    sessions = _load_sessions()
+    marker = f"#{ref}"
+    cleaned = {
+        k: v for k, v in sessions.items()
+        if not (k.endswith(marker) or f"{marker}:" in k or f"{marker}@" in k)
+    }
+    if len(cleaned) == len(sessions):
+        return
+    try:
+        SESSIONS.write_text(json.dumps(cleaned, indent=2))
+    except OSError as e:
+        log.warning("couldn't prune sessions for %s: %s", ref, e)
+
+
 def _ticket_intro(t: Ticket) -> str:
     if t.page_id.startswith("gh:"):          # a GitHub Issues project (core/ghboard.py)
         repo, num = t.page_id.removeprefix("gh:").rsplit("#", 1)
@@ -1190,7 +1208,7 @@ class Runner:
                     return
             if not worktrees:
                 self.in_main[card.project] = card.ref
-            session_key = f"{card.project}#{card.ref}@{host}" if worktrees else f"{card.project}@{host}"
+            session_key = f"{card.project}#{card.ref}@{host}"
         else:
             if need_parallel:
                 try:
@@ -1215,7 +1233,7 @@ class Runner:
                         return wt / d.relative_to(repo)
                 return d
             dirs = [in_tree(d) for d in dirs]
-            session_key = f"{card.project}#{card.ref}" if worktrees else card.project
+            session_key = f"{card.project}#{card.ref}"
 
         self.current[card.ref] = card
         self.started[card.ref] = time.time()
@@ -1236,6 +1254,7 @@ class Runner:
                 return cmd
 
             cmd = ["claude", "-p", prompt, "--model", BRAIN_MODEL, "--settings", WORKER_SETTINGS,
+                   "--setting-sources", "", "--strict-mcp-config",
                    "--output-format", "stream-json",
                    "--verbose", "--permission-mode", "bypassPermissions",
                    "--disallowedTools", "Bash(sudo:*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
@@ -1531,6 +1550,7 @@ class Runner:
                     log.warning("%s: %s", card.ref, "; ".join(kept))
                     result += "\n\nNote: " + "; ".join(kept)
             if stopped is not None:
+                _drop_ticket_sessions(card.ref)
                 with contextlib.suppress(Exception):
                     await board.unqueue(card, f"stopped: {stopped}")
         if stopped is not None:
@@ -1563,6 +1583,7 @@ class Runner:
             if cause and tries:
                 result += f"\n\nNote: it failed because {cause} and was already queued again {tries} time(s)."
         if status == "Done":
+            _drop_ticket_sessions(card.ref)
             grants.revoke(card.ref)          # a permission covers one ticket's work, not later ones
             await gitsync.auto_sync_project(card.project)
         await self._write(card, jarvis=status, note=question or result[-1900:],

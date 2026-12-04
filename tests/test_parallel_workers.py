@@ -96,8 +96,10 @@ def test_second_worker_gets_its_own_worktree_branch_and_session(monkeypatch, tmp
     assert seen["bbbb2222"]["cwd"] == wt / "app"                        # the second: its own copy
     prompt = seen["bbbb2222"]["cmd"][2]
     assert "branch\n`ticket-bbbb2222`" in prompt and str(wt) in prompt
-    sessions = json.loads((tmp_path / "sessions.json").read_text())
-    assert sessions["P"] == "s-app" and sessions["P#bbbb2222"] == "s-app"   # two separate session slots
+    assert "--resume" not in seen["aaaa1111"]["cmd"] and "--conversation" not in seen["aaaa1111"]["cmd"]
+    assert "--resume" not in seen["bbbb2222"]["cmd"] and "--conversation" not in seen["bbbb2222"]["cmd"]
+    sessions = json.loads((tmp_path / "sessions.json").read_text()) if (tmp_path / "sessions.json").exists() else {}
+    assert "P#aaaa1111" not in sessions and "P#bbbb2222" not in sessions and "P" not in sessions
     assert not wt.exists()                                              # merged: removed afterwards
     assert "ticket-bbbb2222" not in git(repo, "branch")                 # and its merged branch deleted
     assert "work" in git(repo, "log", "--oneline", "dev")

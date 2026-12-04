@@ -226,12 +226,20 @@ def set_project_stopped(project: str, reason: str | None) -> None:
     reload_projects()
 
 
-def projects_text() -> str:
+def projects_text(max_about: int = 160) -> str:
     reload_projects()
     lines = []
     for name, p in PROJECTS.items():
         board = "" if p.get("board") else ", no board"
         host = p.get("host") or "mac"
-        stopped = f" [STOPPED: {project_stopped(name)}]" if p.get("stopped") else ""
-        lines.append(f"- {name} [{host}]{stopped}: {p['about']} (folders: {', '.join(p['folders']) or 'unknown'}{board})")
+        stopped_reason = project_stopped(name) if p.get("stopped") else ""
+        stopped = f" [STOPPED: {stopped_reason[:60]}]" if p.get("stopped") else ""
+        about = " ".join(str(p.get("about") or "").split())
+        if stopped:
+            about = ""
+        elif len(about) > max_about:
+            about = about[:max_about - 1].rstrip() + "…"
+        folders = ", ".join(p.get("folders") or []) or "unknown"
+        desc = f"{about} " if about else ""
+        lines.append(f"- {name} [{host}]{stopped}: {desc}(folders: {folders}{board})")
     return "\n".join(lines)

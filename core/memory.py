@@ -399,7 +399,40 @@ def format_items(hits: list[tuple[float, dict]]) -> str:
     return "\n".join(f"- [{it['kind']} {_when(it['ts'])} id={it['id']}] {it['text'][:700]}" for _, it in hits)
 
 
-def threads_for(hits: list[tuple[float, dict]], max_threads: int = 3) -> list[tuple[str, list[dict]]]:
+_INTERNAL_PREFIXES = (
+    "[DAILY SUMMARY]",
+    "[WORKER REPORT",
+    "[SELF-CHECK]",
+    "[UPDATE]",
+    "[PROJECTS UPDATED]",
+    "[RECENT CONTEXT",
+)
+_ACK_WORDS = frozenset({
+    "ok", "okay", "k", "yes", "yeah", "yep", "no", "nope", "thanks", "thank you", "ty",
+    "good", "great", "nice", "done", "got it", "sure", "fine", "cool",
+    "ha", "xa", "hop", "rahmat", "yaxshi", "tushunarli",
+    "ок", "да", "нет", "ага", "понял", "спасибо", "хорошо", "ясно",
+})
+
+
+def _should_skip_auto_context(text: str) -> bool:
+    """True when an incoming prompt is internal telemetry or a brief acknowledgement needing no memory lookup."""
+    s = (text or "").strip()
+    if not s or s.startswith(_INTERNAL_PREFIXES):
+        return True
+    if "?" not in s:
+        norm = re.sub(r"[^\w\s]+", "", s, flags=re.U).strip().lower()
+        if not norm or norm in _ACK_WORDS or (len(norm) < 4 and norm.isalpha()):
+            return True
+    return False
+
+
+def threads_for(
+    hits: list[tuple[float, dict]],
+    max_threads: int = 3,
+    max_related: int = 2,
+    max_items: int = THREAD_ITEMS,
+) -> list[tuple[str, list[dict]]]:
     """Expand search hits into their whole threads (plus each hit's direct neighbours, and threads
     linked as related), each in time order, best-matching first: [(label, items), ...]."""
     items = _load()
@@ -411,17 +444,20 @@ def threads_for(hits: list[tuple[float, dict]], max_threads: int = 3) -> list[tu
             seen.add(t)
             order.append((t, it))
     for t, hit in list(order[:max_threads]):     # one hop along "related" links
-        for rid in meta.get(t, {}).get("related", []):
+        if max_related <= 0:
+            break
+        for rid in meta.get(t, {}).get("related", [])[:max_related]:
             if rid not in seen:
                 seen.add(rid)
                 latest = max((it for it in items if it.get("thread") == rid), key=lambda it: it["ts"], default=None)
                 if latest:
                     order.append((rid, latest))
     out = []
-    for t, hit in order[:max_threads + 2]:
+    limit_threads = max_threads + max(0, max_related)
+    for t, hit in order[:limit_threads]:
         chain = sorted((it for it in items if (it.get("thread") or it["id"]) == t), key=lambda it: it["ts"])
-        if len(chain) > THREAD_ITEMS:   # keep the hit and the latest ones
-            keep = {hit["id"]} | {it["id"] for it in chain[-(THREAD_ITEMS - 1):]}
+        if len(chain) > max_items:   # keep the hit and the latest ones
+            keep = {hit["id"]} | {it["id"] for it in chain[-(max_items - 1):]}
             chain = [it for it in chain if it["id"] in keep]
         out.append((meta.get(t, {}).get("label", ""), chain))
     return out
@@ -430,6 +466,8 @@ def threads_for(hits: list[tuple[float, dict]], max_threads: int = 3) -> list[tu
 def format_threads(threads: list[tuple[str, list[dict]]], per_item: int = 500, total: int = 6000) -> str:
     parts, used = [], 0
     for label, chain in threads:
+        if not chain:
+            continue
         head = (f"Thread «{label or 'untitled'}» ({len(chain)} items, "
                 f"{_when(chain[0]['ts'])} → {_when(chain[-1]['ts'])}):")
         lines = [head] + [f"  - [{it['kind']} {_when(it['ts'])} id={it['id']}] "
@@ -455,14 +493,33 @@ async def recall_text(query: str, min_score: float = 0.60) -> str:
     return format_threads(threads_for(hits)) if hits else ""
 
 
-async def context_for(text: str, k: int = 5, min_score: float = 0.70) -> str:
-    """A memory block (whole linked threads) to put in front of Sanjar's message, or ""."""
+async def context_for(
+    text: str,
+    k: int = 4,
+    min_score: float = 0.72,
+    seen_ids: set[str] | None = None,
+) -> str:
+    """Compact memory block (unseen linked thread items) to put in front of Sanjar's message, or ""."""
+    if _should_skip_auto_context(text):
+        return ""
     hits = _strong(await search(text, k), min_score)
     if not hits:
         return ""
-    return ("[MEMORY — earlier conversations and notes on this, as linked threads (oldest first). Use "
-            "them instead of guessing; if they don't answer it, use recall or say you don't know]\n"
-            + format_threads(threads_for(hits, max_threads=2), total=4000) + "\n\n")
+    raw_threads = threads_for(hits, max_threads=1, max_related=1, max_items=6)
+    filtered: list[tuple[str, list[dict]]] = []
+    for label, chain in raw_threads:
+        fresh = [it for it in chain if seen_ids is None or it["id"] not in seen_ids]
+        if fresh:
+            filtered.append((label, fresh))
+    formatted = format_threads(filtered, per_item=280, total=1600)
+    if not formatted:
+        return ""
+    if seen_ids is not None:
+        for _, fresh in filtered:
+            for it in fresh:
+                if f"id={it['id']}]" in formatted:
+                    seen_ids.add(it["id"])
+    return "[MEMORY — earlier notes; use recall if you need more]\n" + formatted + "\n\n"
 
 
 async def log_exchange(channel: str, said: str, reply: str) -> None:

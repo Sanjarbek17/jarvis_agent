@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import AsyncIterator, Callable
@@ -221,7 +222,7 @@ the file name, and group voice chats you sat in on: "group" and the chat's name)
 said on one, read the newest ones there."""
 
 
-def past_calls(n: int = 5, limit: int = 8000) -> str:
+def past_calls(n: int = 3, limit: int = 3500) -> str:
     """The last `n` call transcripts (newest last, each cut from the start to fit `limit`), so a
     new call brain remembers what was said on earlier calls."""
     files = sorted(CALLS.glob("*.txt"))[-n:] if CALLS.exists() else []
@@ -302,6 +303,9 @@ work-like came up, say so instead of the list. Use the language most of the call
 
 BRAIN_MODEL = "claude-opus-5-5"     # Opus: Sanjar wants Jarvis itself on the smartest model
 PORTS = {"call": TOOLS_PORT, "chat": TOOLS_PORT + 1, "guest": TOOLS_PORT + 2, "group": TOOLS_PORT + 3}
+MAX_BRAIN_CONTEXT_TOKENS = int(os.environ.get("JARVIS_MAX_BRAIN_TOKENS", "60000"))
+MAX_BRAIN_TURNS = int(os.environ.get("JARVIS_MAX_BRAIN_TURNS", "24"))
+MAX_BRAIN_AGE = float(os.environ.get("JARVIS_MAX_BRAIN_AGE", str(6 * 3600)))
 # .env files were blocked until 2026-11-04; Sanjar's standing rule now lets Jarvis read them to find
 # ids/tokens/configs before asking him (never repeating the values). The pattern is kept for reference:
 # "//" = an absolute path; a bare "**/.env" only matched under claude's own cwd.
@@ -356,6 +360,38 @@ def _step_text(block: dict) -> str:
     return name.removeprefix("mcp__jarvis__").removeprefix("mcp__").replace("__", " ")
 
 
+def _extract_usage_tokens(event: dict) -> int:
+    """Return latest reported context/token count from a Claude or Antigravity stream event."""
+    msg = event.get("message")
+    msg_dict = msg if isinstance(msg, dict) else {}
+    res = event.get("result")
+    res_dict = res if isinstance(res, dict) else {}
+    usage = event.get("usage") or msg_dict.get("usage") or res_dict.get("usage")
+    if isinstance(usage, dict):
+        total = (
+            int(usage.get("input_tokens") or 0)
+            + int(usage.get("cache_creation_input_tokens") or 0)
+            + int(usage.get("cache_read_input_tokens") or 0)
+            + int(usage.get("output_tokens") or 0)
+        )
+        if total > 0:
+            return total
+    model_usage = event.get("modelUsage") or res_dict.get("modelUsage")
+    if isinstance(model_usage, dict):
+        best = 0
+        for info in model_usage.values():
+            if isinstance(info, dict):
+                t = (
+                    int(info.get("inputTokens") or 0)
+                    + int(info.get("cacheCreationInputTokens") or 0)
+                    + int(info.get("cacheReadInputTokens") or 0)
+                    + int(info.get("outputTokens") or 0)
+                )
+                best = max(best, t)
+        return best
+    return 0
+
+
 class Brain:
     def __init__(self, mode: str, prompt: str = ""):
         """mode: "call" / "chat" with Sanjar, "guest" (a call to someone else, with `prompt`),
@@ -375,9 +411,45 @@ class Brain:
         self.notes: list[str] = []  # things that happened elsewhere, sent along with the next message
         self.origin = ""          # "app:<chat id>" for app chats: tool calls say where he asked (core/origin.py)
         self.was_stopped = False
+        self.session_turns = 0
+        self.session_context_tokens = 0
+        self.session_started_at = 0.0
+        self.recent_turns: list[tuple[str, str]] = []
+        self.injected_memory_ids: set[str] = set()
 
     def _engine(self) -> str:
         return accounts.active_engine(JARVIS_ENGINE)
+
+    def _needs_rotation(self, engine: str) -> bool:
+        if self.mode != "chat":
+            return False
+        sid = self.engine_sessions.get(engine) or (self.session_id if not self.running_engine or self.running_engine == engine else "")
+        if not sid:
+            return False
+        if self.session_context_tokens >= MAX_BRAIN_CONTEXT_TOKENS:
+            return True
+        if self.session_turns >= MAX_BRAIN_TURNS:
+            return True
+        return bool(self.session_started_at and (time.time() - self.session_started_at) >= MAX_BRAIN_AGE)
+
+    def _rotation_carryover(self) -> str:
+        if not self.recent_turns:
+            return ""
+        rows = [
+            f"- Sanjar: {' '.join(s.split())[:180]}\n  Jarvis: {' '.join(r.split())[:220]}"
+            for s, r in self.recent_turns[-3:]
+        ]
+        return (
+            "[RECENT CONTEXT — rotated to a fresh session to keep token usage lean; latest turns:]\n"
+            + "\n".join(rows)
+            + "\n\n"
+        )
+
+    def _reset_session_metrics(self) -> None:
+        self.session_turns = 0
+        self.session_context_tokens = 0
+        self.session_started_at = 0.0
+        self.injected_memory_ids.clear()
 
     def _system(self) -> str:
         if self.guest_prompt:
@@ -400,6 +472,8 @@ class Brain:
         self.version = projects_version()
         self.core_version = coremem.version()
         self.account_gen = accounts.generation()
+        if not self.session_started_at:
+            self.session_started_at = time.time()
         if engine == "antigravity":
             resume = ["--conversation", self.session_id] if self.session_id else []
             cmd = [
@@ -443,14 +517,22 @@ class Brain:
         exchange is saved to memory afterwards, so nothing depends on this one session."""
         said, out = text, []
         remembers = self.mode in ("call", "chat")
+        if self._needs_rotation(self._engine()):
+            self.injected_memory_ids.clear()
         if remembers:
             with contextlib.suppress(Exception):
-                text = await memory.context_for(said) + text
+                try:
+                    text = await memory.context_for(said, seen_ids=self.injected_memory_ids) + text
+                except TypeError:
+                    text = await memory.context_for(said) + text
         async for chunk in self._ask(text, on_step=on_step):
             out.append(chunk)
             yield chunk
+        reply_text = "".join(out)
+        if self.mode == "chat" and said.strip() and reply_text.strip():
+            self.recent_turns = [*self.recent_turns[-2:], (said, reply_text)]
         if remembers and not said.startswith(("[DAILY SUMMARY]", "[WORKER REPORT", "[SELF-CHECK]")):
-            asyncio.create_task(memory.log_exchange(self.mode, said, "".join(out)))
+            asyncio.create_task(memory.log_exchange(self.mode, said, reply_text))
 
     async def _ask(self, text: str, on_step: Callable[[str], None] | None = None) -> AsyncIterator[str]:
         async with self.lock:
@@ -460,7 +542,22 @@ class Brain:
                 self.notes.clear()
             cur_engine = self._engine()
             cur_email = accounts.active_email() if cur_engine == "antigravity" else ""
-            if self.mode in ("call", "chat") and self.proc and self.version != projects_version():
+            if self._needs_rotation(cur_engine):
+                log.info(
+                    "rotating %s brain session (turns=%d tokens=%d)",
+                    self.mode, self.session_turns, self.session_context_tokens,
+                )
+                if self.proc:
+                    await self.stop()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(self.proc.wait(), 3)
+                    self.proc = None
+                self.was_stopped = False
+                self.session_id = ""
+                self.engine_sessions.pop(cur_engine, None)
+                self._reset_session_metrics()
+                text = self._rotation_carryover() + text
+            elif self.mode in ("call", "chat") and self.proc and self.version != projects_version():
                 # projects.json changed: restart with the new list and folders, same conversation
                 log.info("projects changed, restarting the %s brain", self.mode)
                 await self.stop()
@@ -554,12 +651,19 @@ class Brain:
                                     self.session_id = res.get("conversation_id") or self.session_id
                                     if self.session_id:
                                         self.engine_sessions[self.running_engine] = self.session_id
+                                self.session_turns += 1
+                                tok = _extract_usage_tokens(event)
+                                self.session_context_tokens = max(self.session_context_tokens, tok) if tok else (
+                                    self.session_context_tokens + max(200, len(text) // 4 + 400)
+                                )
                                 return
                             continue
 
                         self.session_id = event.get("session_id") or self.session_id
                         if self.session_id:
                             self.engine_sessions[self.running_engine] = self.session_id
+                        if tok := _extract_usage_tokens(event):
+                            self.session_context_tokens = max(self.session_context_tokens, tok)
                         kind = event.get("type")
                         if kind == "stream_event":
                             delta = event["event"].get("delta", {})
@@ -585,6 +689,9 @@ class Brain:
                                 break
                             if event.get("is_error"):
                                 log.error("brain error: %s", err_txt)
+                            self.session_turns += 1
+                            if _extract_usage_tokens(event) == 0:
+                                self.session_context_tokens += max(200, len(text) // 4 + 400)
                             return
                 if limit_hit_err:
                     limit_retried = True
@@ -625,6 +732,7 @@ class Brain:
                     self.proc = None
                     self.session_id = ""
                     self.engine_sessions.pop(self.running_engine, None)
+                    self._reset_session_metrics()
                     attempt += 1
                     continue
                 if self.was_stopped:
@@ -651,6 +759,8 @@ class Brain:
             self.running_email = ""
             self.engine_sessions.clear()
             self.notes.clear()
+            self.recent_turns.clear()
+            self._reset_session_metrics()
 
     async def stop_if_idle(self):
         """Stop an idle CLI subprocess without dropping saved per-engine session IDs."""
