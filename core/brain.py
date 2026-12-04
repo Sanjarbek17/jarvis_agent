@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import AsyncIterator, Callable
 
 from . import accounts, coremem, memory, origin, usagewatch
+from .cluster import is_primary, primary_node
 from .config import (
     AGY_BRAIN_MODEL,
     AGY_CLI,
@@ -33,7 +34,12 @@ from .config import (
 log = logging.getLogger("jarvis.brain")
 
 def base_prompt() -> str:
-    host_note = "his MacBook" if IS_MAC else f"the {NODE_NAME.capitalize()} failover server (his MacBook is currently offline)"
+    if is_primary():
+        host_note = "his MacBook" if IS_MAC else (f"his {NODE_NAME.capitalize()} server, your main home (his MacBook is "
+                                                  "a separate machine: Mac-only tools like its screen work only when Jarvis runs there)")
+    else:
+        where = "his MacBook" if IS_MAC else f"the {NODE_NAME.capitalize()} failover server"
+        host_note = f"{where} (your main home, {primary_node().capitalize()}, is currently offline)"
     return f"""You are J.A.R.V.I.S., Sanjar's personal AI, in the spirit of Tony Stark's Jarvis from
 the Iron Man films. You run on {host_note}. Sanjar is often away from the computer; you manage
 his projects for him.

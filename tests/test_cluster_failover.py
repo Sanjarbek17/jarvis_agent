@@ -192,7 +192,7 @@ def test_supervisor_3_tier_promotion_and_stagger(tmp_path, monkeypatch):
         lease["last_seen"]["mac"] = 150.0
         cluster.save_lease(lease)
         clock["t"] = 200.0
-        assert await node_agent.supervisor_tick(and_ops) == "mac-healthy"
+        assert await node_agent.supervisor_tick(and_ops) == "wait-mac"
 
         clock["t"] = 300.0
         assert await node_agent.supervisor_tick(and_ops) == "missing-session"
@@ -217,7 +217,7 @@ def test_supervisor_3_tier_promotion_and_stagger(tmp_path, monkeypatch):
             has_session=lambda: True,
             fetch_peer_status=AsyncMock(return_value=None),
         )
-        assert await node_agent.supervisor_tick(nam_ops) == "wait-tier1"
+        assert await node_agent.supervisor_tick(nam_ops) == "wait-mac"
 
         clock["t"] = 350.0
         assert await node_agent.supervisor_tick(nam_ops) == "promoted"

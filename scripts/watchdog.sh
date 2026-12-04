@@ -10,6 +10,7 @@ HB=var/state/runner_heartbeat
 JPID=$(launchctl print "gui/$(id -u)/com.sanjar.jarvis" 2>/dev/null | awk '$1 == "pid" && $2 == "=" { print $3; exit }')
 [ -n "$JPID" ] || exit 0                  # Jarvis isn't running under launchd: nothing to watch
 [ -f "$HB" ] || exit 0                    # an older Jarvis without heartbeats
+[ -f var/state/cluster_standby ] && exit 0   # standby while a server is the primary: no runner by design
 age=$(( $(date +%s) - $(stat -f %m "$HB") ))
 # a freshly started Jarvis gets time to write its first heartbeat
 started=$(ps -o etime= -p "$JPID" | awk -F'[-:]' '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s }')
