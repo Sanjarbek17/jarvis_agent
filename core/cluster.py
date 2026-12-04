@@ -89,6 +89,11 @@ FLATMATES_DIRS = (
 )
 SYNC_EXCLUDE_STATE_DIRS = set(FILE_BUCKETS) | {"answering", "mac"}
 SYNC_EXCLUDE_STATE_FILES = {
+    # what each node keeps about itself: the workers its node agent started, the services it hosts, the Mac's
+    # standby mark. Synced, the active node's copy replaced them and lost track of those workers (ticket 757ea014).
+    "remote_workers.json",
+    "hosted_services.json",
+    "cluster_standby",
     "sessions.json",
     "mac_session.json",
     "guard.json",

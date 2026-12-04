@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 from core.paths import VAR  # noqa: E402  (tests: a temporary folder, never the real one)
 
 sys.path.insert(0, str(HERE))
-from core import outbox  # noqa: E402
+from core import outbox, relay  # noqa: E402
 
 load_dotenv(HERE / ".env")
 SESSION = VAR / "jarvis.session"
@@ -41,7 +41,7 @@ async def direct(path: Path, caption: str):
 def main(path: Path, caption: str):
     if not path.is_file():
         sys.exit(f"No such file: {path}")
-    if outbox.jarvis_running():
+    if outbox.jarvis_running() or relay.target():     # the node running Jarvis sends it (ticket 757ea014)
         # big files take a while to upload: allow about a minute per 20 MB, at least 2 minutes
         r = outbox.send(file=path, caption=caption, document=True, app=True,
                         chat=os.environ.get("JARVIS_APP_CHAT", ""),   # the chat this was asked from

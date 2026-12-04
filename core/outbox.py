@@ -55,24 +55,94 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
     app: the file also shows in the Jarvis app and website, in app chat `chat` or else in Updates.
     announce: {"chat", "text", "file"} - one post in an approved group (core/announce.py); spambot: ask @SpamBot.
     Returns {"ok": bool, ...}."""
-    OUTBOX.mkdir(parents=True, exist_ok=True)
-    name = f"{time.time():.6f}-{uuid.uuid4().hex[:6]}"
     note = {"text": text, "file": str(Path(file).resolve()) if file else "", "caption": caption,
             "key": key, "delete_key": delete_key, "document": document, "whoami": whoami,
             "accept_login": base64.b64encode(accept_login).decode(), "app": app, "chat": chat,
             "announce": announce, "spambot": spambot, "to": to}
+    from . import relay
+    if url := relay.target():          # this node doesn't run Jarvis (e.g. the Mac as a standby): the one that does sends it
+        return _send_there(url, note, wait)
+    return wait_done(drop(note), wait)
+
+
+def drop(note: dict) -> str:
+    """Put a note in the outbox for the running Jarvis; returns its name (for wait_done)."""
+    OUTBOX.mkdir(parents=True, exist_ok=True)
+    name = f"{time.time():.6f}-{uuid.uuid4().hex[:6]}"
     tmp = OUTBOX / f"{name}.tmp"
     tmp.write_text(json.dumps(note, ensure_ascii=False))
     tmp.rename(OUTBOX / f"{name}.json")            # appears complete, never half-written
-    done = OUTBOX / f"{name}.done"
+    return name
+
+
+def result_of(name: str) -> dict | None:
+    """The result Jarvis wrote for a note, once (it's removed when read); None while it isn't sent yet."""
+    done = OUTBOX / f"{Path(name).name}.done"
+    if not done.exists():
+        return None
+    result = json.loads(done.read_text())
+    done.unlink(missing_ok=True)
+    return result
+
+
+def wait_done(name: str, wait: float = 120) -> dict:
     end = time.monotonic() + wait
     while time.monotonic() < end:
-        if done.exists():
-            result = json.loads(done.read_text())
-            done.unlink(missing_ok=True)
+        if (result := result_of(name)) is not None:
             return result
         time.sleep(0.3)
     return {"ok": False, "error": "Jarvis didn't pick it up in time"}
+
+
+RELAY_MAX = 95 * 1024 * 1024        # Cloudflare takes at most 100 MB per request
+
+
+def _send_there(url: str, note: dict, wait: float) -> dict:
+    """The note, with its files' bytes, to the node agent of the node running Jarvis; then wait for its result."""
+    from . import relay
+    body: dict = {"note": dict(note), "files": {}}
+    paths = {"file": note.get("file") or "", "announce": (note.get("announce") or {}).get("file") or ""}
+    for slot, path in paths.items():
+        if not path:
+            continue
+        p = Path(path)
+        if not p.is_file():
+            return {"ok": False, "error": f"No such file: {p}"}
+        if p.stat().st_size > RELAY_MAX:
+            return {"ok": False, "error": f"{p.name} is {p.stat().st_size // 2**20} MB: too big to pass to the "
+                                         "node running Jarvis (95 MB at most)"}
+        body["files"][slot] = {"name": p.name, "b64": base64.b64encode(p.read_bytes()).decode()}
+    res = relay.post(url, "/relay/outbox", body, timeout=max(60.0, wait))
+    if not res.get("ok"):
+        return res
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        time.sleep(1)
+        st = relay.post(url, "/relay/outbox/result", {"name": res["name"]}, timeout=30)
+        if st.get("done"):
+            return st.get("result") or {"ok": False, "error": "empty result"}
+    return {"ok": False, "error": "Jarvis didn't pick it up in time"}
+
+
+def accept_relayed(body: dict) -> dict:
+    """The node agent's side of _send_there: save the files here and queue the note for this node's Jarvis."""
+    note = dict(body.get("note") or {})
+    folder = VAR / "outbox_relayed" / uuid.uuid4().hex[:10]
+    for old in (VAR / "outbox_relayed").glob("*") if (VAR / "outbox_relayed").is_dir() else []:
+        if time.time() - old.stat().st_mtime > 2 * 86400:            # sent long ago
+            for f in old.glob("*"):
+                f.unlink(missing_ok=True)
+            old.rmdir()
+    for slot, f in (body.get("files") or {}).items():
+        name = Path(str(f.get("name") or "file")).name or "file"
+        folder.mkdir(parents=True, exist_ok=True)
+        dst = folder / name
+        dst.write_bytes(base64.b64decode(f.get("b64") or ""))
+        if slot == "file":
+            note["file"] = str(dst)
+        elif slot == "announce" and isinstance(note.get("announce"), dict):
+            note["announce"] = {**note["announce"], "file": str(dst)}
+    return {"ok": True, "name": drop(note)}
 
 
 async def run(tg, owner_id: int, on_file=None) -> None:

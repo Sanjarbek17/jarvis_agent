@@ -70,8 +70,21 @@ async def _ssh_rpc(host: str, method: str, path: str, payload: dict | None = Non
     return json.loads(text.splitlines()[-1])
 
 
+async def _mac_rpc(method: str, path: str, payload: dict | None, timeout: float) -> dict:
+    """The Mac has no node agent of its own to reach: its standby Jarvis runs the same request
+    (`node_agent.py --rpc`) for us through the Mac link (ticket 757ea014). Raises when the Mac can't be reached,
+    like an unreachable server, so a worker being followed isn't taken for finished."""
+    from . import maclink
+    res = await maclink.call("rpc", timeout=timeout + 30, method=method.upper(), path=path, payload=payload)
+    if not res.get("ok"):
+        raise RuntimeError(f"Mac link {method} {path}: {res.get('error')}")
+    return res.get("result") or {}
+
+
 async def call_node(host: str, method: str, path: str, payload: dict | None = None, timeout: float = 20.0) -> dict:
     """Invoke a Node Agent endpoint via HTTPS first, falling back to SSH RPC."""
+    if host == "mac":
+        return await _mac_rpc(method, path, payload, timeout)
     url = _node_url(host)
     headers = cluster.auth_headers()
     if url and headers:
@@ -91,6 +104,9 @@ async def call_node(host: str, method: str, path: str, payload: dict | None = No
 
 async def call_node_bytes(host: str, path: str, timeout: float = 25.0) -> bytes | None:
     """Fetch binary content (e.g. screenshot PNG) over HTTPS with SSH RPC base64 fallback."""
+    if host == "mac":
+        res = await _mac_rpc("GET", path, None, timeout)
+        return base64.b64decode(res["b64"]) if res.get("ok") and res.get("b64") else None
     url = _node_url(host)
     headers = cluster.auth_headers()
     if url and headers:
@@ -173,6 +189,8 @@ async def _rsync(src: str, dst: str, timeout: float = 120.0) -> None:
 
 async def sync_to_remote(host: str, rel_folders: list[str]) -> tuple[dict[str, str], list[str]]:
     """Ensure repos & non-origin folders + .env secrets exist on target server."""
+    if host == "mac":
+        return {}, []          # a Mac project's own folders, .env files and checkouts are on the Mac already
     origins, non_git = await asyncio.to_thread(discover_project_repos, rel_folders)
     for rel in non_git:
         local_dir = (DEV / rel).resolve()
@@ -184,6 +202,8 @@ async def sync_to_remote(host: str, rel_folders: list[str]) -> tuple[dict[str, s
 
 async def sync_from_remote(host: str, rel_folders: list[str], origins: dict[str, str], non_git: list[str]) -> None:
     """Keep Mac checkout up to date cleanly after a remote worker finishes (no heavy builds)."""
+    if host == "mac":
+        return                 # the work stays on the Mac, where it was done
     for rel in origins:
         local_dir = (DEV / rel).resolve()
         if (local_dir / ".git").exists():
@@ -264,6 +284,8 @@ def ensure_preview_dns(host: str, domain: str) -> bool:
 
 async def sync_hosted_dns(host: str) -> list[dict]:
     """Fetch hosted services from `host` and ensure Cloudflare DNS CNAMEs exist when on Mac."""
+    if host not in REMOTE_HOSTS:
+        return []
     res = await call_node(host, "GET", "/services/list", None, timeout=15.0)
     services = res.get("services") or []
     for svc in services:

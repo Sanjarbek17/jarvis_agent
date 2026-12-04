@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from core import localboard  # noqa: E402
+from core import localboard, relay  # noqa: E402
 
 CLOSED = ("done", "dropped", "cancelled", "canceled")
 
@@ -31,7 +31,32 @@ def _text(a) -> str | None:
     return a.text
 
 
+def relayed(argv: list[str], url: str) -> int:
+    """This node doesn't run Jarvis (e.g. a worker on the Mac while Namangan runs it): its boards.db is a copy the
+    next sync overwrites, so the command runs on the node that does (ticket 757ea014). A --text-file goes as stdin."""
+    args, stdin, i = [], "", 0
+    while i < len(argv):
+        a = argv[i]
+        path = a.split("=", 1)[1] if a.startswith("--text-file=") else argv[i + 1] if a == "--text-file" and i + 1 < len(argv) else None
+        if path is not None:
+            stdin = sys.stdin.read() if path == "-" else Path(path).read_text()
+            args += ["--text-file", "-"]
+            i += 1 if a.startswith("--text-file=") else 2
+            continue
+        args.append(a)
+        i += 1
+    res = relay.post(url, "/relay/board", {"argv": args, "stdin": stdin}, timeout=60)
+    if "rc" not in res:
+        print(f"board.py: {res.get('error') or 'no answer'}", file=sys.stderr)
+        return 1
+    sys.stdout.write(res.get("out") or "")
+    sys.stderr.write(res.get("err") or "")
+    return int(res["rc"])
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help") and (url := relay.target()):
+        return relayed(sys.argv[1:], url)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list")

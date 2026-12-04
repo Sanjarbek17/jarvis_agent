@@ -48,7 +48,7 @@ if str(HERE) not in sys.path:
 
 load_dotenv(HERE / ".env")
 
-from core import accounts, cluster  # noqa: E402
+from core import accounts, cluster, maclink, outbox, relay  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service  # noqa: E402
 
@@ -605,6 +605,11 @@ def worker_start(data: dict) -> dict:
     session_id = str(data.get("session_id") or "").strip()
     attempt = int(data.get("attempt") or 0)
     app_chat = str(data.get("app_chat") or "")
+    home = str(data.get("home") or "").rstrip("/")
+    if home and home != str(HERE):
+        # the prompt names Jarvis's scripts (heavy.py, send_file.py, board.py...) and the shots folder by the
+        # sending node's path; here they live in this node's checkout (ticket 757ea014)
+        prompt = prompt.replace(home, str(HERE))
 
     req_engine = str(data.get("engine") or "").strip().lower()
     if (req_engine == "claude" or (not req_engine and accounts.active_engine() == "claude")) and (cb := accounts.claude_cli()):
@@ -623,7 +628,9 @@ def worker_start(data: dict) -> dict:
         if session_id:
             cmd += ["--conversation", session_id]
     else:
-        cmd = [binary, "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"]
+        from core import hookset
+        cmd = [binary, "-p", prompt, "--settings", hookset.SETTINGS, "--output-format", "stream-json", "--verbose",
+               "--permission-mode", "bypassPermissions"]
         for extra in add_dirs:
             cmd += ["--add-dir", extra]
         if session_id:
@@ -720,6 +727,11 @@ def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = Fa
                 os.killpg(pid, signal.SIGKILL)
         _remote_pid_alive(pid)
 
+    if sys.platform == "darwin" and (stop_proc or remove_worktrees):
+        # a ticket of a Mac project run for a server's Jarvis: close the real-Chrome windows it opened, as the
+        # Mac's own runner does after each ticket
+        _run_cmd([sys.executable, str(HERE / "scripts" / "real_chrome.py"), "close", "--owner", ref], timeout=60.0)
+
     kept: list[str] = []
     if remove_worktrees:
         for repo_s, wt_s in w.get("worktrees") or []:
@@ -752,6 +764,29 @@ def worker_shot_bytes(ref: str, name: str) -> bytes | None:
     return p.read_bytes()
 
 
+def run_board_cli(argv: list[str], stdin: str = "") -> dict:
+    """scripts/board.py here, for a node that doesn't run Jarvis (core/relay.py): this node's boards.db is the live one."""
+    try:
+        r = subprocess.run([sys.executable, str(HERE / "scripts" / "board.py"), *argv], input=stdin, text=True,
+                           capture_output=True, timeout=60, cwd=str(HERE), env={**os.environ, relay.NO_RELAY: "1"})
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "board.py took too long"}
+    return {"ok": True, "rc": r.returncode, "out": r.stdout, "err": r.stderr}
+
+
+def relayed_ask(body: dict) -> dict:
+    """core/asks.py's open/close for a node that doesn't run Jarvis: the asks live where Jarvis runs."""
+    from core import asks                      # here Jarvis runs, so relay.target() is "": done here, never passed on
+    key = str(body.get("key") or "")
+    if not key:
+        return {"ok": False, "error": "no key"}
+    if body.get("kind") == "open":
+        changed = asks.open_ask(key, str(body.get("owner") or ""), str(body.get("text") or ""))
+    else:
+        changed = asks.close_ask(key)
+    return {"ok": True, "changed": changed}
+
+
 def _unauthorized() -> JSONResponse:
     return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
 
@@ -763,6 +798,7 @@ def _auth_ok(request: Request) -> bool:
 def build_app(ops: ClusterOps | None = None) -> Starlette:
     """Create Starlette HTTP app for the Node Agent."""
     runtime = ops or ClusterOps()
+    mac_queue = maclink.MacQueue()      # jobs this server's Jarvis gives the Mac (ticket 757ea014)
 
     async def health(request: Request) -> JSONResponse:
         lease = cluster.load_lease()
@@ -1030,6 +1066,55 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         items = await asyncio.to_thread(host_service.list_services)
         return JSONResponse({"ok": True, "node": runtime.node_name, "services": items})
 
+    async def mac_poll(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        have = {h for h in (request.query_params.get("have") or "").split(",") if h}
+        wait = min(float(request.query_params.get("wait") or maclink.POLL_WAIT), 60.0)
+        return JSONResponse({"ok": True, "jobs": await mac_queue.poll(have, wait)})
+
+    async def mac_result(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        body = await request.json()
+        return JSONResponse({"ok": True, "taken": mac_queue.result(str(body.get("id") or ""), body.get("result") or {})})
+
+    async def mac_call(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        body = await request.json()
+        timeout = max(1.0, min(float(body.get("timeout") or 60), 6 * 3600.0))
+        return JSONResponse(await mac_queue.call(str(body.get("op") or ""), body.get("args") or {}, timeout))
+
+    async def mac_status(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        return JSONResponse(mac_queue.status())
+
+    async def relay_outbox(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        return JSONResponse(await asyncio.to_thread(outbox.accept_relayed, await request.json()))
+
+    async def relay_outbox_result(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        res = outbox.result_of(str((await request.json()).get("name") or ""))
+        return JSONResponse({"ok": True, "done": res is not None, "result": res})
+
+    async def relay_board(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        body = await request.json()
+        argv = [str(a) for a in body.get("argv") or []]
+        return JSONResponse(await asyncio.to_thread(run_board_cli, argv, str(body.get("stdin") or "")))
+
+    async def relay_ask(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        body = await request.json()
+        return JSONResponse(await asyncio.to_thread(relayed_ask, body))
+
     async def _supervisor_bg():
         last_summary = 0.0
         while True:
@@ -1088,6 +1173,14 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/services/start", services_start, methods=["POST"]),
             Route("/services/stop", services_stop, methods=["POST"]),
             Route("/services/list", services_list, methods=["GET"]),
+            Route("/mac/poll", mac_poll, methods=["GET"]),
+            Route("/mac/result", mac_result, methods=["POST"]),
+            Route("/mac/call", mac_call, methods=["POST"]),
+            Route("/mac/status", mac_status, methods=["GET"]),
+            Route("/relay/outbox", relay_outbox, methods=["POST"]),
+            Route("/relay/outbox/result", relay_outbox_result, methods=["POST"]),
+            Route("/relay/board", relay_board, methods=["POST"]),
+            Route("/relay/ask", relay_ask, methods=["POST"]),
         ],
         lifespan=lifespan,
     )
