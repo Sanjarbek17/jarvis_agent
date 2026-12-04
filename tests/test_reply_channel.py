@@ -54,7 +54,7 @@ def test_app_brain_sends_its_chat_in_the_tool_header(tmp_path, monkeypatch):
 def test_tools_record_the_origin_over_real_http(monkeypatch):
     added = []
 
-    async def add_ticket(project, title, words, source):
+    async def add_ticket(project, title, words, source, host=""):
         added.append(source)
         return NS(ref="j-1")
 
@@ -221,7 +221,7 @@ def test_antigravity_brain_exec_and_tools_attribution(tmp_path, monkeypatch):
     # Test tool call attribution during active origin
     added = []
 
-    async def fake_add_ticket(project, title, words, source):
+    async def fake_add_ticket(project, title, words, source, host=""):
         added.append(source)
         return NS(ref="ag-1")
 

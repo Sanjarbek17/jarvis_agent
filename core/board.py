@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from . import ghboard, localboard
-from .config import NOTION_TOKEN, PROJECTS, reload_projects
+from .config import NOTION_TOKEN, PROJECTS, REMOTE_HOSTS, project_host, reload_projects
 
 API = "https://api.notion.com/v1"
 HEADERS = {"Authorization": f"Bearer {NOTION_TOKEN}", "Notion-Version": "2022-06-28"}
@@ -57,6 +57,7 @@ class Ticket:
     due: str = ""       # the board's "Due" date (ISO), if set: such tickets go ahead in the queue
     start_after: str = ""   # "YYYY-MM-DD HH:MM" local time: not started before then (follow-up checks, ticket ac668ebe)
     after: str = ""         # another ticket's ref: not started before that one is finished (ticket 5290b190)
+    host: str = ""          # where this one ticket must run ("mac"...), over its project's host (ticket 14b8850d)
 
     def startable(self, now: float | None = None) -> bool:
         return startable(self, now)
@@ -67,8 +68,42 @@ class Ticket:
             jarvis += f" (asked {age} ago)"
         if self.jarvis == "Queued" and (why := waits_for(self)):
             jarvis += f" (waits for {why})"
+        if self.host:
+            jarvis += f" (runs on {host_label(self.host)})"
         return (f"{self.ref} [{self.project}] {self.title} — {self.status or '?'}, {jarvis}"
                 + (f": {self.note[:200]}" if self.note else ""))
+
+
+HOSTS = ("mac", *REMOTE_HOSTS)
+
+
+def host_label(host: str) -> str:
+    return "the Mac" if host == "mac" else host
+
+
+def clean_host(host: str) -> str:
+    """A ticket's host as stored: "mac", "andijon", "namangan", or "" (its project's host). ValueError otherwise."""
+    h = (host or "").strip().lower()
+    if h in ("", "project", "default"):
+        return ""
+    if h not in HOSTS:
+        raise ValueError(f"unknown host {host!r}: use one of {', '.join(HOSTS)}, or \"\" for the project's own")
+    return h
+
+
+def ticket_host(t) -> str:
+    """Where a ticket's worker runs: the ticket's own host if it has one (work only one machine can do, e.g. an
+    APK signed with the key that stays on the Mac, in a project that otherwise builds on andijon), else its
+    project's host. Root cause of ticket 14b8850d: only projects had a host, so every Jarvis App ticket went to
+    andijon, the Mac-only release build too, twice, and nothing could send that one ticket to the Mac."""
+    h = (getattr(t, "host", "") or "").strip().lower()
+    return h if h in HOSTS else project_host(t.project)
+
+
+def pinned_to(t) -> str:
+    """The ticket's own host ("" = none): such a ticket waits for that machine instead of running elsewhere."""
+    h = (getattr(t, "host", "") or "").strip().lower()
+    return h if h in HOSTS else ""
 
 
 def asked_ago(edited: str, now: float | None = None) -> str:
@@ -299,11 +334,13 @@ async def with_jarvis(state: str) -> list[Ticket]:
     return await _each_board(_jarvis_is(state))
 
 
-async def add_ticket(project: str, title: str, my_words: str, source: str, queued: bool = True) -> Ticket:
-    """A new ticket on the project's board, queued for Jarvis unless queued=False."""
+async def add_ticket(project: str, title: str, my_words: str, source: str, queued: bool = True,
+                     host: str = "") -> Ticket:
+    """A new ticket on the project's board, queued for Jarvis unless queued=False. host: the machine this one
+    ticket must run on (boards on the Mac only; others take their project's host)."""
     if localboard.is_local(project):
         return localboard.add_ticket(project, title, f"Sanjar's words ({source}): {my_words}", queued=queued,
-                                     note=f"added from {source}")
+                                     note=f"added from {source}", host=clean_host(host))
     if ghboard.is_gh(project):
         return await ghboard.add_ticket(project, title, f"Sanjar's words ({source}): {my_words}", queued=queued)
     db = boards()[project]
@@ -437,7 +474,7 @@ async def move(t: Ticket, to_project: str, reason: str) -> Ticket:
     if localboard.is_local(to_project):
         lines = await body_lines(t.page_id) + [f"Moved here from {t.project} ({t.ref}): {reason}"]
         new = localboard.add_ticket(to_project, t.title, "\n".join(lines), note=f"moved from {t.project} {t.ref}",
-                                    queued=t.jarvis in ("Queued", "Needs me", "Failed"))
+                                    queued=t.jarvis in ("Queued", "Needs me", "Failed"), host=pinned_to(t))
         await drop(t, f"moved to {to_project} as {new.ref}: {reason}")
         return new
     if ghboard.is_gh(to_project):
