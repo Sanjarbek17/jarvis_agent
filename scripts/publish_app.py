@@ -7,7 +7,13 @@ Reads versionCode / versionName from the APK itself (aapt), copies it to var/sta
 jarvis-app-<name>+<code>.apk and writes latest.json (atomically, the APK first) with its size and sha256.
 The app checks GET /api/app/latest on open and every 15 minutes and offers the update. A versionCode not above
 the published one is refused: phones only take newer ones anyway. The 3 newest APKs are kept.
+
+Run where Jarvis doesn't (the Mac while a server runs Jarvis, ticket 757ea014), it hands the APK to the node that
+does (core/relay.py, POST /relay/app_release), which publishes it there: the phones ask that node for updates, and
+a release written into the Mac's own copy never reached them (ticket 14b8850d). The APK is still built and signed on
+the Mac, which keeps the signing key.
 """
+import base64
 import hashlib
 import json
 import os
@@ -19,16 +25,18 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+from core import relay  # noqa: E402
 from core.paths import VAR  # noqa: E402  (tests: a temporary folder, never the real one)
 
 RELEASES = VAR / "state" / "app_release"
-SDK = Path.home() / "Library" / "Android" / "sdk" / "build-tools"
+SDKS = [Path(os.environ[k]) for k in ("ANDROID_HOME", "ANDROID_SDK_ROOT") if os.environ.get(k)] + [
+    Path.home() / "Library" / "Android" / "sdk", Path.home() / "Android" / "Sdk"]      # the Mac's, a Linux server's
 KEEP = 3
 
 
 def apk_version(apk: Path) -> tuple[int, str, str]:
     """(versionCode, versionName, package) from the APK's manifest."""
-    tools = sorted(SDK.glob("*/aapt"))
+    tools = next((found for sdk in SDKS if (found := sorted((sdk / "build-tools").glob("*/aapt")))), [])
     if not tools:
         sys.exit("aapt not found in the Android SDK build-tools")
     out = subprocess.run([str(tools[-1]), "dump", "badging", str(apk)], capture_output=True, text=True, check=True).stdout
@@ -64,9 +72,26 @@ def publish(apk: Path, notes: str = "") -> dict:
     return release
 
 
+def publish_there(url: str, apk: Path, notes: str) -> int:
+    """The APK to the node agent of the node running Jarvis, which runs this script there."""
+    res = relay.post(url, "/relay/app_release", {"name": apk.name, "notes": notes,
+                                                 "b64": base64.b64encode(apk.read_bytes()).decode()}, timeout=120)
+    if "rc" not in res:
+        print(f"publish_app.py: {res.get('error') or 'no answer'}", file=sys.stderr)
+        return 1
+    sys.stdout.write(res.get("out") or "")
+    sys.stderr.write(res.get("err") or "")
+    return int(res["rc"])
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    r = publish(Path(sys.argv[1]).expanduser(), " ".join(sys.argv[2:]))
+    apk, notes = Path(sys.argv[1]).expanduser(), " ".join(sys.argv[2:])
+    if not apk.is_file():
+        sys.exit(f"No such APK: {apk}")
+    if url := relay.target():
+        sys.exit(publish_there(url, apk, notes))
+    r = publish(apk, notes)
     print(f"Published Jarvis App {r['version_name']} ({r['version_code']}), {r['size_bytes'] // 1024} KB: "
           "phones offer the update on their next check.")

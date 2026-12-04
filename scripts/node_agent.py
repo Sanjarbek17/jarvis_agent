@@ -776,6 +776,28 @@ def run_board_cli(argv: list[str], stdin: str = "") -> dict:
     return {"ok": True, "rc": r.returncode, "out": r.stdout, "err": r.stderr}
 
 
+def publish_relayed(body: dict) -> dict:
+    """scripts/publish_app.py here for a node that doesn't run Jarvis: the phones get their updates from this node
+    (ticket 14b8850d). The APK comes as base64; the script reads its version and package from it, as always."""
+    import tempfile
+    try:
+        data = base64.b64decode(str(body.get("b64") or ""), validate=True)
+    except ValueError:
+        return {"ok": False, "error": "the APK isn't valid base64"}
+    if not data:
+        return {"ok": False, "error": "no APK"}
+    with tempfile.TemporaryDirectory(prefix="relayed-apk-") as d:
+        apk = Path(d) / "app-release.apk"
+        apk.write_bytes(data)
+        try:
+            r = subprocess.run([sys.executable, str(HERE / "scripts" / "publish_app.py"), str(apk),
+                                str(body.get("notes") or "")], text=True, capture_output=True, timeout=120,
+                               cwd=str(HERE), env={**os.environ, relay.NO_RELAY: "1"})
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "publish_app.py took too long"}
+    return {"ok": True, "rc": r.returncode, "out": r.stdout, "err": r.stderr}
+
+
 def relayed_ask(body: dict) -> dict:
     """core/asks.py's open/close for a node that doesn't run Jarvis: the asks live where Jarvis runs."""
     from core import asks                      # here Jarvis runs, so relay.target() is "": done here, never passed on
@@ -1118,6 +1140,11 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         argv = [str(a) for a in body.get("argv") or []]
         return JSONResponse(await asyncio.to_thread(run_board_cli, argv, str(body.get("stdin") or "")))
 
+    async def relay_app_release(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        return JSONResponse(await asyncio.to_thread(publish_relayed, await request.json()))
+
     async def relay_ask(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
@@ -1190,6 +1217,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/relay/outbox/result", relay_outbox_result, methods=["POST"]),
             Route("/relay/board", relay_board, methods=["POST"]),
             Route("/relay/ask", relay_ask, methods=["POST"]),
+            Route("/relay/app_release", relay_app_release, methods=["POST"]),
         ],
         lifespan=lifespan,
     )
