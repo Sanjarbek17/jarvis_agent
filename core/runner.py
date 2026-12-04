@@ -796,7 +796,7 @@ class Runner:
             if w and w_host == NODE_NAME:
                 if _pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", ""))):
                     adopted = True
-            elif w and IS_MAC and w_host in REMOTE_HOSTS:
+            elif w and w_host in REMOTE_HOSTS:          # any primary follows its workers on the other servers
                 with contextlib.suppress(Exception):
                     st = await remote.poll_remote_worker(w_host, t.ref, 0)
                     if st.get("known") and (st.get("alive") or _has_result(Path(w.get("log", "")))):

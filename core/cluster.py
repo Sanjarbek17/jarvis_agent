@@ -1,17 +1,21 @@
-"""3-tier Jarvis failover cluster (Mac -> Andijon -> Namangan), state sync, and server query client.
+"""3-tier Jarvis failover cluster, state sync, and server query client.
 
-Priority order:
+Priority order (tier_order()): by default
   1. mac      (Primary)
   2. andijon  (Failover 1)
   3. namangan (Failover 2)
+JARVIS_PRIMARY=namangan (same in every node's .env) makes it namangan -> andijon -> mac (ticket 757ea014).
 
 Split-brain prevention:
   - Only one node holds the active lease at a time.
-  - Standby nodes (Andijon / Namangan) only promote when higher-priority heartbeats expire (> LEASE_TTL)
-    AND the node itself confirms internet reachability (api.telegram.org).
-  - Before Mac (or Andijon during failback) starts Jarvis, acquire_before_start() waits for internet,
-    tells any reachable standby nodes to /cluster/yield (stopping their Jarvis + app tunnel cleanly),
-    and pulls any newer var/ state generated while Mac was offline.
+  - Standby servers only promote (node_agent supervisor) when every higher-priority node's heartbeat
+    expired (> LEASE_TTL) AND the server itself confirms internet reachability (api.telegram.org).
+    The Mac has no node agent: as a standby its Jarvis waits in wait_while_standby() instead.
+  - Before a node starts Jarvis, acquire_before_start() waits for internet, tells any running lower
+    node to /cluster/yield (stopping its Jarvis + app tunnel cleanly), and pulls the newest var/ state.
+  - The active node heartbeats and syncs state to every other server. A higher-priority server that comes
+    back while a node it can't reach (the Mac) holds Jarvis answers its heartbeats with need_yield+reclaim:
+    the holder hands its state back (hand_back()) and stops.
   - While running, heartbeat_loop() monitors wall-clock jumps (laptop sleep): if wake detects the
     lease window may have expired or a peer reports another active holder, it triggers shutdown so
     the supervisor cleanly runs failback via acquire_before_start().
@@ -38,7 +42,27 @@ from .paths import VAR
 
 log = logging.getLogger("jarvis.cluster")
 
-TIERS: dict[str, int] = {"mac": 1, "andijon": 2, "namangan": 3}
+DEFAULT_ORDER = ("mac", "andijon", "namangan")
+
+
+def tier_order() -> tuple[str, ...]:
+    """Priority order of the nodes, best first. JARVIS_PRIMARY (same value in every node's .env) picks
+    the node that normally runs Jarvis; the others keep their default order behind it, except that a
+    server primary puts the Mac last (it sleeps and has the least RAM), e.g. namangan, andijon, mac."""
+    primary = os.environ.get("JARVIS_PRIMARY", "").strip().lower()
+    if primary not in DEFAULT_ORDER or primary == "mac":
+        return DEFAULT_ORDER
+    rest = [n for n in DEFAULT_ORDER if n not in (primary, "mac")]
+    return (primary, *rest, "mac")
+
+
+def primary_node() -> str:
+    return tier_order()[0]
+
+
+def is_primary(node: str | None = None) -> bool:
+    return (node or NODE_NAME).lower() == primary_node()
+
 DEFAULT_URLS: dict[str, str] = {
     "andijon": "https://node-andijon.sanjarbek17.uz",
     "namangan": "https://node-namangan.sanjarbek17.uz",
@@ -94,7 +118,9 @@ def _is_excluded_state_file(rel: Path) -> bool:
 
 
 def tier_of(node: str | None = None) -> int:
-    return TIERS.get((node or NODE_NAME).lower(), 99)
+    order = tier_order()
+    n = (node or NODE_NAME).lower()
+    return order.index(n) + 1 if n in order else 99
 
 
 def cluster_token() -> str:
@@ -119,7 +145,22 @@ def lower_peers(node: str | None = None) -> list[tuple[str, str]]:
     """Server peers strictly lower priority than `node`."""
     my_tier = tier_of(node)
     urls = node_urls()
-    return [(n, urls[n]) for n in ("andijon", "namangan") if TIERS[n] > my_tier and n in urls]
+    return [(n, urls[n]) for n in tier_order() if tier_of(n) > my_tier and n in urls]
+
+
+def higher_peers(node: str | None = None) -> list[tuple[str, str]]:
+    """Server peers strictly higher priority than `node` (best first)."""
+    my_tier = tier_of(node)
+    urls = node_urls()
+    return [(n, urls[n]) for n in tier_order() if tier_of(n) < my_tier and n in urls]
+
+
+def other_peers(node: str | None = None) -> list[tuple[str, str]]:
+    """Every server peer but `node`: the active node heartbeats and syncs to all of them, so a returning
+    higher-priority node knows who holds Jarvis and has fresh state to take back."""
+    me = (node or NODE_NAME).lower()
+    urls = node_urls()
+    return [(n, urls[n]) for n in tier_order() if n != me and n in urls]
 
 
 def auth_headers() -> dict[str, str]:
@@ -160,6 +201,7 @@ def default_lease() -> dict:
         "state_ts": 0.0,
         "server_authored_ts": 0.0,
         "yield_until": 0.0,
+        "reclaim_at": 0.0,     # the primary is back and asked the (unreachable) lower holder to hand back
     }
 
 
@@ -507,7 +549,7 @@ async def push_heartbeat_and_state(client: httpx.AsyncClient, base_url: str, blo
 
 async def push_accounts_to_peers(client: httpx.AsyncClient | None = None) -> list[str]:
     """Push the local Antigravity account pool and active selection to reachable standby peers."""
-    peers = lower_peers(NODE_NAME)
+    peers = other_peers(NODE_NAME)
     if not peers or not cluster_token():
         return []
     from . import accounts
@@ -541,8 +583,8 @@ async def push_accounts_to_peers(client: httpx.AsyncClient | None = None) -> lis
 
 
 async def harvest_accounts_from_peers(client: httpx.AsyncClient | None = None) -> None:
-    """Fetch account pools from reachable lower-tier peers and merge into local store."""
-    peers = lower_peers(NODE_NAME)
+    """Fetch account pools from reachable standby peers and merge into local store."""
+    peers = other_peers(NODE_NAME)
     if not peers or not cluster_token():
         return
     from . import accounts
@@ -573,12 +615,14 @@ async def harvest_accounts_from_peers(client: httpx.AsyncClient | None = None) -
 
 
 async def acquire_before_start() -> str:
-    """Run before Jarvis connects to Telegram/appserver on primary (or higher-tier) start.
-    Returns the previous holder name if state was recovered from a failover node, else ''."""
+    """Run before Jarvis connects to Telegram/appserver whenever this node starts Jarvis.
+    Yields any running lower-priority node, then pulls the newest state from whichever peer has it
+    (a lower one that was covering for us, or a higher one that went down after syncing it to the others).
+    Returns the previous holder name if state was recovered from another node, else ''."""
     from . import accounts
 
     await asyncio.to_thread(accounts.reconcile_local, True)
-    peers = lower_peers(NODE_NAME)
+    peers = other_peers(NODE_NAME)
     if not peers or not cluster_token():
         return ""
     if IS_MAC:
@@ -588,9 +632,11 @@ async def acquire_before_start() -> str:
 
     headers = auth_headers()
     local_meta = load_local_meta()
-    local_ts = float(local_meta.get("last_active_ts") or 0.0)
+    local_ts = max(float(local_meta.get("last_active_ts") or 0.0), float(local_meta.get("state_ts") or 0.0),
+                   float(load_lease().get("state_ts") or 0.0))      # state synced to us by the last holder
     best_url, best_name, best_ts, best_seq = "", "", local_ts, 0
     any_reachable = False
+    my_tier = tier_of()
 
     async with httpx.AsyncClient() as client:
         for attempt in range(3):
@@ -616,10 +662,13 @@ async def acquire_before_start() -> str:
             st = statuses.get(name)
             if not st:
                 continue
-            if st.get("jarvis_running") or st.get("active_holder") == name:
+            if (st.get("primary") or primary_node()) != primary_node():
+                log.error("cluster: %s says the primary is %s but this node says %s: set the same "
+                          "JARVIS_PRIMARY in every node's .env", name, st.get("primary"), primary_node())
+            if tier_of(name) > my_tier and (st.get("jarvis_running") or st.get("active_holder") == name):
                 try:
                     yr = await client.post(f"{url}/cluster/yield",
-                                           json={"requester": NODE_NAME, "tier": tier_of()},
+                                           json={"requester": NODE_NAME, "tier": my_tier},
                                            headers=headers, timeout=30.0)
                     yr.raise_for_status()
                     ydata = yr.json()
@@ -661,6 +710,69 @@ async def acquire_before_start() -> str:
         save_local_meta({"last_active_ts": now, "seq": seq, "last_sync_sha": local_meta.get("last_sync_sha", "") if not best_url else ""})
 
     return best_name
+
+
+STANDBY_NAME = "cluster_standby"     # var/state/<this>: the Mac's Jarvis is waiting as a standby (watchdog.sh skips it)
+STANDBY_POLL = 20
+STANDBY_PULL_EVERY = 300
+
+
+async def wait_while_standby(poll: float = STANDBY_POLL, clock: Callable[[], float] = time.time) -> str:
+    """The Mac has no node agent: when it isn't the primary, its Jarvis (started by launchd) waits here
+    until it is needed. It is needed when every higher-priority server is either unreachable, or reachable
+    but not running Jarvis for longer than the time it gets to start it (LEASE_TTL plus the stagger),
+    and the Mac itself is online. Meanwhile it pulls the active node's state every few minutes, so it
+    takes over with fresh boards and memory. Returns why it stopped waiting ('' = it's the primary)."""
+    if not IS_MAC or is_primary() or not cluster_token():
+        return ""
+    higher = higher_peers(NODE_NAME)
+    if not higher:
+        return ""
+    headers = auth_headers()
+    limit = LEASE_TTL + 45 * (tier_of() - 1)     # what a server of our tier would wait before promoting
+    down_since: float | None = None
+    last_pull = 0.0
+    standby_file = STATE / STANDBY_NAME
+    log.info("cluster: %s is the primary; the Mac's Jarvis waits as a standby", primary_node())
+    try:
+        async with httpx.AsyncClient() as client:
+            while True:
+                _write_json(standby_file, {"pid": os.getpid(), "at": clock(), "primary": primary_node()})
+                now = clock()
+                holder_url, holder_ts = "", 0.0
+                anyone_up = False
+                for name, url in higher:
+                    try:
+                        r = await client.get(f"{url}/cluster/status", headers=headers, timeout=REQUEST_TIMEOUT)
+                        r.raise_for_status()
+                        st = r.json()
+                    except Exception as e:
+                        log.debug("standby: status of %s failed: %s", name, _err_text(e))
+                        continue
+                    if st.get("jarvis_running"):
+                        anyone_up = True
+                        ts = float(st.get("server_authored_ts") or 0.0)
+                        if ts >= holder_ts:
+                            holder_url, holder_ts = url, ts
+                if anyone_up:
+                    down_since = None
+                    if holder_url and now - last_pull >= STANDBY_PULL_EVERY:
+                        last_pull = now
+                        with contextlib.suppress(Exception):
+                            sr = await client.get(f"{holder_url}/cluster/state", headers=headers, timeout=SYNC_TIMEOUT)
+                            sr.raise_for_status()
+                            meta = await asyncio.to_thread(unpack_state, sr.content)
+                            await pull_files_from(client, holder_url, headers)
+                            save_local_meta({**load_local_meta(), "state_ts": float(meta.get("ts") or holder_ts)})
+                else:
+                    down_since = down_since if down_since is not None else now
+                    if now - down_since >= limit and await check_internet():
+                        why = f"no higher-priority node has run Jarvis for {now - down_since:.0f}s"
+                        log.warning("cluster: Mac takes over (%s)", why)
+                        return why
+                await asyncio.sleep(poll)
+    finally:
+        standby_file.unlink(missing_ok=True)
 
 
 def _err_text(e: Exception) -> str:
@@ -731,9 +843,37 @@ async def _file_sync_loop(peers: list[tuple[str, str]]) -> None:
             await asyncio.sleep(90)
 
 
+async def hand_back(client: httpx.AsyncClient, name: str, url: str, seq: int) -> bool:
+    """Give a returning higher-priority node our final state and media, then release the lease so it
+    starts Jarvis at once (instead of waiting for our heartbeats to expire)."""
+    headers = auth_headers()
+    ok = True
+    try:
+        blob, _ = await asyncio.to_thread(pack_state, seq + 1, time.time())
+        sr = await client.post(f"{url}/cluster/sync", content=blob,
+                               headers={**headers, "Content-Type": "application/gzip",
+                                        "X-Cluster-Holder": NODE_NAME, "X-Cluster-Tier": str(tier_of())},
+                               timeout=SYNC_TIMEOUT)
+        sr.raise_for_status()
+        for _ in range(10):                      # media can be big: bounded, the rest trickles later
+            if not await sync_files_to(client, url, headers, max_chunks=4):
+                break
+    except Exception as e:
+        ok = False
+        log.warning("cluster: final state hand-back to %s failed: %s", name, _err_text(e))
+    with contextlib.suppress(Exception):
+        await client.post(f"{url}/cluster/heartbeat",
+                          json={"holder": NODE_NAME, "tier": tier_of(), "ts": time.time(), "released": True},
+                          headers=headers, timeout=REQUEST_TIMEOUT)
+    log.info("cluster: handed Jarvis back to %s (state %s)", name, "sent" if ok else "NOT sent")
+    return ok
+
+
 async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> None:
-    """Keep standby peers updated with lightweight heartbeats and detect Mac sleep / yield."""
-    peers = lower_peers(NODE_NAME)
+    """Keep every other server updated with lightweight heartbeats and detect Mac sleep / yield.
+    A higher-priority node that comes back answers our heartbeat with need_yield + reclaim: we then
+    hand it our latest state and release the lease before stopping, so it starts with nothing lost."""
+    peers = other_peers(NODE_NAME)
     if not peers or not cluster_token():
         return
     last_confirmed_hb = time.time()
@@ -774,10 +914,19 @@ async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> Non
                 any_ok = False
                 for name, res, err in results:
                     if err is not None:
-                        log.warning("cluster heartbeat to %s failed: %s", name, _err_text(err))
+                        # a higher-priority node is down (that's why we hold Jarvis): not worth a warning each time
+                        (log.debug if tier_of(name) < tier_of() else log.warning)(
+                            "cluster heartbeat to %s failed: %s", name, _err_text(err))
                         continue
                     if res and res.get("need_yield"):
                         holder = res.get("active_holder") or name
+                        if res.get("reclaim"):
+                            state_sync_task.cancel()      # no later push may re-claim the lease we release
+                            file_sync_task.cancel()
+                            url = dict(peers)[name]
+                            await hand_back(client, name, url, seq)
+                            await on_lease_lost(f"{holder} (higher priority) is back; handed it our state")
+                            return
                         await on_lease_lost(f"failover node {holder} is currently active; yielding for clean handback")
                         return
                     any_ok = True

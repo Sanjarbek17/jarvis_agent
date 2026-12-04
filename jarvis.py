@@ -1302,6 +1302,7 @@ async def main():
         log.error("another Jarvis still holds the lock after waiting; exiting so it keeps running")
         return
     log.info("single-instance lock held (node=%s)", NODE_NAME)
+    standby_end = await cluster.wait_while_standby()   # a server is the primary: wait until it's gone (ticket 757ea014)
     recovered_from = await cluster.acquire_before_start()
     accounts.apply_claude_token()
     tools.hooks.send_photo = send_photo
@@ -1350,8 +1351,10 @@ async def main():
     log.info("Jarvis is up on %s as @%s", NODE_NAME, me.username)
     if recovered_from:
         online_msg = f"🟢 Jarvis is back online on {NODE_NAME.capitalize()} (state synced from {recovered_from.capitalize()})."
-    elif not IS_MAC:
-        online_msg = f"🟡 Jarvis failed over to {NODE_NAME.capitalize()} (Primary offline). Call me, message me, or /status."
+    elif not cluster.is_primary():
+        why = f" ({standby_end})" if standby_end else ""
+        online_msg = (f"🟡 Jarvis failed over to {NODE_NAME.capitalize()} ({cluster.primary_node().capitalize()}, "
+                      f"the primary, is offline{why}). Call me, message me, or /status.")
     else:
         online_msg = "🟢 Jarvis is online. Call me, message me, or /status."
     await tg.send_message(OWNER_ID, online_msg, silent=True)

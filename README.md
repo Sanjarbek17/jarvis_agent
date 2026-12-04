@@ -307,6 +307,15 @@ Jarvis requires configuration via `.env` and `config/projects.json`.
    - `GEMINI_API_KEY` (Voice transcription, Gemini Live TTS, and embeddings)
    - `APP_TOKEN` (Shared secret for Android App / Web Portal)
    - `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` (Optional: Google Workspace)
+   - `JARVIS_PRIMARY` (Optional, failover cluster): the node that normally runs Jarvis — `mac` (default),
+     `namangan` or `andijon`. Set the **same value in every node's `.env`**. With `namangan` the order is
+     Namangan → Andijon → Mac: Namangan's node agent starts Jarvis, and the Mac's Jarvis (still run by
+     launchd) waits as a warm standby (`cluster.wait_while_standby`, pulls state every 5 min) and only
+     takes over once both servers are gone. When Namangan comes back it asks the Mac, through the Mac's
+     heartbeats, to hand its state back and stop. To switch: put the new code on all three nodes, set
+     the variable everywhere, restart both node agents (`systemctl --user restart jarvis-node`), then
+     `scripts/restart_when_idle.sh` on the Mac. While a server runs Jarvis, Mac-only tools (screen,
+     guard, real Chrome, Mac worker) are off and the live board is the server's `boards.db`.
 
 2. **Project Registry (`config/projects.json`)**:
    Copy `config/projects.json.example` to `config/projects.json` to configure managed repositories:

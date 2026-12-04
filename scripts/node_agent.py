@@ -1,4 +1,4 @@
-"""Always-on Node Agent + 3-tier failover supervisor for Andijon / Namangan.
+"""Always-on Node Agent + 3-tier failover supervisor for Andijon / Namangan (order: cluster.tier_order()).
 
 Runs on 127.0.0.1:8780 behind Cloudflare Tunnel (`node-<name>.sanjarbek17.uz`),
 independent of the standby `jarvis.service` daemon:
@@ -343,11 +343,41 @@ class ClusterOps:
             return False
 
 
+async def _promote(ops: ClusterOps, node: str, now: float, why: str, reclaim_from: list[str] = ()) -> str:
+    if not await ops.check_internet():
+        return "no-internet"
+    if not ops.has_session():
+        log.warning("cannot promote %s: Telethon session %s.session missing (run scripts/mint_node_sessions.py from Mac)", node, SESSION)
+        return "missing-session"
+    for url in reclaim_from:                      # only once we know we can really start
+        log.info("%s reclaiming active duty from a lower-priority node", node)
+        await ops.yield_and_pull_peer(url)
+    log.warning("promoting %s -> starting jarvis.service (%s)", node, why)
+    if ops.start_jarvis():
+        lease = cluster.load_lease()
+        lease["active_holder"] = node
+        lease["last_seen"][node] = now
+        lease["server_authored_ts"] = now
+        lease["reclaim_at"] = 0.0
+        cluster.save_lease(lease)
+        return "promoted"
+    return "start-failed"
+
+
 async def supervisor_tick(ops: ClusterOps) -> str:
-    """Single failover decision pass. Returns action taken for observability/tests."""
+    """Single failover decision pass. Returns action taken for observability/tests.
+
+    The order comes from cluster.tier_order() (JARVIS_PRIMARY). The primary server starts Jarvis
+    whenever it isn't running (acquire_before_start then yields whoever covered for it); a node it
+    can't reach directly (the Mac) is first asked to hand back through its heartbeats (reclaim).
+    A standby server starts Jarvis only once every higher-priority node is gone: no fresh heartbeat
+    here or at any peer, not running at a reachable higher peer, plus a stagger per tier."""
     node = ops.node_name.lower()
+    order = cluster.tier_order()
     if node == "mac":
-        return "primary-noop"
+        return "mac-noop"                 # the Mac has no node agent; its Jarvis waits in cluster.wait_while_standby()
+    if node not in order:
+        return "unknown-node"
 
     lease = cluster.load_lease()
     now = ops.now()
@@ -355,6 +385,7 @@ async def supervisor_tick(ops: ClusterOps) -> str:
     if ops.is_jarvis_running():
         lease["active_holder"] = node
         lease["server_authored_ts"] = max(float(lease.get("server_authored_ts") or 0.0), now)
+        lease["reclaim_at"] = 0.0
         cluster.save_lease(lease)
         return "holding-active"
 
@@ -362,85 +393,52 @@ async def supervisor_tick(ops: ClusterOps) -> str:
         return "yield-cooldown"
 
     last_seen = lease.get("last_seen", {})
-    mac_seen = float(last_seen.get("mac") or 0.0)
-    andijon_seen = float(last_seen.get("andijon") or 0.0)
     urls = cluster.node_urls()
+    my_tier = cluster.tier_of(node)
+    higher = list(order[:my_tier - 1])
 
-    if node == "andijon":
-        if mac_seen == 0.0 and (now - ops.started_at) < BOOT_GRACE:
-            return "boot-grace"
-        if mac_seen > 0.0 and (now - mac_seen) <= cluster.LEASE_TTL:
-            return "mac-healthy"
+    if not higher:                                    # the primary
+        holder = str(lease.get("active_holder") or "")
+        held = float(last_seen.get(holder) or 0.0) if holder else 0.0
+        if holder and holder != node and holder not in urls and held and now - held <= cluster.LEASE_TTL:
+            if not float(lease.get("reclaim_at") or 0.0):
+                lease["reclaim_at"] = now
+                cluster.save_lease(lease)
+                log.info("primary %s is back: asking %s to hand Jarvis back", node, holder)
+            return "reclaiming"
+        return await _promote(ops, node, now, "primary")
 
-        if not await ops.check_internet():
-            return "no-internet"
-        if not ops.has_session():
-            log.warning("cannot promote %s: Telethon session %s.session missing (run scripts/mint_node_sessions.py from Mac)", node, SESSION)
-            return "missing-session"
+    extra = NAMANGAN_EXTRA_WAIT * (my_tier - 2)       # tier 2 waits LEASE_TTL, tier 3 a bit longer
+    if all(not float(last_seen.get(h) or 0.0) for h in higher) and (now - ops.started_at) < BOOT_GRACE:
+        return "boot-grace"
+    for h in higher:
+        seen = float(last_seen.get(h) or 0.0)
+        if seen and now - seen <= cluster.LEASE_TTL + extra:
+            return f"wait-{h}"
 
-        # Before promoting Andijon, ask Namangan if it knows Mac is alive or holds newer state
-        nam_url = urls.get("namangan", "")
-        if nam_url:
-            st = await ops.fetch_peer_status(nam_url)
-            if st:
-                mac_age = (st.get("ages") or {}).get("mac")
-                if mac_age is not None and mac_age <= cluster.LEASE_TTL:
-                    return "mac-healthy-on-peer"
-                if st.get("jarvis_running") or st.get("active_holder") == "namangan":
-                    log.info("andijon reclaiming active duty from namangan")
-                    await ops.yield_and_pull_peer(nam_url)
+    lower_active: list[str] = []
+    for peer in order:
+        if peer == node or peer not in urls:
+            continue
+        st = await ops.fetch_peer_status(urls[peer])
+        if not st:
+            continue
+        ages = st.get("ages") or {}
+        for h in higher:
+            age = ages.get(h)
+            if age is not None and age <= cluster.LEASE_TTL + extra:
+                return f"wait-{h}-peer"
+        running_there = st.get("jarvis_running") or st.get("active_holder") == peer
+        if cluster.tier_of(peer) < my_tier:
+            if running_there:
+                return f"{peer}-active-on-peer"
+            if now >= float(st.get("yield_until") or 0.0) and \
+                    (now - ops.started_at) < (BOOT_GRACE + cluster.LEASE_TTL + extra):
+                return f"defer-to-{peer}"     # it's healthy and may promote itself; give it a window
+        elif running_there:
+            lower_active.append(urls[peer])
 
-        log.warning("promoting %s -> starting jarvis.service (mac expired)", node)
-        if ops.start_jarvis():
-            lease = cluster.load_lease()
-            lease["active_holder"] = node
-            lease["last_seen"][node] = now
-            lease["server_authored_ts"] = now
-            cluster.save_lease(lease)
-            return "promoted"
-        return "start-failed"
-
-    if node == "namangan":
-        if mac_seen == 0.0 and andijon_seen == 0.0 and (now - ops.started_at) < BOOT_GRACE:
-            return "boot-grace"
-        if mac_seen > 0.0 and (now - mac_seen) <= (cluster.LEASE_TTL + NAMANGAN_EXTRA_WAIT):
-            return "wait-tier1"
-        if andijon_seen > 0.0 and (now - andijon_seen) <= cluster.LEASE_TTL:
-            return "andijon-healthy"
-
-        # Probe Andijon directly before promoting Tier 3 so we never race with Tier 2
-        and_url = urls.get("andijon", "")
-        if and_url:
-            st = await ops.fetch_peer_status(and_url)
-            if st:
-                ages = st.get("ages") or {}
-                mac_age = ages.get("mac")
-                if mac_age is not None and mac_age <= (cluster.LEASE_TTL + NAMANGAN_EXTRA_WAIT):
-                    return "wait-tier1-peer"
-                if st.get("jarvis_running") or st.get("active_holder") == "andijon":
-                    return "andijon-active-on-peer"
-                if now >= float(st.get("yield_until") or 0.0):
-                    # Andijon node agent is healthy and eligible to promote itself; give it another window
-                    if (now - ops.started_at) < (BOOT_GRACE + cluster.LEASE_TTL + NAMANGAN_EXTRA_WAIT):
-                        return "defer-to-tier2"
-
-        if not await ops.check_internet():
-            return "no-internet"
-        if not ops.has_session():
-            log.warning("cannot promote %s: Telethon session %s.session missing (run scripts/mint_node_sessions.py from Mac)", node, SESSION)
-            return "missing-session"
-
-        log.warning("promoting %s -> starting jarvis.service (mac + andijon unavailable)", node)
-        if ops.start_jarvis():
-            lease = cluster.load_lease()
-            lease["active_holder"] = node
-            lease["last_seen"][node] = now
-            lease["server_authored_ts"] = now
-            cluster.save_lease(lease)
-            return "promoted"
-        return "start-failed"
-
-    return "unknown-node"
+    return await _promote(ops, node, now, f"{', '.join(higher)} unavailable", lower_active)
 
 
 def _safe_dev_path(rel: str) -> Path:
@@ -802,6 +800,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             "ok": True,
             "node": runtime.node_name,
             "tier": cluster.tier_of(runtime.node_name),
+            "primary": cluster.primary_node(),
             "jarvis_running": runtime.is_jarvis_running(),
             "active_holder": lease.get("active_holder", ""),
             "last_seen": last_seen,
@@ -822,10 +821,22 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         lease = cluster.load_lease()
         now = runtime.now()
 
-        if holder in lease["last_seen"]:
+        if data.get("released") and holder:
+            # a lower node handed Jarvis back to us (cluster.hand_back): its lease ends now
+            lease["last_seen"][holder] = 0.0
+            if lease.get("active_holder") == holder:
+                lease["active_holder"] = ""
+            cluster.save_lease(lease)
+            return JSONResponse({"ok": True, "need_yield": False, "active_holder": lease["active_holder"]})
+
+        if holder:
             lease["last_seen"][holder] = now
-        elif holder:
-            lease["last_seen"][holder] = now
+
+        # We're the higher-priority node back from an outage and want Jarvis back (supervisor set reclaim_at):
+        # tell the lower holder to hand us its state and stop.
+        if float(lease.get("reclaim_at") or 0.0) and holder_tier > my_tier and holder != runtime.node_name:
+            cluster.save_lease(lease)
+            return JSONResponse({"ok": True, "need_yield": True, "reclaim": True, "active_holder": runtime.node_name})
 
         # If this node currently has Jarvis running and a peer starts heartbeating without yielding first,
         # tell the caller `need_yield` so it safely disconnects, yields us, and pulls state via acquire_before_start().
@@ -1027,11 +1038,13 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
                 now = runtime.now()
                 if now - last_summary >= 900:
                     lease = cluster.load_lease()
-                    mac_seen = float(lease.get("last_seen", {}).get("mac") or 0.0)
-                    mac_age = f"{now - mac_seen:.0f}s" if mac_seen else "never"
+                    seen = lease.get("last_seen", {})
+                    ages = " ".join(f"{n}={now - float(seen[n]):.0f}s" if seen.get(n) else f"{n}=never"
+                                    for n in cluster.tier_order() if n != runtime.node_name)
                     log.info(
-                        "supervisor heartbeat summary: node=%s action=%s holder=%s mac_age=%s seq=%s",
-                        runtime.node_name, action, lease.get("active_holder", ""), mac_age, lease.get("state_seq", 0),
+                        "supervisor heartbeat summary: node=%s primary=%s action=%s holder=%s ages[%s] seq=%s",
+                        runtime.node_name, cluster.primary_node(), action, lease.get("active_holder", ""), ages,
+                        lease.get("state_seq", 0),
                     )
                     last_summary = now
             except asyncio.CancelledError:
