@@ -1,5 +1,6 @@
 """Ticket 50b087e6: the Jarvis app updates itself from the newest published APK."""
 import hashlib
+from pathlib import Path
 import json
 
 import pytest
@@ -81,3 +82,48 @@ def test_publish_script(tmp_path, monkeypatch):
         publish_app.publish(apk)
     monkeypatch.setattr(appserver, "RELEASES", tmp_path / "rel")
     assert appserver.latest_release()["version_name"] == "0.6"
+
+
+def test_publish_on_the_mac_goes_to_the_node_running_jarvis(tmp_path, monkeypatch, capsys):
+    """Ticket 14b8850d: published on the standby Mac, the release only reached the Mac's own copy; the phones ask
+    the node running Jarvis. Now the APK goes there and is published by that node's publish_app.py."""
+    import base64
+    import subprocess
+    import sys
+    sys.path.insert(0, "scripts")
+    import node_agent
+    import publish_app
+    apk = tmp_path / "app-release.apk"
+    apk.write_bytes(b"PK-signed-on-the-mac")
+    sent = {}
+
+    def post(url, path, data, timeout=60):
+        sent.update(url=url, path=path, data=data)
+        ran = {}
+
+        def run(argv, **kw):                         # the node agent runs publish_app.py there, never relaying again
+            ran.update(argv=argv, env=kw["env"], data=Path(argv[2]).read_bytes())
+            return subprocess.CompletedProcess(argv, 0, "Published Jarvis App 0.42 (42)\n", "")
+        monkeypatch.setattr(node_agent.subprocess, "run", run)
+        res = node_agent.publish_relayed(data)
+        sent["ran"] = ran
+        return res
+    monkeypatch.setattr(publish_app.relay, "post", post)
+    assert publish_app.publish_there("https://node-namangan", apk, "window switcher") == 0
+    assert sent["path"] == "/relay/app_release" and base64.b64decode(sent["data"]["b64"]) == b"PK-signed-on-the-mac"
+    assert sent["ran"]["data"] == b"PK-signed-on-the-mac" and sent["ran"]["argv"][3] == "window switcher"
+    assert sent["ran"]["env"]["JARVIS_NO_RELAY"] == "1"
+    assert "Published Jarvis App 0.42" in capsys.readouterr().out
+    assert not node_agent.publish_relayed({"b64": "!!"})["ok"]
+
+
+def test_aapt_is_found_on_a_linux_server_too(tmp_path, monkeypatch):
+    import sys
+    sys.path.insert(0, "scripts")
+    import publish_app
+    tool = tmp_path / "Sdk" / "build-tools" / "35.0.0" / "aapt"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("#!/bin/sh\necho \"package: name='com.sanjar.jarvis' versionCode='42' versionName='0.42'\"\n")
+    tool.chmod(0o755)
+    monkeypatch.setattr(publish_app, "SDKS", [tmp_path / "nope", tmp_path / "Sdk"])
+    assert publish_app.apk_version(tmp_path / "x.apk") == (42, "0.42", "com.sanjar.jarvis")
