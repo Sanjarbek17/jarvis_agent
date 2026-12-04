@@ -805,6 +805,36 @@ def claude_cli() -> str:
     return ""
 
 
+CLAUDE_TOKEN_FILE = STATE / "claude_token.json"   # synced to every node with the rest of var/state
+CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def save_claude_token(token: str) -> None:
+    """Save the long-lived token from `claude setup-token` (shared by all nodes) and use it here."""
+    token = token.strip()
+    if not token.startswith("sk-ant-"):
+        raise ValueError("not a Claude token (expected it to start with sk-ant-)")
+    _write_json_0600(CLAUDE_TOKEN_FILE, {"token": token, "saved_at": time.time()})
+    apply_claude_token()
+
+
+def apply_claude_token() -> bool:
+    """Off the Mac, put the shared Claude token into this process's environment, so every `claude`
+    Jarvis starts (all inherit os.environ) is logged in without a separate login per server.
+    A copied normal login would break on the other machines the first time one of them refreshes
+    it; the setup-token one doesn't refresh. The Mac keeps its own claude.ai login."""
+    if IS_MAC:
+        return False
+    with contextlib.suppress(OSError):
+        os.chmod(CLAUDE_TOKEN_FILE, 0o600)   # cluster sync writes files with default permissions
+    token = str(_read_json(CLAUDE_TOKEN_FILE, {}).get("token") or "").strip()
+    if not token or os.environ.get(CLAUDE_TOKEN_ENV) == token:
+        return False
+    os.environ[CLAUDE_TOKEN_ENV] = token
+    log.info("Claude token applied from %s", CLAUDE_TOKEN_FILE.name)
+    return True
+
+
 def claude_fallback_enabled() -> bool:
     """True if falling back to Claude when all Antigravity accounts hit quota is enabled & available."""
     raw = os.environ.get("JARVIS_CLAUDE_FALLBACK", "1").strip().lower()
