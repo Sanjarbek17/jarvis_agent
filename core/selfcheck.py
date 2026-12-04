@@ -22,7 +22,7 @@ from typing import Awaitable, Callable
 
 from . import board, ramguard
 from . import runner as runner_mod
-from .config import STATE
+from .config import STATE, project_stopped
 
 log = logging.getLogger("jarvis.selfcheck")
 EVERY = 15 * 60
@@ -44,8 +44,9 @@ Act on them yourself with your tools, following Sanjar's standing rule: never as
   have the worker create a new one; never repeat a secret's value. Leave it for him only if it truly
   can't be found or created: money, his own password, a code sent to his phone, publishing in his
   name, or merging to main.
-- Failed: look with worker_progress. If the cause was passing (a restart, a usage or rate limit, the
-  network), queue it again with queue_ticket; otherwise leave it and say why in one line.
+- Failed: the runner already queues again by itself what failed for a passing reason (a restart, a usage
+  or rate limit, the network) and tells him the rest. Look with worker_progress: queue it again with
+  queue_ticket only if you can see the cause is gone now; otherwise say in one line what blocks it.
 - Working with no live worker: its worker is gone; queue it again with queue_ticket.
 - A Due ticket that hasn't started: make sure it's queued (Due tickets go first).
 Before leaving anything for him, check memory / recall and the recent chat: if he already answered or
@@ -92,10 +93,14 @@ async def gather(runner, runner_alive: Callable[[], bool]) -> tuple[list[str], l
         items.append(("runner-stale", f"the runner's loop hasn't ticked for {age / 60:.0f} min (its watchdog "
                                       "restarts Jarvis at 20 min)"))
     for t in await board.with_jarvis("Needs me"):
+        if project_stopped(t.project):
+            continue                  # the runner closes a stopped project's tickets
         age = board.asked_ago(getattr(t, "edited", ""))
         items.append((f"needs:{t.ref}", f"Needs me{f' (asked {age} ago)' if age else ''}: {t.ref} [{t.project}] "
                                         f"{t.title} — {t.note[:300]}"))
     for t in await board.with_jarvis("Failed"):
+        if project_stopped(t.project):
+            continue
         items.append((f"failed:{t.ref}", f"Failed: {t.ref} [{t.project}] {t.title} — {t.note[:200]}"))
     for t in await board.with_jarvis("Working"):
         if t.ref not in live:

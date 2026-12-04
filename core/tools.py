@@ -17,7 +17,9 @@ import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
 from . import board, cluster, coremem, grants, memory, origin, remote
-from .config import DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, reload_projects
+from . import runner as runner_mod
+from .config import (DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
+                     set_project_stopped)
 from .mac import MacWorker, run_quick
 
 log = logging.getLogger("jarvis.tools")
@@ -188,6 +190,8 @@ def make_server(source: str) -> MCPServer:
         Sanjar actually said. For a ticket that already exists on the board, use queue_ticket."""
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
+        if why := project_stopped(project):
+            return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
         o = origin.from_ctx(ctx)
         t = await board.add_ticket(project, task, my_words, origin.label(o, source))
         origin.set(t.ref, o)              # its result goes back where he asked (the app chat or Telegram)
@@ -204,6 +208,8 @@ def make_server(source: str) -> MCPServer:
             return (f"{len(found)} open tickets match {ticket!r}" +
                     ("".join(f"\n- {t.ref} {t.title}" for t in found[:10]) if found else ". Try other words."))
         t = found[0]
+        if why := project_stopped(project):
+            return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
         if t.jarvis in ("Queued", "Working"):
             return f"{t.ref} is already {t.jarvis}: {t.title}"
         o = origin.from_ctx(ctx)
@@ -307,6 +313,39 @@ def make_server(source: str) -> MCPServer:
             return f"The {project} worker had already finished."
         return ("Stopped " + ", ".join(f"{c.ref} [{c.project}] ({c.title})" for c in cards)
                 + "; " + ("that ticket is" if len(cards) == 1 else "those tickets are") + " off the queue.")
+
+    def _project_name(name: str) -> str | None:
+        reload_projects()
+        return next((p for p in PROJECTS if p.lower() == name.strip().lower()), None)
+
+    @server.tool()
+    async def stop_project(project: str, reason: str) -> str:
+        """Stop a whole project Sanjar is done with or has paused (e.g. "stop the apartment search"): its
+        running workers stop, its open tickets (Queued, Needs me, Failed) leave Jarvis's queue so they don't
+        sit on the board, and no ticket of it starts until resume_project. Nothing is deleted. reason: his words."""
+        name = _project_name(project)
+        if not name:
+            return f"Unknown project {project!r}. Known: {', '.join(PROJECTS)}"
+        why = f"{time.strftime('%Y-%m-%d')}: {reason or 'Sanjar stopped it'}"
+        set_project_stopped(name, why)
+        stopped = await hooks.runner.stop_and_wait(name, f"the project is stopped ({why})") if hooks.runner.targets(name) else []
+        closed = await runner_mod.close_project_tickets(name, why)
+        refs = [t.ref for t in stopped] + [t.ref for t in closed]
+        return (f"{name} is stopped. " + (f"Took {len(refs)} ticket(s) off the queue: {', '.join(refs)}."
+                                          if refs else "It had no open tickets.")
+                + " Its own autopilot (if it has one) isn't touched by this; switch that off as its notes say.")
+
+    @server.tool()
+    async def resume_project(project: str) -> str:
+        """Undo stop_project: tickets of this project can be queued and started again (re-queue the ones
+        he wants with queue_ticket; stop_project took them off the queue)."""
+        name = _project_name(project)
+        if not name:
+            return f"Unknown project {project!r}. Known: {', '.join(PROJECTS)}"
+        if not project_stopped(name):
+            return f"{name} isn't stopped."
+        set_project_stopped(name, None)
+        return f"{name} is active again; queue the tickets he wants with queue_ticket."
 
     @server.tool()
     async def unqueue_ticket(ticket_ref: str, reason: str) -> str:

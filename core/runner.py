@@ -25,7 +25,7 @@ from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard,
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from .config import (rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
-                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_dirs, project_host, projects_version, reload_projects,
+                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_dirs, project_host, project_stopped, projects_version, reload_projects,
                      AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE)
 
 log = logging.getLogger("jarvis.runner")
@@ -116,6 +116,24 @@ RESTART_PENDING = VAR / "restart_pending"   # restart_when_idle.sh is waiting: s
 REQUEUE_AFTER = STATE / "requeue_after.json"   # {"ref": [refs]}: queue those again once "ref" has started
 AUTO_ANSWERS = STATE / "auto_answers.json"   # ticket ref -> how many questions Jarvis answered itself
 STUCK_TOLD = STATE / "stuck_told.json"   # ticket ref -> when Sanjar was last told it's stuck
+# A failure whose cause passes by itself (ticket 01bca363: a failed ticket sat on the board for hours because
+# only the chat brain could re-queue it, and it may just say nothing): queued again by the runner itself,
+# up to MAX_RETRIES times, the next start at least RETRY_GAP later. Any other failure is told to Sanjar at once.
+RETRIED = STATE / "auto_retried.json"     # ref -> times its failure was queued again by itself
+MAX_RETRIES = 2
+RETRY_GAP = 5 * 60
+_PASSING = (
+    ("Jarvis restarted or the worker was killed", re.compile(
+        r"Worker exited with code (-\d+|130|137|143)\b|terminated by signal|\bSIGTERM\b|\bSIGKILL\b", re.I)),
+    ("the Claude API was overloaded or rate limited", re.compile(
+        r"API Error:? *(5\d\d|429)|overloaded_error|\boverloaded\b|rate[_ ]limit(ed|_error)?\b|too many requests"
+        r"|internal server error|service unavailable|bad gateway|gateway time-?out", re.I)),
+    ("the network was down", re.compile(
+        r"connection (error|refused|reset|timed out|closed)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN"
+        r"|socket hang up|fetch failed|request timed out|network is unreachable|could not resolve host"
+        r"|temporary failure in name resolution|name or service not known|no route to host"
+        r"|ssh: connect to host|Connection closed by remote host|kex_exchange_identification", re.I)),
+)
 # Claude usage limit (ticket d23f4461): a worker stopped by it isn't Failed; it goes back to Queued and
 # continues once the limit resets. {"until": epoch, "refs": [paused refs], "told": epoch}
 USAGE_LIMIT = STATE / "usage_limit.json"
@@ -163,6 +181,14 @@ def blocked_question(result: str) -> str:
 
 # notify(ticket, kind, text, photos) — kind is "done", "failed" or "needs_me"
 Notify = Callable[[Ticket, str, str, list[Path]], Awaitable[None]]
+
+
+def passing_cause(result: str) -> str:
+    """Why a worker's failure will pass by itself (a restart, an overloaded or rate-limited API, the
+    network), or "" for a real failure that needs a look. Only the end of the result is read: that's
+    where the error is, while a long worker summary may just mention "network" somewhere."""
+    tail = (result or "").strip()[-500:]
+    return next((why for why, pat in _PASSING if pat.search(tail)), "")
 
 
 def _load_json(path: Path) -> dict:
@@ -731,6 +757,7 @@ class Runner:
         self._agy_probed = 0.0                          # last early-reset Antigravity probe during Claude fallback
         self._projects_ver = projects_version()
         self._sync_task: asyncio.Task | None = None
+        self.retry_at: dict[str, float] = {}           # ref -> not started again before this (monotonic)
 
     async def run_forever(self, recover: bool = True):
         """recover: at Jarvis's start (workers of the old process are gone). False when the self-check
@@ -750,6 +777,8 @@ class Runner:
             if time.monotonic() - self.last_sweep > SWEEP_EVERY:
                 self.last_sweep = time.monotonic()
                 try:
+                    await self._close_stopped()
+                    await self._retry_failed()
                     await self._sweep_stuck()
                     await close_chrome_of("mac", 30 * 60)      # pages the Mac worker opened for a step
                     await close_chrome_of("", 3 * 3600)        # and anything left over (ticket 3a61de45)
@@ -767,6 +796,8 @@ class Runner:
         live = {t.ref for t in self.current.values()}
         stuck = []
         for project in board.boards():
+            if project_stopped(project):
+                continue                      # its tickets were closed; nothing there is waiting on him
             for t in await board.in_progress(project):
                 if t.ref in live or t.jarvis in ("Queued", "Working"):
                     continue
@@ -781,6 +812,41 @@ class Runner:
         if stuck:
             STUCK_TOLD.write_text(json.dumps(told))
             await self.message(tgfmt.stuck([(t.ref, t.project, t.title, h, t.jarvis) for t, h in stuck[:15]]))
+
+    async def _close_stopped(self):
+        """A stopped project (projects.json "stopped") gets no workers, and its open tickets (Queued,
+        Needs me, Failed) are taken off Jarvis's queue, so they don't sit there for days (ticket 01bca363)."""
+        for project in board.boards():
+            why = project_stopped(project)
+            if not why:
+                continue
+            if self.targets(project):
+                await self.stop_and_wait(project, f"the project is stopped ({why})")
+            await close_project_tickets(project, why)
+
+    async def _retry_failed(self):
+        """Failed tickets on the board whose cause passes by itself (e.g. left from before this check, or
+        failed on another node) go back in the queue too, within the same MAX_RETRIES."""
+        for t in await board.with_jarvis("Failed"):
+            cause = passing_cause(t.note)
+            if cause and not project_stopped(t.project) and t.ref not in self.current:
+                await self._retry(t, cause, t.note)
+
+    async def _retry(self, card: Ticket, cause: str, result: str) -> bool:
+        """Queue a ticket again whose failure passes by itself. False: it was retried enough already."""
+        counts = _load_json(RETRIED)
+        n = counts.get(card.ref, 0) + 1
+        if n > MAX_RETRIES:
+            return False
+        counts[card.ref] = n
+        RETRIED.write_text(json.dumps(counts))
+        self.retry_at[card.ref] = time.monotonic() + RETRY_GAP
+        self.finished[card.ref] = time.monotonic()
+        await self._write(card, jarvis="Queued", note=f"queued again by itself ({n}/{MAX_RETRIES}): it failed because {cause}",
+                          log_lines=[f"Failed because {cause}: {result.strip()[-600:]}",
+                                     f"Queued again by itself ({n}/{MAX_RETRIES}); it starts in {RETRY_GAP // 60} min or later"])
+        log.info("%s: failed because %s, queued again (%d/%d)", card.ref, cause, n, MAX_RETRIES)
+        return True
 
     async def _recover(self):
         """Tickets left Working when Jarvis starts: their worker is gone. A result that couldn't be
@@ -995,6 +1061,10 @@ class Runner:
             if n and (n >= project_cap(t.project) or not can_parallel(t.project)):
                 continue
             if not board.startable(t):               # a follow-up waiting for its time or for another ticket
+                continue
+            if project_stopped(t.project):           # _close_stopped takes it off the queue
+                continue
+            if self.retry_at.get(t.ref, 0) > time.monotonic():   # queued again after a passing failure: not yet
                 continue
             if t.ref in self.finished:
                 # just finished (the board may still read as Queued for a moment); don't re-run it
@@ -1472,15 +1542,25 @@ class Runner:
         status, kind = ("Needs me", "needs_me") if question else ("Failed", "failed") if is_error else ("Done", "done")
         if question and await self._auto_answer(card, question, result):
             return
+        if status == "Failed":
+            cause = passing_cause(result)
+            if not cause and not await asyncio.to_thread(online):
+                cause = "the network was down"
+            if cause and await self._retry(card, cause, result):
+                return
+            tries = _load_json(RETRIED).get(card.ref, 0)
+            if cause and tries:
+                result += f"\n\nNote: it failed because {cause} and was already queued again {tries} time(s)."
         if status == "Done":
             grants.revoke(card.ref)          # a permission covers one ticket's work, not later ones
             await gitsync.auto_sync_project(card.project)
         await self._write(card, jarvis=status, note=question or result[-1900:],
                           stage="done" if status == "Done" else None, log_lines=[f"Jarvis {status}: {result[-1800:]}"])
         self.finished[card.ref] = time.monotonic()   # don't re-pick it while the board catches up
-        counts = _load_json(REQUEUED)
-        if counts.pop(card.ref, None) is not None:   # it finished: earlier restarts don't count any more
-            REQUEUED.write_text(json.dumps(counts))
+        for path in (REQUEUED, RETRIED) if status != "Failed" else (REQUEUED,):
+            counts = _load_json(path)
+            if counts.pop(card.ref, None) is not None:   # it finished: earlier restarts / retries don't count any more
+                path.write_text(json.dumps(counts))
         log.info("%s %s", card.ref, status)
         await self.notify(card, kind, question or result, photos)
 
@@ -1564,6 +1644,19 @@ class Runner:
             await board.append_log(card.page_id, [f"• {s}" for s in steps])
         except Exception:
             log.warning("couldn't update steps on %s", card.ref)
+
+
+async def close_project_tickets(project: str, why: str) -> list[Ticket]:
+    """Take a stopped project's open tickets (Queued, Needs me, Failed) off Jarvis's queue. They stay on the
+    board as they are (nothing is dropped), so queuing one again later is enough to go on."""
+    closed = []
+    for t in await board.all_tickets(project):
+        if t.jarvis in ("Queued", "Needs me", "Failed"):
+            await board.unqueue(t, f"closed: the project is stopped ({why}); queue it again if it's restarted")
+            closed.append(t)
+    if closed:
+        log.info("%s is stopped: took %s off the queue", project, ", ".join(t.ref for t in closed))
+    return closed
 
 
 def clear_limit_hold() -> None:

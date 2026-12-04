@@ -201,11 +201,37 @@ def project_dirs(project: str, folder: str = "") -> list[Path]:
     return [d for d in dirs if d.is_dir()] or [DEV]
 
 
+def project_stopped(project: str) -> str:
+    """Why this project is stopped ("" = it's active). projects.json "stopped": true or "<date: reason>"
+    (ticket 01bca363): Jarvis starts nothing for it and closes its open tickets, so its questions and
+    failures don't sit on the board for days."""
+    reload_projects()
+    v = PROJECTS.get(project, {}).get("stopped")
+    return (v.strip() or "stopped") if isinstance(v, str) else ("stopped" if v else "")
+
+
+def set_project_stopped(project: str, reason: str | None) -> None:
+    """Mark a project stopped (reason) or active again (None) in projects.json; it's reloaded at once."""
+    reload_projects()
+    data = json.loads(PROJECTS_FILE.read_text())
+    if project not in data:
+        raise KeyError(project)
+    if reason is None:
+        data[project].pop("stopped", None)
+    else:
+        data[project]["stopped"] = reason or "stopped"
+    tmp = PROJECTS_FILE.with_name(f".{PROJECTS_FILE.name}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    tmp.replace(PROJECTS_FILE)
+    reload_projects()
+
+
 def projects_text() -> str:
     reload_projects()
     lines = []
     for name, p in PROJECTS.items():
         board = "" if p.get("board") else ", no board"
         host = p.get("host") or "mac"
-        lines.append(f"- {name} [{host}]: {p['about']} (folders: {', '.join(p['folders']) or 'unknown'}{board})")
+        stopped = f" [STOPPED: {project_stopped(name)}]" if p.get("stopped") else ""
+        lines.append(f"- {name} [{host}]{stopped}: {p['about']} (folders: {', '.join(p['folders']) or 'unknown'}{board})")
     return "\n".join(lines)
