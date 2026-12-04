@@ -194,11 +194,28 @@ def test_relay_target_is_here_without_a_cluster_or_when_jarvis_runs_here(monkeyp
 
 
 def test_relay_target_is_the_server_running_jarvis(monkeypatch):
-    monkeypatch.setattr(relay, "_env", lambda: {"JARVIS_CLUSTER_TOKEN": "tok", "JARVIS_NODE_NAME": "mac"})
+    monkeypatch.setattr(relay, "_env", lambda: {"JARVIS_CLUSTER_TOKEN": "tok", "JARVIS_NODE_NAME": "mac", "JARVIS_PRIMARY": "namangan"})
     monkeypatch.setattr(relay, "runs_jarvis_here", lambda: False)
     monkeypatch.setattr(relay, "_cache", {"at": 0.0, "url": ""})
-    monkeypatch.setattr(relay, "_request", lambda url, tok, data=None, timeout=8: {"jarvis_running": "namangan" in url})
+    asked = []
+
+    def fake_req(url, tok, data=None, timeout=8):
+        asked.append(url)
+        return {"jarvis_running": "namangan" in url}
+
+    monkeypatch.setattr(relay, "_request", fake_req)
     assert relay.target() == "https://node-namangan.sanjarbek17.uz"
+    assert asked == ["https://node-namangan.sanjarbek17.uz/cluster/status"]
+
+
+def test_send_message_relays_when_active_jarvis_is_remote(monkeypatch):
+    from scripts import send_message as send_msg
+    monkeypatch.setattr(outbox, "jarvis_running", lambda: False)
+    monkeypatch.setattr(relay, "target", lambda: "http://namangan.test")
+    sent = []
+    monkeypatch.setattr(outbox, "send", lambda **kw: sent.append(kw) or {"ok": True, "message_id": 9})
+    assert send_msg.send_message(123, "hello") == 9
+    assert sent == [{"text": "hello", "to": 123, "wait": 60}]
 
 
 def test_standby_mark_counts_only_while_its_process_lives(tmp_path, monkeypatch):

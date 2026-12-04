@@ -19,6 +19,11 @@ from core.brain import Brain
 from scripts import mint_node_sessions, node_agent
 
 
+@pytest.fixture(autouse=True)
+def _default_primary(monkeypatch):
+    monkeypatch.delenv("JARVIS_PRIMARY", raising=False)
+
+
 def _patch_cluster_dirs(monkeypatch, tmp_path: Path, node: str = "mac"):
     var_dir = tmp_path / "var"
     state_dir = var_dir / "state"
