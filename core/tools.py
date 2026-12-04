@@ -16,7 +16,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, grants, maclink, memory, origin, remote
+from . import board, cluster, coremem, grants, localboard, maclink, memory, origin, remote
 from . import runner as runner_mod
 from .config import (DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
@@ -216,23 +216,29 @@ def make_server(source: str) -> MCPServer:
         return "Forgotten." if memory.forget(item_id.strip()) else f"No memory item {item_id}."
 
     @server.tool()
-    async def add_task(project: str, task: str, my_words: str, ctx: Context = None) -> str:
+    async def add_task(project: str, task: str, my_words: str, on_mac: bool = False, ctx: Context = None) -> str:
         """Put a NEW ticket on the project's own board, queued for Jarvis; a Claude Code
         worker will do it. project: a known project name. task: short title. my_words: what
-        Sanjar actually said. For a ticket that already exists on the board, use queue_ticket."""
+        Sanjar actually said. on_mac=True: only the Mac can do it (an APK signed with the key that
+        stays on the Mac, Xcode, the real Mac, his Chrome logins) though the project's tickets run on a
+        server; it then waits for the Mac instead of running elsewhere. For a ticket that already
+        exists on the board, use queue_ticket."""
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
         if why := project_stopped(project):
             return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
         o = origin.from_ctx(ctx)
-        t = await board.add_ticket(project, task, my_words, origin.label(o, source))
+        t = await board.add_ticket(project, task, my_words, origin.label(o, source), host="mac" if on_mac else "")
         origin.set(t.ref, o)              # its result goes back where he asked (the app chat or Telegram)
-        return f"Added ticket {t.ref} to the {project} board and queued it: {task}" + _followed(o, project)
+        return (f"Added ticket {t.ref} to the {project} board and queued it" + (" for the Mac" if on_mac else "")
+                + f": {task}" + _followed(o, project))
 
     @server.tool()
-    async def queue_ticket(project: str, ticket: str, ctx: Context = None) -> str:
+    async def queue_ticket(project: str, ticket: str, on_mac: bool = False, ctx: Context = None) -> str:
         """Hand an EXISTING ticket on the project's board to Jarvis (sets its Jarvis column to Queued).
-        ticket: words from its title, or its ref. Returns the matches if it's ambiguous."""
+        ticket: words from its title, or its ref. Returns the matches if it's ambiguous.
+        on_mac=True: run it on the Mac worker only (see add_task), e.g. one that ran on a server but
+        needs the Mac's signing key."""
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
         found = await board.find_open(project, ticket)
@@ -245,9 +251,13 @@ def make_server(source: str) -> MCPServer:
         if t.jarvis in ("Queued", "Working"):
             return f"{t.ref} is already {t.jarvis}: {t.title}"
         o = origin.from_ctx(ctx)
+        if on_mac:
+            if not localboard.is_local(project):
+                return f"{project}'s board isn't on the Mac, so its tickets can't be sent to the Mac one by one."
+            localboard.set_fields(t.ref, host="mac")
         await board.update(t, jarvis="Queued", note=f"queued from {origin.label(o, source)}")
         origin.set(t.ref, o)
-        return f"Queued {t.ref}: {t.title}" + _followed(o, project)
+        return f"Queued {t.ref}" + (" for the Mac" if on_mac else "") + f": {t.title}" + _followed(o, project)
 
     @server.tool()
     async def move_chat(project: str, when_created: bool = False, ctx: Context = None) -> str:

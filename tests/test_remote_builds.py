@@ -190,6 +190,7 @@ def test_runner_executes_remote_worker_and_skips_mac_ramguard(tmp_path, monkeypa
         monkeypatch.setattr(runner, "NODE_NAME", "mac")
         monkeypatch.setattr(runner, "IS_MAC", True)
         monkeypatch.setattr(runner, "project_host", lambda p: "namangan" if p == "Taxi App" else "mac")
+        monkeypatch.setattr(board, "project_host", lambda p: "namangan" if p == "Taxi App" else "mac")
         monkeypatch.setattr(runner, "PROJECTS", {"Taxi App": {"folders": ["side_project/taxi_app"], "host": "namangan"}})
 
         # Even if Mac RAM is exhausted, remote Namangan build must still be dispatched!

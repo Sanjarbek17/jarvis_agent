@@ -22,6 +22,7 @@ from .paths import VAR
 HERE = Path(__file__).resolve().parent.parent
 STANDBY = VAR / "state" / "cluster_standby"     # cluster.wait_while_standby(): the Mac's Jarvis waits as a standby
 STANDBY_FRESH = 120
+USER_AGENT = "jarvis-relay/1"
 NO_RELAY = "JARVIS_NO_RELAY"                    # set by the node agent for what it runs: never relay twice
 DEFAULT_URLS = {"andijon": "https://node-andijon.sanjarbek17.uz", "namangan": "https://node-namangan.sanjarbek17.uz"}
 
@@ -79,7 +80,11 @@ def runs_jarvis_here() -> bool:
 
 def _request(url: str, token: str, data: dict | None = None, timeout: float = 8) -> dict:
     req = urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None,
-                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                                          # Cloudflare in front of the node agents refuses urllib's own
+                                          # "Python-urllib/3.x" agent (error 1010, a 403), so every relay failed
+                                          # and scripts on the Mac fell back to its stale copies (ticket 14b8850d)
+                                          "User-Agent": USER_AGENT},
                                  method="POST" if data is not None else "GET")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode() or "{}")
