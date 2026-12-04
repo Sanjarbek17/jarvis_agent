@@ -196,6 +196,43 @@ def cursor() -> tuple[int, int]:
     return int(at.x), int(at.y)
 
 
+def windows() -> list[dict]:
+    """The windows on screen, front to back: [{pid, app, title}] (ticket 95256775). Titles need Screen Recording."""
+    me = __import__("os").getpid()
+    out = []
+    for w in Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements, Q.kCGNullWindowID) or []:
+        if w.get("kCGWindowLayer") != 0 or w.get("kCGWindowOwnerPID") == me:
+            continue
+        b = w.get("kCGWindowBounds") or {}
+        if b.get("Width", 0) < 80 or b.get("Height", 0) < 60:        # menu-bar extras, tiny helpers
+            continue
+        out.append({"pid": int(w["kCGWindowOwnerPID"]), "app": str(w.get("kCGWindowOwnerName") or ""),
+                    "title": str(w.get("kCGWindowName") or "")})
+    return out
+
+
+FOCUS_SCRIPT = """on run argv
+    set thePid to (item 1 of argv) as integer
+    set theTitle to item 2 of argv
+    tell application "System Events"
+        set p to first process whose unix id is thePid
+        set frontmost of p to true
+        if theTitle is not "" then
+            try
+                perform action "AXRaise" of (first window of p whose name is theTitle)
+            end try
+        end if
+    end tell
+end run"""
+
+
+def focus(pid: int, title: str = "") -> None:
+    """Bring that app's window to the front (the window with that title if it has one)."""
+    done = subprocess.run(["osascript", "-e", FOCUS_SCRIPT, str(int(pid)), title], capture_output=True, text=True, timeout=10)
+    if done.returncode:
+        raise RuntimeError(done.stderr.strip()[:200] or "Couldn't switch to that window.")
+
+
 def handle(req: dict) -> tuple[dict, bytes]:
     """One request of `serve`. Input requests are already checked by core/macremote.py."""
     op = req.get("op")
@@ -206,8 +243,13 @@ def handle(req: dict) -> tuple[dict, bytes]:
         if digest == req.get("last"):
             return {"ok": True, "same": True, "cx": cx, "cy": cy}, b""
         return {"ok": True, "len": len(jpeg), "w": w, "h": h, "cx": cx, "cy": cy, "hash": digest}, jpeg
+    if op == "windows":
+        return {"ok": True, "windows": windows()}, b""
     if not AS.AXIsProcessTrusted():
         raise RuntimeError("Accessibility is off for Jarvis, so it can't use the mouse or keyboard.")
+    if op == "focus":
+        focus(req["pid"], req.get("title") or "")
+        return {"ok": True}, b""
     x, y = req.get("x"), req.get("y")
     if op == "move":
         _mouse(Q.kCGEventMouseMoved, x, y)

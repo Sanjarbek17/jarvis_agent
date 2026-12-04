@@ -60,6 +60,8 @@ def input_command(body: dict) -> tuple[list[str], str]:
         if not isinstance(text, str) or not text or len(text) > TEXT_MAX:
             raise ValueError("bad text")
         return ["type", "-"], text                     # by stdin: a typed password must not show in `ps`
+    if action == "focus":
+        return ["focus", str(int(_number(body, "pid", 1, 4_000_000)))], ""
     if action == "key":
         combo = body.get("key")
         if not isinstance(combo, str) or not _KEY.match(combo.lower()):
@@ -100,6 +102,9 @@ def input_op(body: dict) -> dict:
         op["text"] = stdin
     elif action == "key":
         op["key"] = args[1]
+    elif action == "focus":                              # switch to a window (ticket 95256775)
+        title = body.get("title")
+        op.update(pid=int(args[1]), title=title[:300] if isinstance(title, str) else "")
     return op
 
 
@@ -221,6 +226,14 @@ async def do_input(body: dict) -> str:
         _mark_remote()                                    # and after: typing a long text takes a while
 
 
+async def windows() -> list[dict]:
+    """The windows on the Mac's screen, to switch between (ticket 95256775)."""
+    head, _ = await inputs.request({"op": "windows"})
+    if not head.get("ok"):
+        raise RuntimeError(head.get("error") or "Couldn't list the windows.")
+    return head.get("windows") or []
+
+
 async def wake() -> None:
     """Wake the display (it's asleep when nobody's at the Mac and the picture is black)."""
     _mark_remote()                                        # "-u" counts as user activity: the guard would see a touch
@@ -279,6 +292,9 @@ class Linked:
         with contextlib.suppress(RuntimeError):
             await self._call("release", x=x, y=y)
 
+    async def windows(self) -> list[dict]:
+        return (await self._call("windows")).get("windows") or []
+
     async def screen(self, width: int = 1280) -> tuple[bytes, int, int]:
         import base64
         res = await self._call("screen", timeout=40, w=width)
@@ -303,6 +319,10 @@ class Local:
     @staticmethod
     async def screen(width: int = 1280) -> tuple[bytes, int, int]:
         return await screen(width)
+
+    @staticmethod
+    async def windows() -> list[dict]:
+        return await windows()
 
     @staticmethod
     async def release(x: float, y: float) -> None:
@@ -348,6 +368,12 @@ async def live(ws, width: int = 1024, quality: float = 0.5, mac=None) -> None:
                     state["q"] = max(0.2, min(float(msg.get("q", state["q"])), 0.9))
                 continue
             state["busy"] = time.monotonic()
+            if msg.get("action") == "windows":                # the list goes straight back, not through the input queue
+                try:
+                    await ws.send_text(json.dumps({"t": "windows", "windows": await mac.windows()}))
+                except Exception as e:
+                    await ws.send_text(json.dumps({"t": "error", "error": str(e)[:200]}))
+                continue
             if msg.get("action") != "wake":
                 try:
                     op = input_op(msg)

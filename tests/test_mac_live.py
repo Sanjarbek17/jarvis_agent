@@ -22,6 +22,8 @@ class FakeHelper:
             if digest == req.get("last"):
                 return {"ok": True, "same": True, "cx": 5, "cy": 6}, b""
             return {"ok": True, "len": len(jpeg), "w": 1440, "h": 900, "cx": 5, "cy": 6, "hash": digest}, jpeg
+        if req["op"] == "windows":
+            return {"ok": True, "windows": [{"pid": 7, "app": "Safari", "title": "Home"}]}, b""
         return {"ok": True}, b""
 
     async def stop(self):
@@ -224,3 +226,20 @@ def test_an_asleep_display_is_woken_before_the_capture(monkeypatch):
     monkeypatch.setattr(macremote, "_frames", {})
     asyncio.run(macremote.screen(800))
     assert woke == [1] and len(helper.got) == 1                   # woken first, one capture, no hang
+
+
+def test_window_list_and_switching(app, monkeypatch):
+    """Ticket 95256775: the phone lists the Mac's windows and switches to one."""
+    monkeypatch.setattr(appserver, "IS_MAC", True)
+    client, _, inputs, _ = app
+    with client.websocket_connect("/api/mac/live?token=my-session") as ws:
+        ws.send_text(json.dumps({"action": "windows"}))
+        while True:
+            msg = json.loads(next_text(ws))
+            if msg["t"] == "windows":
+                break
+        assert msg["windows"] == [{"pid": 7, "app": "Safari", "title": "Home"}]
+        ws.send_text(json.dumps({"action": "focus", "pid": 7, "title": "Home"}))
+        ws.send_text(json.dumps({"action": "focus", "pid": "x"}))
+        assert json.loads(next_text(ws))["t"] == "error"
+    assert {"op": "focus", "pid": 7, "title": "Home"} in inputs.got

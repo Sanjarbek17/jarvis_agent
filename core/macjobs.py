@@ -107,11 +107,14 @@ def handlers(mac, guard) -> dict[str, Handler]:
         await macremote.inputs.request({"op": "up", "x": float(a.get("x") or 0), "y": float(a.get("y") or 0)})
         return {}
 
+    async def windows(a):
+        return {"windows": await macremote.windows()}
+
     async def livestats_one(a):
         from . import livestats
         return {"result": await livestats._one(a.get("acc") or {}, asyncio.Semaphore(1))}
 
     return {"ping": ping, "run": run, "lock": lock, "screenshot": screenshot, "open_editor": open_editor,
             "mac_task": mac_task, "mac_progress": mac_progress, "mac_stop": mac_stop, "guard": guard_job,
-            "rpc": rpc, "screen": screen, "frame": frame, "input": mac_input, "wake": wake, "release": release,
+            "rpc": rpc, "screen": screen, "frame": frame, "input": mac_input, "wake": wake, "release": release, "windows": windows,
             "livestats_one": livestats_one}
