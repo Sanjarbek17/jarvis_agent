@@ -23,6 +23,8 @@ from .config import HERE
 log = logging.getLogger("jarvis.codewatch")
 
 CHECK_EVERY = 60           # seconds between looks at the checkout
+IDLE_EVERY = 2             # once a reload is pending: look for an idle moment this often, so Namangan's polls
+                           # (a link job every ~3 s) can't keep pushing the reload back
 FOLLOW = "dev"             # where finished work collects (CLAUDE.md); a worker's own branch is never followed
 RUNTIME = ("jarvis.py", "core")   # what the running process imported; scripts/ run fresh each time anyway
 
@@ -61,12 +63,13 @@ def new_code(repo: Path = HERE, loaded: tuple[str, str] = LOADED) -> list[str]:
 
 
 async def reload_when_new_code(busy: Callable[[], bool], repo: Path = HERE, loaded: tuple[str, str] = LOADED,
-                               every: float = CHECK_EVERY, stop: Callable[[], None] | None = None) -> None:
+                               every: float = CHECK_EVERY, stop: Callable[[], None] | None = None,
+                               idle_every: float = IDLE_EVERY) -> None:
     """Runs beside the standby: once the checkout's code is newer than ours and nothing is in flight, stop this
     process (SIGTERM, as restart_when_idle.sh does) so launchd starts the new code."""
     noted = ""
     while True:
-        await asyncio.sleep(every)
+        await asyncio.sleep(idle_every if noted else every)
         try:
             changed = await asyncio.to_thread(new_code, repo, loaded)
         except Exception:

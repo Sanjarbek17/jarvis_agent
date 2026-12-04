@@ -80,7 +80,7 @@ def test_the_standby_restarts_only_once_it_is_idle(tmp_path):
 
     async def go():
         watcher = asyncio.create_task(codewatch.reload_when_new_code(
-            busy, repo, loaded, every=0.01, stop=lambda: state.__setitem__("stopped", state["stopped"] + 1)))
+            busy, repo, loaded, every=0.01, idle_every=0.01, stop=lambda: state.__setitem__("stopped", state["stopped"] + 1)))
         await asyncio.sleep(0.1)
         assert state["stopped"] == 0 and state["checks"] == 0   # same code: never even asks whether it's busy
         _commit(repo, "jarvis.py", "x = 2\n")
@@ -138,3 +138,22 @@ def test_link_jobs_in_flight_are_counted():
         return seen
 
     assert asyncio.run(go()) == {"during": 1, "after": 0}
+
+
+def test_a_pending_reload_looks_for_idle_every_few_seconds(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    loaded = codewatch.head(repo)
+    _commit(repo, "core/macjobs.py", "new\n")
+    waits, state = [], {"busy": 3, "stopped": False}
+
+    async def fake_sleep(s):
+        waits.append(s)
+
+    def busy():
+        state["busy"] -= 1
+        return state["busy"] >= 0
+
+    monkeypatch.setattr(codewatch.asyncio, "sleep", fake_sleep)
+    asyncio.run(codewatch.reload_when_new_code(busy, repo, loaded, every=60, idle_every=2,
+                                               stop=lambda: state.__setitem__("stopped", True)))
+    assert state["stopped"] and waits == [60, 2, 2, 2]   # one normal look, then quick ones until it's idle
