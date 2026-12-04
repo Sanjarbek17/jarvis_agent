@@ -45,7 +45,7 @@ from telethon.tl.functions.messages import GetFullChatRequest
 from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 
 from core.paths import VAR
-from core import accounts, answering, appserver, blocked, board, chatcmd, cluster, received, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
+from core import accounts, answering, appserver, blocked, board, chatcmd, cluster, codewatch, received, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
 from core.board import Ticket
 from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_ON, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
@@ -791,8 +791,12 @@ async def mac_standby_link():
 
     g = guard.Guard(alert, photos, tools.take_screenshot,
                     busy=lambda: bool(mac.current) or macremote.controlling(), ours_at=macremote.last_input_at)
-    log.info("Mac link: the Mac takes Mac-only jobs from the servers while it's the standby")
-    await asyncio.gather(g.run_forever(), maclink.serve(macjobs.handlers(mac, g)))
+    log.info("Mac link: the Mac takes Mac-only jobs from the servers while it's the standby (code %s)",
+             codewatch.LOADED[0][:8])
+    # new Mac jobs merged into dev reach the link: reload when the checkout's code changes (ticket 20700c09)
+    idle_not = lambda: bool(mac.current) or macremote.controlling() or maclink.jobs_in_flight() > 0
+    await asyncio.gather(g.run_forever(), maclink.serve(macjobs.handlers(mac, g)),
+                         codewatch.reload_when_new_code(idle_not))
 
 
 async def guard_command(arg: str) -> str:

@@ -180,6 +180,12 @@ def save_files(files: list[dict], folder: Path) -> list[Path]:
 
 Handler = Callable[[dict], Awaitable[dict]]
 
+IN_FLIGHT: set[str] = set()     # link jobs this Mac is doing right now (any server); the standby reloads only at 0
+
+
+def jobs_in_flight() -> int:
+    return len(IN_FLIGHT)
+
 
 async def _do(handlers: dict[str, Handler], job: dict) -> dict:
     fn = handlers.get(job.get("op", ""))
@@ -201,6 +207,14 @@ async def _serve_one(name: str, url: str, handlers: dict[str, Handler]) -> None:
     connected = False
 
     async def run(client: httpx.AsyncClient, job: dict) -> None:
+        key = f"{name}:{job['id']}"
+        IN_FLIGHT.add(key)
+        try:
+            await _run(client, job)
+        finally:
+            IN_FLIGHT.discard(key)
+
+    async def _run(client: httpx.AsyncClient, job: dict) -> None:
         res = await _do(handlers, job)
         for attempt in range(3):
             try:
