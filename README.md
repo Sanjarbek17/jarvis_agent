@@ -312,10 +312,16 @@ Jarvis requires configuration via `.env` and `config/projects.json`.
      Namangan → Andijon → Mac: Namangan's node agent starts Jarvis, and the Mac's Jarvis (still run by
      launchd) waits as a warm standby (`cluster.wait_while_standby`, pulls state every 5 min) and only
      takes over once both servers are gone. When Namangan comes back it asks the Mac, through the Mac's
-     heartbeats, to hand its state back and stop. To switch: put the new code on all three nodes, set
-     the variable everywhere, restart both node agents (`systemctl --user restart jarvis-node`), then
-     `scripts/restart_when_idle.sh` on the Mac. While a server runs Jarvis, Mac-only tools (screen,
-     guard, real Chrome, Mac worker) are off and the live board is the server's `boards.db`.
+     heartbeats, to hand its state back and stop. To switch: run `scripts/switch_primary.sh check`, then
+     `nohup scripts/switch_primary.sh apply &`, on the Mac with its checkout on `dev` (it sets the Mac first, then
+     updates and restarts both servers' node agents, then restarts the Mac's Jarvis; if a server fails, every node
+     goes back to `mac`). Mac-only tools stay on the Mac: the standby Mac long-polls the servers' node agents
+     (`core/maclink.py`: `/mac/poll`, `/mac/result`; Jarvis calls `/mac/call` on its own node agent) and does
+     mac_task, run_on_mac, lock_mac, the Mac screenshot, the guard, Antigravity, Instagram live stats, the app's Mac
+     screen and the tickets of `"host": "mac"` projects (`node_agent.py --rpc` on the Mac). They say "Mac is offline"
+     only while the Mac is asleep or offline (Mac-project tickets then run on the server, as before). Scripts on a
+     node that isn't running Jarvis (`send_file.py`, `board.py`, `core/asks.py`) pass their request to the node
+     agent of the server that is (`core/relay.py`, `/relay/...`), so the live board stays the active node's.
 
 2. **Project Registry (`config/projects.json`)**:
    Copy `config/projects.json.example` to `config/projects.json` to configure managed repositories:

@@ -89,6 +89,11 @@ FLATMATES_DIRS = (
 )
 SYNC_EXCLUDE_STATE_DIRS = set(FILE_BUCKETS) | {"answering", "mac"}
 SYNC_EXCLUDE_STATE_FILES = {
+    # what each node keeps about itself: the workers its node agent started, the services it hosts, the Mac's
+    # standby mark. Synced, the active node's copy replaced them and lost track of those workers (ticket 757ea014).
+    "remote_workers.json",
+    "hosted_services.json",
+    "cluster_standby",
     "sessions.json",
     "mac_session.json",
     "guard.json",
@@ -715,6 +720,11 @@ async def acquire_before_start() -> str:
 STANDBY_NAME = "cluster_standby"     # var/state/<this>: the Mac's Jarvis is waiting as a standby (watchdog.sh skips it)
 STANDBY_POLL = 20
 STANDBY_PULL_EVERY = 300
+
+
+def standby_expected() -> bool:
+    """Will this node's Jarvis wait as a standby (the Mac while a server is the primary)?"""
+    return IS_MAC and not is_primary() and bool(cluster_token()) and bool(higher_peers(NODE_NAME))
 
 
 async def wait_while_standby(poll: float = STANDBY_POLL, clock: Callable[[], float] = time.time) -> str:

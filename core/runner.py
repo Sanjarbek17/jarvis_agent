@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, origin, ramguard, remote, tgfmt, usagewatch
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from .config import (rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
@@ -500,6 +500,15 @@ REMOTE SERVER ENVIRONMENT ({target_host.upper()}):
 - Save visual screenshots (headless Chrome/Playwright PNGs) in `{remote_shots}/` so Jarvis downloads and forwards them to Sanjar."""
 
 
+def _mac_worker_note(t: Ticket) -> str:
+    return f"""
+
+WHERE YOU RUN: on Sanjar's MacBook, for Jarvis, which runs on the {NODE_NAME.capitalize()} server right now (the Mac
+is its standby; ticket 757ea014). Mac tools work as usual (Xcode, the Simulator, his real Chrome via real_chrome.py,
+scripts/mac.py). board.py, send_file.py and core/asks.py pass your requests to the running Jarvis by themselves.
+Don't restart Jarvis on the Mac for this ticket: the Mac's Jarvis is only the standby."""
+
+
 def _worker_prompt(t: Ticket, shots: Path) -> str:
     return f"""{_ticket_intro(t)}
 Sanjar is away from the computer and won't approve anything, so work on your own until it's done.
@@ -862,7 +871,7 @@ class Runner:
             if w and w_host == NODE_NAME:
                 if _pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", ""))):
                     adopted = True
-            elif w and w_host in REMOTE_HOSTS:          # any primary follows its workers on the other servers
+            elif w and w_host in (*REMOTE_HOSTS, "mac"):   # any primary follows its workers on the other nodes
                 with contextlib.suppress(Exception):
                     st = await remote.poll_remote_worker(w_host, t.ref, 0)
                     if st.get("known") and (st.get("alive") or _has_result(Path(w.get("log", "")))):
@@ -1135,9 +1144,10 @@ class Runner:
         """adopt: a worker still running from before a Jarvis restart (WORKERS entry): follow it, don't start one."""
         _mark_from_sanjar(card)
         host = (adopt or {}).get("host") or project_host(card.project)
-        if not IS_MAC and host == "mac":
-            host = NODE_NAME
-        is_remote = host != NODE_NAME and host in REMOTE_HOSTS
+        if not IS_MAC and host == "mac" and not adopt and not await maclink.available(fresh=True):
+            host = NODE_NAME          # the Mac is away: its project's ticket runs here rather than not at all
+        # a Mac project's ticket while a server runs Jarvis goes to the Mac through the Mac link (ticket 757ea014)
+        is_remote = host != NODE_NAME and host in (*REMOTE_HOSTS, "mac")
         rel_folders = list(PROJECTS.get(card.project, {}).get("folders", [])) if is_remote else []
         dirs = project_dirs(card.project)
         shots = SHOTS / card.ref
@@ -1240,7 +1250,7 @@ class Runner:
         result, is_error, last_push, pending = "", False, 0.0, []
         prompt = _worker_prompt(card, shots)
         if is_remote:
-            prompt += _remote_worker_note(card, host)
+            prompt += _mac_worker_note(card) if host == "mac" else _remote_worker_note(card, host)
         attempt = int((adopt or {}).get("attempt", 0))
         if worktrees:
             prompt += parallel_note(card.ref, worktrees)
@@ -1286,6 +1296,7 @@ class Runner:
                             "attempt": attempt,
                             "app_chat": origin.get(card.ref).get("chat", ""),
                             "worktrees": [[str(a), str(b)] for a, b in worktrees],
+                            "home": str(HERE),         # the prompt's Jarvis paths, made the target's own there
                         })
                         if not start_res.get("ok"):
                             raise RuntimeError(start_res.get("error") or f"failed starting worker on {host}")

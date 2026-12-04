@@ -42,8 +42,20 @@ def _send(**kw) -> None:
         outbox.send(wait=30, **kw)
 
 
+def _there(kind: str, **kw) -> bool | None:
+    """This node doesn't run Jarvis (the Mac as a standby): the ask lives on the node that does (ticket 757ea014),
+    so its get_status lists it and closing it there deletes its message. None = do it here."""
+    from . import relay
+    if not (url := relay.target()):
+        return None
+    res = relay.post(url, "/relay/ask", {"kind": kind, **kw}, timeout=60)
+    return bool(res.get("changed"))
+
+
 def open_ask(key: str, owner: str, text: str) -> bool:
     """Ask Sanjar for something only he can do. Sent once while it stays open; True if it was new."""
+    if (there := _there("open", key=key, owner=owner, text=text)) is not None:
+        return there
     with _locked() as data:
         if key in data:
             return False
@@ -54,6 +66,8 @@ def open_ask(key: str, owner: str, text: str) -> bool:
 
 def close_ask(key: str) -> bool:
     """The owner doesn't need it any more: it's no longer open and its message is deleted. True if it was open."""
+    if (there := _there("close", key=key)) is not None:
+        return there
     with _locked() as data:
         if data.pop(key, None) is None:
             return False
