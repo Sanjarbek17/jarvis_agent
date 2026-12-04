@@ -16,6 +16,9 @@ import json
 import logging
 import os
 import ssl
+import subprocess
+import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime
@@ -48,6 +51,13 @@ def _save(s: dict) -> None:
 
 def _at(ts: float) -> str:
     return time.strftime("%H:%M", time.localtime(ts))
+
+
+def _day(ts: float) -> str:
+    """"14:00" if that's today, else "Sat 14:00"."""
+    if time.strftime("%Y%m%d", time.localtime(ts)) == time.strftime("%Y%m%d"):
+        return _at(ts)
+    return time.strftime("%a %H:%M", time.localtime(ts))
 
 
 # --- Gemini quota extraction & live retrieval --------------------------------------------------
@@ -152,6 +162,96 @@ def fetch_gemini_quota() -> dict | None:
 
 
 # --- Claude quota extraction -------------------------------------------------------------------
+
+# Live Claude usage (ticket 32b91210): the same numbers as Claude Code's /usage, read from the
+# account's OAuth usage endpoint. rate_limit_event readings only come while Claude is working and
+# share the top-level window with Gemini, so the app couldn't show Claude's own 5-hour and weekly use.
+CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+CLAUDE_USAGE_TTL = int(os.environ.get("CLAUDE_USAGE_TTL", 60))   # seconds a live reading is reused
+CLAUDE_CREDENTIALS = Path.home() / ".claude" / ".credentials.json"
+_claude_live: dict = {"data": None, "at": 0.0}
+_claude_lock = threading.Lock()
+
+
+def _claude_oauth_token() -> str:
+    """The Claude Code login's access token: the macOS keychain, else ~/.claude/.credentials.json,
+    else the shared setup-token in CLAUDE_CODE_OAUTH_TOKEN. "" if none is usable."""
+    raw = ""
+    if sys.platform == "darwin":
+        with contextlib.suppress(Exception):
+            raw = subprocess.run(["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
+                                 capture_output=True, text=True, timeout=5).stdout
+    if not raw.strip():
+        with contextlib.suppress(OSError):
+            raw = CLAUDE_CREDENTIALS.read_text()
+    with contextlib.suppress(ValueError, AttributeError, TypeError):
+        oauth = json.loads(raw).get("claudeAiOauth") or {}
+        expires = float(oauth.get("expiresAt") or 0) / 1000
+        if oauth.get("accessToken") and (not expires or expires > time.time()):
+            return oauth["accessToken"]
+    return os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+
+
+def _iso_ts(value) -> float:
+    with contextlib.suppress(ValueError, TypeError):
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    return 0.0
+
+
+def parse_claude_usage(raw: dict) -> dict | None:
+    """{five_hour: {util, resets_at}, seven_day: {util, resets_at}} from the usage endpoint's answer."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for key in ("five_hour", "seven_day"):
+        win = raw.get(key)
+        if isinstance(win, dict) and win.get("utilization") is not None:
+            out[key] = {"util": max(0.0, min(1.0, float(win["utilization"]) / 100)),
+                        "resets_at": _iso_ts(win.get("resets_at"))}
+    return out if "five_hour" in out else None
+
+
+def fetch_claude_usage() -> dict | None:
+    """Reads Claude's live 5-hour and weekly usage, or None if there's no login or no answer."""
+    token = _claude_oauth_token()
+    if not token:
+        return None
+    req = urllib.request.Request(CLAUDE_USAGE_URL, headers={
+        "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20",
+        "Content-Type": "application/json", "User-Agent": "jarvis-usage/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return parse_claude_usage(json.loads(resp.read().decode()))
+    except Exception as e:
+        log.debug("claude usage: %s", str(e)[:200])
+        return None
+
+
+def _refresh_claude_live() -> None:
+    try:
+        data = fetch_claude_usage()
+        if data:
+            data["seen_at"] = time.time()
+            _claude_live["data"] = data
+    finally:
+        _claude_lock.release()
+
+
+def claude_usage(wait: bool = False) -> dict | None:
+    """The last live Claude reading. When it's older than CLAUDE_USAGE_TTL a refresh starts in the
+    background (the app server never waits on the network); wait=True reads it right away instead."""
+    now = time.time()
+    if now - _claude_live["at"] >= CLAUDE_USAGE_TTL and _claude_lock.acquire(blocking=False):
+        _claude_live["at"] = now
+        if wait:
+            _refresh_claude_live()
+        else:
+            threading.Thread(target=_refresh_claude_live, daemon=True, name="claude-usage").start()
+    data = _claude_live["data"]
+    if data and data["five_hour"]["resets_at"] and now > data["five_hour"]["resets_at"]:
+        data = {**data, "five_hour": {"util": 0.0, "resets_at": 0.0}}   # that window reset since the reading
+    return data
+
 
 def five_hour(info: dict) -> dict:
     """{utilization, resetsAt, status} of the 5-hour window from one rate_limit_info, or {}."""
@@ -501,7 +601,23 @@ def current_status(force: bool = False) -> dict:
             "weekly_resets_at": gem.get("weekly_resets_at"),
             "seen_at": gem.get("seen_at", 0),
         }
-    if s.get("window") and (eff != "antigravity" or s.get("engine") == "claude"):
+    live = claude_usage(wait=force)
+    if live:
+        five, week = live["five_hour"], live.get("seven_day") or {}
+        win, util = five["resets_at"], five["util"]
+        res["claude"] = {
+            "util": util,
+            "remaining": max(0.0, 1.0 - util),
+            "resets_at": win,
+            "resets_at_str": _at(win) if win else "",
+            "status": f"{util:.0%} used · resets at {_at(win)}" if win else "Not started",
+            "seen_at": live["seen_at"],
+            "live": True,
+        }
+        if week:
+            res["claude"].update(weekly_remaining=max(0.0, 1.0 - week["util"]), weekly_resets_at=week["resets_at"],
+                                 weekly_resets_str=_day(week["resets_at"]) if week["resets_at"] else "")
+    elif s.get("window") and (eff != "antigravity" or s.get("engine") == "claude"):
         win = s["window"]
         util = float(s.get("util") or 0.0)
         res["claude"] = {
@@ -523,5 +639,5 @@ def limit_summary(force: bool = False) -> str:
         return f"Gemini 5h: {g['remaining']:.0%} remaining · resets {g['resets_at_str']}"
     if "claude" in stat:
         c = stat["claude"]
-        return f"Claude 5h: {c['util']:.0%} used · resets {c['resets_at_str']}"
+        return f"Claude 5h: {c['util']:.0%} used" + (f" · resets {c['resets_at_str']}" if c["resets_at_str"] else "")
     return ""
