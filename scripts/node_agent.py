@@ -1137,6 +1137,7 @@ async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
 
 
 def main() -> None:
+    accounts.apply_claude_token()   # the shared Claude login for every `claude` this agent starts
     if len(sys.argv) >= 4 and sys.argv[1] == "--rpc":
         method, path = sys.argv[2].upper(), sys.argv[3]
         raw = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
