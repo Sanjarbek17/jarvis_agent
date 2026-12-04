@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from .config import IS_MAC
+
 log = logging.getLogger("jarvis.maclink")
 
 POLL_WAIT = 25            # seconds one poll waits for a job (well under Cloudflare's 100 s)
@@ -127,7 +129,6 @@ def _headers() -> dict[str, str]:
 
 async def available(fresh: bool = False) -> bool:
     """Is the Mac linked to this server right now? Never on the Mac itself (it does its jobs directly)."""
-    from .config import IS_MAC
     if IS_MAC or not _headers():
         return False
     if not fresh and time.monotonic() - _status["at"] < STATUS_TTL:
