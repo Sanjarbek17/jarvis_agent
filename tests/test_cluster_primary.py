@@ -215,3 +215,18 @@ def test_mac_waits_as_standby_then_takes_over(tmp_path, monkeypatch):
         assert await cluster.wait_while_standby(poll=0) == ""
 
     asyncio.run(_run())
+
+
+def test_primary_refuses_yield_from_lower_tier_requester(tmp_path, monkeypatch):
+    _patch_cluster_dirs(monkeypatch, tmp_path, "namangan")
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
+    monkeypatch.setenv("JARVIS_PRIMARY", "namangan")
+    clock = {"t": 100.0}
+    running = {"namangan": True}
+    client = TestClient(node_agent.build_app(_ops("namangan", clock, running)))
+    headers = {"Authorization": "Bearer tok"}
+
+    denied = client.post("/cluster/yield", json={"requester": "andijon"}, headers=headers)
+    assert denied.status_code == 409
+    assert denied.json()["error"] == "higher_priority_active"
+    assert running["namangan"] is True

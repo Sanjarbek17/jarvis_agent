@@ -919,6 +919,13 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         requester = str(body.get("requester") or "").lower()
         lease = cluster.load_lease()
         was_running = runtime.is_jarvis_running()
+        my_tier = cluster.tier_of(runtime.node_name)
+        req_tier = cluster.tier_of(requester) if requester in cluster.tier_order() else 0
+        if was_running and req_tier and req_tier > my_tier and not body.get("force"):
+            return JSONResponse(
+                {"ok": False, "error": "higher_priority_active", "primary": cluster.primary_node()},
+                status_code=409,
+            )
         was_active = was_running or lease.get("active_holder") == runtime.node_name
         if was_running:
             await asyncio.to_thread(runtime.stop_jarvis)

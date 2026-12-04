@@ -3,7 +3,9 @@
 # folder, with the Mac's checkout already on the dev code that has core/maclink.py:
 #
 #   scripts/switch_primary.sh check                            # can it be done now? prints why not
+#   scripts/switch_primary.sh check --allow-offline            # allow non-primary standbys to be offline
 #   nohup scripts/switch_primary.sh apply >/dev/null 2>&1 &    # does it (starts after 90 s: let the caller finish)
+#   nohup scripts/switch_primary.sh apply --allow-offline >/dev/null 2>&1 &
 #
 # Order matters. The Mac gets the new setting first (on disk only), then the servers get the new code and setting
 # and their node agents restart: Namangan, now the primary, asks the Mac (still running Jarvis) to hand it back.
@@ -14,6 +16,10 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 PRIMARY=${PRIMARY:-namangan}
+ALLOW_OFFLINE=${ALLOW_OFFLINE:-0}
+for arg in "$@"; do
+    [ "$arg" = "--allow-offline" ] && ALLOW_OFFLINE=1
+done
 LOG=var/logs/switch_primary.log
 REMOTE=dev/side_project/projects/jarvis
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=15"
@@ -46,12 +52,18 @@ check() {
     [ "$(uname)" = Darwin ] || { log "not on the Mac: run this on the Mac"; return 1; }
     [ -f core/maclink.py ] || { log "this checkout has no core/maclink.py yet: pull dev first"; return 1; }
     for h in andijon namangan; do
-        out=$($SSH "$h" "cd $REMOTE && git rev-parse --abbrev-ref HEAD && git status --porcelain --untracked-files=no | head -3" 2>&1) \
-            || { log "$h can't be reached over ssh: $out"; return 1; }
+        if ! out=$($SSH "$h" "cd $REMOTE && git rev-parse --abbrev-ref HEAD && git status --porcelain --untracked-files=no | head -3" 2>&1); then
+            if [ "$ALLOW_OFFLINE" = 1 ] && [ "$h" != "$PRIMARY" ]; then
+                log "warning: standby $h is unreachable over ssh (skipped via --allow-offline)"
+                continue
+            fi
+            log "$h can't be reached over ssh: $out"
+            return 1
+        fi
         [ "$(echo "$out" | head -1)" = dev ] || { log "$h's checkout is on $(echo "$out" | head -1), not dev"; return 1; }
         [ "$(echo "$out" | wc -l | tr -d ' ')" = 1 ] || { log "$h's checkout has uncommitted changes"; return 1; }
     done
-    log "ready: the Mac and both servers can be switched to $PRIMARY"
+    log "ready: the Mac and reachable server(s) can be switched to $PRIMARY"
 }
 
 apply() {
@@ -59,11 +71,14 @@ apply() {
     check || exit 1
     set_env .env
     log "Mac: JARVIS_PRIMARY=$PRIMARY set (takes effect at its next start)"
-    done_hosts="" fail=""
+    done_hosts="" fail="" offline=""
     for h in andijon namangan; do
         if out=$($SSH "$h" "$(remote_step "$PRIMARY")" 2>&1); then
             log "$h: updated and node agent restarted ($out)"
             done_hosts="$done_hosts $h"
+        elif [ "$ALLOW_OFFLINE" = 1 ] && [ "$h" != "$PRIMARY" ]; then
+            log "warning: standby $h unreachable, skipped ($out)"
+            offline="$offline $h"
         else
             log "$h: FAILED: $out"
             fail="$fail $h"
