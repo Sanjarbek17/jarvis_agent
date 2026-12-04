@@ -59,8 +59,8 @@ Each chat is its own Claude conversation (resumed by session id, stopped when id
 project it is about, so Sanjar doesn't have to say it. Chats live in var/state/app_chats/.
 
 "Updates from Jarvis" is the same conversation as Telegram: same brain, and what is said on one side
-shows on the other (commands like /status and /2fa stay on Telegram; engine/account commands like
-/engine, /switch, /claude, /gemini, /account work in both Telegram and app/website chats).
+shows on the other (commands like /status and /2fa stay on Telegram; shared commands like
+/help, /engine, /switch, /claude, /gemini, /account work in both Telegram and app/website chats).
 Whatever Jarvis tells Sanjar on its own (push()) also lands in the "Updates from Jarvis" chat (ticket
 e028892d); the app polls /api/notifications and shows a phone notification, no Google services needed.
 """
