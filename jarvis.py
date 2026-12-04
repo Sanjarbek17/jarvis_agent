@@ -45,7 +45,7 @@ from telethon.tl.functions.messages import GetFullChatRequest
 from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 
 from core.paths import VAR
-from core import accounts, answering, appserver, blocked, board, chatcmd, cluster, received, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
+from core import accounts, answering, appserver, blocked, board, chatcmd, cluster, received, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
 from core.board import Ticket
 from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_ON, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
@@ -777,9 +777,29 @@ async def guard_photos(paths: list[Path], caption: str):
     app_push(caption, "", paths)
 
 
+async def mac_standby_link():
+    """The Mac's Jarvis waits as a standby while a server runs Jarvis: meanwhile the Mac still does the Mac-only jobs
+    the server sends it (core/maclink.py) and its guard keeps watching, its alerts going out through the server's
+    Jarvis (outbox.send passes them there). Sanjar: Mac-only tasks stay on the Mac (ticket 757ea014)."""
+    async def alert(text: str):
+        await asyncio.to_thread(outbox.send, text=text, wait=60)
+
+    async def photos(paths: list[Path], caption: str):
+        for p in paths:
+            await asyncio.to_thread(outbox.send, file=p, caption=caption, app=True, wait=120)
+
+    g = guard.Guard(alert, photos, tools.take_screenshot,
+                    busy=lambda: bool(mac.current) or macremote.controlling(), ours_at=macremote.last_input_at)
+    log.info("Mac link: the Mac takes Mac-only jobs from the servers while it's the standby")
+    await asyncio.gather(g.run_forever(), maclink.serve(macjobs.handlers(mac, g)))
+
+
 async def guard_command(arg: str) -> str:
     """/guard, /guard off, /guard status, /guard test."""
-    if not IS_MAC or tools.hooks.guard is None:
+    if not IS_MAC:
+        res = await tools.on_mac("guard", timeout=90, action=arg or "on")
+        return f"Mac guard is disabled on {NODE_NAME}." if res is None else res.get("text") or f"The Mac couldn't: {res.get('error')}"
+    if tools.hooks.guard is None:
         return f"Mac guard is disabled on {NODE_NAME}."
     if arg == "off":
         return tools.hooks.guard.disarm()
@@ -1302,7 +1322,14 @@ async def main():
         log.error("another Jarvis still holds the lock after waiting; exiting so it keeps running")
         return
     log.info("single-instance lock held (node=%s)", NODE_NAME)
-    standby_end = await cluster.wait_while_standby()   # a server is the primary: wait until it's gone (ticket 757ea014)
+    link = asyncio.create_task(mac_standby_link()) if cluster.standby_expected() else None
+    try:
+        standby_end = await cluster.wait_while_standby()   # a server is the primary: wait until it's gone (ticket 757ea014)
+    finally:
+        if link:
+            link.cancel()
+            with contextlib.suppress(BaseException):
+                await link
     recovered_from = await cluster.acquire_before_start()
     accounts.apply_claude_token()
     tools.hooks.send_photo = send_photo
