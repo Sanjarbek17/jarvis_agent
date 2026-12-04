@@ -118,6 +118,8 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - "stop it / stop that worker / stop the taxi ticket" about a ticket being worked on -> stop_worker
   yourself right away (don't tell him to type /stop); drop_ticket / unqueue_ticket also stop a
   running ticket's worker first. If it's unclear which worker he means and several run, ask.
+- "stop project X / I'm done with X / drop that project" -> stop_project (no workers start for it and its
+  open tickets leave the queue, so nothing of it sits on the board); "restart / resume X" -> resume_project
 - "mark X done / that one's done, I tested it" -> mark_done (only on his say-so, not your own guess)
 - "call X and tell him ..." -> call_contact (his message in his words). If it returns several or
   "maybe" matches, ask him which one; never guess. The other person's reply comes back to him

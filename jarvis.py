@@ -691,8 +691,8 @@ REPORT_PROMPT = """[WORKER REPORT — from the runner, not from Sanjar; he does 
 
 Sanjar asked that worker and runner messages never go to him directly (2026-11-04): you read them and
 tell him only what really matters to him or needs him. Handle what you can first: answer_task for a
-question you can answer yourself, queue_ticket for a failure with a passing cause (a restart, a usage or
-rate limit, the network). Then, only if he should know (a result he asked for and is waiting on,
+question you can answer yourself. A failure with a passing cause (a restart, a usage or rate limit, the
+network) was already queued again by the runner; a failed ticket that reaches you is a real one. Then, only if he should know (a result he asked for and is waiting on,
 something only he can do, a failure that blocks him), reply with 1-2 plain lines in your own words: no
 ticket ids, no worker text, no lists. Otherwise reply exactly NO_REPLY."""
 
@@ -751,8 +751,9 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
         call.tell(update)
         return
     # enforced in code: a question that reached this point needs him (Jarvis's answerer couldn't take
-    # it), and a failure of something he asked for himself is never kept from him
-    must = kind == "needs_me" or (kind == "failed" and runner.from_sanjar(card.ref))
+    # it), and a failure is never kept from him: the runner already queued again what fails for a passing
+    # reason, so what's left would otherwise sit Failed on the board for hours (ticket 01bca363)
+    must = kind in ("needs_me", "failed")
     # it goes to that project's chat in the app, even if he asked in General (ticket f4f11c38); asked on
     # Telegram, it still goes to Telegram too
     asked = origin.get(card.ref).get("chat", "")
