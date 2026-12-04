@@ -4,7 +4,7 @@
     uv run jarvis.py --call    # start and call me right away
 
 - Call: my voice -> Gemini transcribe -> Claude (call brain) -> Gemini voice -> call.
-- Telegram text or voice message from me -> Claude (chat brain) -> reply. /status, /stop <project|mac>, /call, /transcript.
+- Telegram text or voice message from me -> Claude (chat brain) -> reply. /help, /status, /stop <project|mac>, /call, /transcript.
 - Runner picks tickets marked Queued (Jarvis column) on each project's Notion board.
 - Jarvis never phones me (CALL_SANJAR off): updates and the daily summary come as Telegram text
   (not in quiet hours, at most once per CALL_COOLDOWN).

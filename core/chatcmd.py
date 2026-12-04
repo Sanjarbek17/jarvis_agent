@@ -1,7 +1,7 @@
-"""Chat slash commands for switching AI engine (Claude / Antigravity) and Antigravity account.
+"""Chat slash commands for switching AI engine / account and listing available commands.
 
 Shared by Telegram (`jarvis.py`) and the Jarvis app/website backend (`core/appserver.py`)
-so `/engine`, `/switch`, `/claude`, `/gemini`, `/account` behave identically in every chat
+so `/help`, `/engine`, `/switch`, `/claude`, `/gemini`, `/account` behave identically in every chat
 and sync across Mac, Andijon, and Namangan.
 """
 import asyncio
@@ -21,6 +21,50 @@ ENGINE_COMMANDS = frozenset({
     "/account",
     "/accounts",
 })
+HELP_COMMANDS = frozenset({
+    "/help",
+    "/commands",
+})
+ALL_COMMANDS = ENGINE_COMMANDS | HELP_COMMANDS
+
+_COMMAND_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "Engine & Accounts (Telegram + App/Web)",
+        (
+            ("`/help [topic]` (or `/commands`)", "show available commands, or filter by topic or command"),
+            ("`/engine [claude|gemini|auto|status]`", "show active engine & accounts, switch engine, or restore default"),
+            ("`/switch [claude|gemini|auto|account|<#|email>|next]`", "toggle engine or switch Antigravity account"),
+            ("`/claude [auto|status]`", "switch to Claude CLI, view status, or restore default"),
+            ("`/gemini [auto|status|<#|email>|next]` (or `/antigravity`, `/agy`)", "switch to Antigravity (Gemini) or pick an account"),
+            ("`/account [next|<#|email>|status]` (or `/accounts`)", "list Antigravity accounts & quotas or rotate/select one"),
+        ),
+    ),
+    (
+        "Board & Workers (Telegram)",
+        (
+            ("`/status [project]`", "show active workers, queue, and projects portal link"),
+            ("`/stop <project|mac>`", "stop running worker(s) for a project or the active Mac task"),
+        ),
+    ),
+    (
+        "Security, Calls & Auth (Telegram)",
+        (
+            ("`/guard [off|status|test]` (or `/unguard`)", "arm, disarm, inspect, or test Mac security guard"),
+            ("`/logoutall`", "end all active app, website, and Mac control logins"),
+            ("`/call`", "ask Jarvis to call you on Telegram (when outbound calls are enabled)"),
+            ("`/transcript`", "show transcript of the latest phone call"),
+            ("`/2fa <password>`", "send 2FA password for a waiting Telegram login (message deleted right away)"),
+            ("`/joblogin [code]`", "sign in the +7 906 Upwork hunter account (QR by default, or `code`)"),
+            ("`/jobcode <1-2-3-4-5>`", "submit login code for the +7 906 hunter account (message deleted right away)"),
+        ),
+    ),
+    (
+        "Chat Session (Telegram)",
+        (
+            ("`/clear`", "save key takeaways to core memory and clear the current Telegram chat"),
+        ),
+    ),
+)
 
 _STATUS_WORDS = frozenset({"status", "info", "list", "ls", "help", "?"})
 _AUTO_WORDS = frozenset({"auto", "default", "reset", "off"})
@@ -29,21 +73,51 @@ _NEXT_WORDS = frozenset({"next", "auto", "switch", "rotate"})
 
 
 def parse_command(text: str) -> tuple[str, str] | None:
-    """Parse a slash command if `text` starts with a supported engine/account command."""
+    """Parse a slash command if `text` starts with a supported shared chat command."""
     stripped = (text or "").strip()
     if not stripped.startswith("/"):
         return None
     parts = stripped.split(None, 1)
     cmd = parts[0].split("@", 1)[0].lower()
-    if cmd not in ENGINE_COMMANDS:
+    if cmd not in ALL_COMMANDS:
         return None
     arg = parts[1].strip() if len(parts) > 1 else ""
     return cmd, arg
 
 
 def is_command(text: str) -> bool:
-    """Return True if `text` is an engine or account slash command."""
+    """Return True if `text` is a shared chat slash command."""
     return parse_command(text) is not None
+
+
+def help_text(topic: str = "") -> str:
+    """Format available Jarvis slash commands, optionally filtered by topic or command name."""
+    raw_topic = (topic or "").strip()
+    query = "" if raw_topic.lower() in ("", "all") else raw_topic.lower().lstrip("/")
+    blocks: list[str] = []
+    for title, items in _COMMAND_SECTIONS:
+        if not query or query in title.lower():
+            matched = items
+        else:
+            matched = tuple(
+                (syntax, desc) for syntax, desc in items
+                if query in syntax.lower() or query in desc.lower()
+            )
+        if not matched:
+            continue
+        lines = [f"**{title}**"] + [f"- {syntax} — {desc}" for syntax, desc in matched]
+        blocks.append("\n".join(lines))
+
+    if not blocks and query:
+        return f"⚠️ No command matching `{raw_topic}`.\n\n{help_text('')}"
+
+    header = "**Jarvis Commands**" if not query else f"**Jarvis Commands matching `{raw_topic}`**"
+    footer = (
+        "Send `/help` for all commands."
+        if query
+        else "App/website chats support `/help` and engine/account commands; others run in Telegram."
+    )
+    return f"{header}\n\n" + "\n\n".join(blocks) + f"\n\n{footer}"
 
 
 def _engine_label(engine: str) -> str:
@@ -124,7 +198,7 @@ async def _status_text() -> str:
     else:
         lines.append("**Antigravity accounts:** none saved")
     lines.append(
-        "Commands: `/claude`, `/gemini`, `/engine auto`, `/switch`, `/account next`, `/account <#|email>`."
+        "Commands: `/help`, `/claude`, `/gemini`, `/engine auto`, `/switch`, `/account next`, `/account <#|email>`."
     )
     return "\n".join(lines)
 
@@ -193,12 +267,15 @@ async def _do_switch_account(spec: str) -> str:
 
 
 async def execute(text: str) -> str:
-    """Run an engine/account slash command and return the formatted reply."""
+    """Run a shared slash command (`/help`, engine/account controls) and return the formatted reply."""
     parsed = parse_command(text)
     if not parsed:
         return ""
     cmd, arg = parsed
     low = arg.lower()
+
+    if cmd in HELP_COMMANDS:
+        return help_text(arg)
 
     if cmd == "/claude":
         if not low or low in _ON_WORDS:

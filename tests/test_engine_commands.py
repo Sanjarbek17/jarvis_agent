@@ -11,7 +11,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from core import accounts, appserver, brain as brain_mod, chatcmd, cluster, runner, tools, usagewatch
+from core import accounts, appserver, brain as brain_mod, chatcmd, cluster, runner, tgfmt, tools, usagewatch
 from scripts import node_agent
 
 
@@ -84,11 +84,16 @@ def test_parse_command_recognizes_aliases_and_ignores_normal_text():
     assert chatcmd.parse_command("/antigravity") == ("/antigravity", "")
     assert chatcmd.parse_command("/agy") == ("/agy", "")
     assert chatcmd.parse_command("/accounts") == ("/accounts", "")
+    assert chatcmd.parse_command("/help") == ("/help", "")
+    assert chatcmd.parse_command("  /HELP@jarvis_bot  guard ") == ("/help", "guard")
+    assert chatcmd.parse_command("/commands engine") == ("/commands", "engine")
 
     assert chatcmd.parse_command("/status") is None
     assert chatcmd.parse_command("/clear") is None
     assert chatcmd.parse_command("/engines") is None
     assert chatcmd.parse_command("please /claude") is None
+    assert chatcmd.parse_command("please /help") is None
+    assert chatcmd.parse_command("help me fix this") is None
     assert chatcmd.parse_command("switch to claude") is None
 
 
@@ -500,3 +505,74 @@ def test_switch_engine_mcp_tool_and_brain_stop_if_idle(monkeypatch):
 
 def test_jarvis_py_compiles_cleanly():
     py_compile.compile(str(Path(__file__).resolve().parent.parent / "jarvis.py"), doraise=True)
+
+
+def test_help_command_lists_and_filters_commands_without_waking_brain(tmp_path, monkeypatch):
+    full = asyncio.run(chatcmd.execute("/help"))
+    for expected in (
+        "/help", "/engine", "/switch", "/claude", "/gemini", "/account",
+        "/status", "/stop", "/guard", "/logoutall", "/call", "/transcript",
+        "/2fa", "/joblogin", "/jobcode", "/clear",
+    ):
+        assert expected in full
+
+    assert asyncio.run(chatcmd.execute("/commands")) == full
+
+    # Filtering by command or topic
+    filtered = asyncio.run(chatcmd.execute("/help guard"))
+    assert "/guard" in filtered
+    assert "/2fa" not in filtered
+    assert "Send `/help` for all commands." in filtered
+
+    # Unknown filter still shows a helpful fallback list
+    unknown = asyncio.run(chatcmd.execute("/help nonexistent_xyz"))
+    assert "No command matching `nonexistent_xyz`" in unknown
+    assert "/status" in unknown
+
+    # Non-slash "help ..." stays normal text, never treated as a command
+    assert chatcmd.is_command("help me") is False
+
+    # Works in app/web chat too without invoking main_brain or altering engine state
+    _seed_store(monkeypatch, ["a@gmail.com"])
+    monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
+    monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
+    monkeypatch.setattr(appserver, "READS", tmp_path / "reads.json")
+    monkeypatch.setattr(appserver, "REPLIES", tmp_path / "replies.json")
+    monkeypatch.setattr(appserver, "PROJECTS", {"Jarvis": {}})
+    monkeypatch.setattr(appserver, "reload_projects", lambda: None)
+    monkeypatch.setattr(appserver, "_brains", {})
+    monkeypatch.setenv("APP_TOKEN", "t0k")
+
+    brain_calls = []
+
+    class FakeMainBrain:
+        session_id = "main-1"
+        lock = asyncio.Lock()
+
+        async def stop_if_idle(self):
+            pass
+
+        async def reply(self, text, on_step=None):
+            brain_calls.append(text)
+            return "LLM"
+
+    monkeypatch.setattr(appserver, "main_brain", FakeMainBrain())
+    client = TestClient(appserver.app)
+    proj_chat = appserver.new_chat("Jarvis")
+    r = client.post(
+        f"/api/chats/{proj_chat['id']}/messages",
+        json={"text": "/help"},
+        headers={"Authorization": "Bearer t0k"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["command"] is True
+    assert "**Jarvis Commands**" in body["text"]
+    assert "/status" in body["text"]
+    assert brain_calls == []
+    assert appserver.load_chat(proj_chat["id"])["title"] == "New chat"
+
+    # Also verify tgfmt.md renders /help cleanly for Telegram without unescaped characters
+    rendered = tgfmt.md(full)
+    assert "<b>Jarvis Commands</b>" in rendered
+    assert "<code>/help [topic]</code>" in rendered
