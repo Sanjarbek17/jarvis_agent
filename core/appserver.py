@@ -605,8 +605,8 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     chat["messages"].append(msg)
     sessions = chat.setdefault("sessions", {})
     sessions[NODE_NAME] = brain.session_id
-    if eng_sessions := getattr(brain, "engine_sessions", None):
-        chat.setdefault("engine_sessions", {})[NODE_NAME] = dict(eng_sessions)
+    if hasattr(brain, "engine_sessions"):
+        chat.setdefault("engine_sessions", {})[NODE_NAME] = dict(brain.engine_sessions)
     if running_eng := getattr(brain, "running_engine", ""):
         chat["session_engine"] = running_eng
     if NODE_NAME == "mac":

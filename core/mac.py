@@ -23,6 +23,8 @@ SESSION = STATE / "mac_session.json"
 WORKDIR = STATE / "mac"
 WORKDIR.mkdir(exist_ok=True)
 PY = HERE / ".venv/bin/python"
+MAC_SESSION_MAX_USES = 10
+MAC_SESSION_MAX_AGE = 6 * 3600
 
 # notify(task, text, photos, question) — a job that finished after mac_task stopped waiting
 Notify = Callable[[str, str, list[Path], bool], Awaitable[None]]
@@ -84,6 +86,10 @@ class MacWorker:
     def _session(self, engine: str = "") -> str:
         data = self._load_sessions()
         eng = (engine or accounts.active_engine(JARVIS_ENGINE)).lower()
+        uses = int(data.get(f"{eng}_uses") or 0)
+        ts = float(data.get(f"{eng}_ts") or 0.0)
+        if uses >= MAC_SESSION_MAX_USES or (ts and time.time() - ts >= MAC_SESSION_MAX_AGE):
+            return ""
         if sid := data.get(eng):
             return str(sid)
         return str(data.get("id") or "") if eng == JARVIS_ENGINE else ""
@@ -92,9 +98,23 @@ class MacWorker:
         if not sid:
             return
         data = self._load_sessions()
+        if data.get(engine) == sid and f"{engine}_ts" in data:
+            return
+        prev = str(data.get(engine) or "")
         data[engine] = sid
+        if prev != sid:
+            data[f"{engine}_uses"] = 0
+        data[f"{engine}_ts"] = time.time()
         if engine == JARVIS_ENGINE:
             data["id"] = sid
+        SESSION.write_text(json.dumps(data))
+
+    def _bump_session_use(self, engine: str) -> None:
+        data = self._load_sessions()
+        if not data.get(engine):
+            return
+        data[f"{engine}_uses"] = int(data.get(f"{engine}_uses") or 0) + 1
+        data[f"{engine}_ts"] = time.time()
         SESSION.write_text(json.dumps(data))
 
     async def run(self, task: str, words: str, app_chat: str = "") -> tuple[str, list[Path], bool]:
@@ -118,8 +138,10 @@ class MacWorker:
                     if session := self._session("antigravity"):
                         cmd += ["--conversation", session]
                 else:
-                    cmd = ["claude", "-p", _prompt(task, words, shots), "--settings", hookset.SETTINGS, "--output-format", "stream-json",
-                           "--verbose", "--permission-mode", "bypassPermissions", "--add-dir", str(Path.home()),
+                    cmd = ["claude", "-p", _prompt(task, words, shots), "--settings", hookset.SETTINGS,
+                           "--setting-sources", "", "--strict-mcp-config",
+                           "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions",
+                           "--add-dir", str(Path.home()),
                            "--disallowedTools", "Bash(sudo:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)",
                            "Bash(diskutil erase:*)", "Bash(csrutil:*)"]
                     if session := self._session("claude"):
@@ -159,6 +181,7 @@ class MacWorker:
                             if event.get("type") == "result":
                                 result, is_error = event.get("result") or "", bool(event.get("is_error"))
                         await self.proc.wait()
+                        self._bump_session_use(run_engine)
                         if self.proc.returncode and not result:
                             is_error, result = True, f"The Mac worker stopped (exit code {self.proc.returncode})."
                 except Exception as e:

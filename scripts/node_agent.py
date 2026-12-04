@@ -629,7 +629,9 @@ def worker_start(data: dict) -> dict:
             cmd += ["--conversation", session_id]
     else:
         from core import hookset
-        cmd = [binary, "-p", prompt, "--settings", hookset.SETTINGS, "--output-format", "stream-json", "--verbose",
+        cmd = [binary, "-p", prompt, "--settings", hookset.SETTINGS,
+               "--setting-sources", "", "--strict-mcp-config",
+               "--output-format", "stream-json", "--verbose",
                "--permission-mode", "bypassPermissions"]
         for extra in add_dirs:
             cmd += ["--add-dir", extra]
