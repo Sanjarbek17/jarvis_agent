@@ -102,6 +102,11 @@ def _load() -> dict:
 
 
 async def _one(acc: dict, sem: asyncio.Semaphore) -> dict:
+    if not IS_MAC and not Path(acc["profile"]).exists():
+        from . import maclink                     # the Chrome profiles are on the Mac: read there (ticket 757ea014)
+        if await maclink.available():
+            res = await maclink.call("livestats_one", timeout=PER_ACCOUNT_TIMEOUT + 30, acc=acc)
+            return res.get("result") if res.get("ok") else {"account": acc["account"], "error": f"Mac: {res.get('error')}"}
     if not Path(acc["profile"]).exists():
         why = f"Mac is offline (Jarvis is running on {NODE_NAME})" if not IS_MAC else "Chrome profile missing on this host"
         return {"account": acc["account"], "error": why}

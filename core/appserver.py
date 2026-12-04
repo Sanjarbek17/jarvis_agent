@@ -1143,17 +1143,26 @@ def _mac_denied(req):
         {"error": "Log in with a Telegram code to control the Mac."}, status_code=403)
 
 
+async def _the_mac():
+    """This Mac, or the Mac through the Mac link while a server runs Jarvis (ticket 757ea014); None = it's away."""
+    if IS_MAC:
+        return macremote.Local
+    from . import maclink
+    return macremote.Linked() if await maclink.available() else None
+
+
 async def mac_screen(req: Request):
     if not await _mac_session(req):
         return _mac_denied(req)
-    if not IS_MAC:
+    mac = await _the_mac()
+    if mac is None:
         return JSONResponse({"error": f"Mac is offline (Jarvis is running on {NODE_NAME})."}, status_code=503)
     try:
         width = int(req.query_params.get("w") or 1280)
     except ValueError:
         width = 1280
     try:
-        frame, w, h = await macremote.screen(width)
+        frame, w, h = await mac.screen(width)
     except Exception as e:
         return JSONResponse({"error": str(e)[:300]}, status_code=503)
     return Response(frame, media_type="image/jpeg", headers={
@@ -1163,15 +1172,16 @@ async def mac_screen(req: Request):
 async def mac_input(req: Request):
     if not await _mac_session(req):
         return _mac_denied(req)
-    if not IS_MAC:
+    mac = await _the_mac()
+    if mac is None:
         return JSONResponse({"error": f"Mac is offline (Jarvis is running on {NODE_NAME})."}, status_code=503)
     body = await _json(req)
     if body.get("action") == "wake":
-        await macremote.wake()
+        await mac.wake()
         log.info("Mac remote: wake from %s", _client(req))
         return JSONResponse({"ok": True})
     try:
-        err = await macremote.do_input(body)
+        err = await mac.do_input(body)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     log.info("Mac remote: %s from %s", body.get("action"), _client(req))     # never the typed text
@@ -1183,7 +1193,8 @@ async def mac_live(ws: WebSocket):
         await ws.close(code=4401 if not _authorized(ws) else 4403)
         return
     await ws.accept()
-    if not IS_MAC:
+    mac = await _the_mac()
+    if mac is None:
         with contextlib.suppress(Exception):
             await ws.send_text(json.dumps({"t": "error", "error": f"Mac is offline (Jarvis is running on {NODE_NAME})."}))
             await ws.close(code=4503)
@@ -1195,7 +1206,7 @@ async def mac_live(ws: WebSocket):
     except ValueError:
         width, quality = 1024, 0.5
     try:
-        await macremote.live(ws, width, quality)
+        await macremote.live(ws, width, quality, mac)
     except WebSocketDisconnect:
         pass
     except Exception:

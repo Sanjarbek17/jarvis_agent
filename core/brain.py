@@ -36,7 +36,8 @@ log = logging.getLogger("jarvis.brain")
 def base_prompt() -> str:
     if is_primary():
         host_note = "his MacBook" if IS_MAC else (f"his {NODE_NAME.capitalize()} server, your main home (his MacBook is "
-                                                  "a separate machine: Mac-only tools like its screen work only when Jarvis runs there)")
+                                                  "a separate machine: the Mac tools still work there, sent to the Mac over the Mac link while it's "
+                                                  "awake and online; if it isn't, they say the Mac is offline)")
     else:
         where = "his MacBook" if IS_MAC else f"the {NODE_NAME.capitalize()} failover server"
         host_note = f"{where} (your main home, {primary_node().capitalize()}, is currently offline)"

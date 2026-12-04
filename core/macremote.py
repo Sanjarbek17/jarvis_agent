@@ -243,6 +243,72 @@ async def screen(width: int = 1280) -> tuple[bytes, int, int]:
         return jpeg, head["w"], head["h"]
 
 
+# --- the Mac through the Mac link (a server runs Jarvis; ticket 757ea014) ------------------------
+
+class Linked:
+    """The same calls as this module's local ones, done on the Mac through core/maclink.py."""
+
+    @staticmethod
+    async def _call(op: str, timeout: float = 30, **args) -> dict:
+        from . import maclink
+        res = await maclink.call(op, timeout=timeout, **args)
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "The Mac didn't answer.")
+        return res
+
+    async def grab(self, req: dict) -> tuple[dict, bytes]:
+        import base64
+        try:
+            res = await self._call("frame", timeout=SHOT_TIMEOUT * 3, w=req.get("w"), q=req.get("q"), last=req.get("last", ""))
+        except RuntimeError as e:
+            return {"ok": False, "error": str(e)}, b""
+        return res.get("head") or {"ok": False, "error": "no picture"}, base64.b64decode(res.get("jpeg") or "")
+
+    async def do_input(self, body: dict) -> str:
+        input_op(body)                                   # a bad request fails here, as it does locally
+        try:
+            return (await self._call("input", timeout=90, body=body)).get("error") or ""
+        except RuntimeError as e:
+            return str(e)
+
+    async def wake(self) -> None:
+        with contextlib.suppress(RuntimeError):
+            await self._call("wake")
+
+    async def release(self, x: float, y: float) -> None:
+        with contextlib.suppress(RuntimeError):
+            await self._call("release", x=x, y=y)
+
+    async def screen(self, width: int = 1280) -> tuple[bytes, int, int]:
+        import base64
+        res = await self._call("screen", timeout=40, w=width)
+        return base64.b64decode(res["jpeg"]), res["w"], res["h"]
+
+
+class Local:
+    """This Mac (looked up at call time, so tests can replace the module's functions)."""
+
+    @staticmethod
+    async def grab(req: dict) -> tuple[dict, bytes]:
+        return await grab(req)
+
+    @staticmethod
+    async def do_input(body: dict) -> str:
+        return await do_input(body)
+
+    @staticmethod
+    async def wake() -> None:
+        await wake()
+
+    @staticmethod
+    async def screen(width: int = 1280) -> tuple[bytes, int, int]:
+        return await screen(width)
+
+    @staticmethod
+    async def release(x: float, y: float) -> None:
+        await inputs.request({"op": "up", "x": x, "y": y})
+
+
 # --- the live socket ------------------------------------------------------------------------------
 
 COALESCE = ("move", "drag")             # only the newest of a run of these matters
@@ -256,11 +322,13 @@ def pack(meta: dict, jpeg: bytes) -> bytes:
     return len(head).to_bytes(4, "big") + head + jpeg
 
 
-async def live(ws, width: int = 1024, quality: float = 0.5) -> None:
+async def live(ws, width: int = 1024, quality: float = 0.5, mac=None) -> None:
     """Stream frames to `ws` (only when the picture changed, at most 2 waiting for the phone) and do its input.
     Text messages from the phone: {"t": "ack"} after showing a frame, {"t": "size", "w", "q"} to change the
-    picture, or an input {"action": ...} like POST /api/mac/input. Ends when the socket closes."""
-    await wake()                                          # he's here to use it: a dark display gives no picture
+    picture, or an input {"action": ...} like POST /api/mac/input. Ends when the socket closes.
+    mac: Local (default) or Linked() when a server runs Jarvis."""
+    mac = mac or Local
+    await mac.wake()                                          # he's here to use it: a dark display gives no picture
     credit = asyncio.Semaphore(2)
     waiting: collections.deque = collections.deque()   # inputs in order; a run of moves keeps only its newest
     arrived = asyncio.Event()
@@ -305,9 +373,9 @@ async def live(ws, width: int = 1024, quality: float = 0.5) -> None:
                 while msg.get("action") in COALESCE and waiting and waiting[0].get("action") == msg["action"]:
                     msg = waiting.popleft()
                 if msg.get("action") == "wake":
-                    await wake()
+                    await mac.wake()
                     continue
-                err = await do_input(msg)
+                err = await mac.do_input(msg)
                 if err:
                     await ws.send_text(json.dumps({"t": "error", "error": err}))
 
@@ -316,7 +384,7 @@ async def live(ws, width: int = 1024, quality: float = 0.5) -> None:
         while True:
             await credit.acquire()
             started = time.monotonic()
-            head, jpeg = await grab({"op": "shot", "w": state["w"], "q": state["q"], "last": last})
+            head, jpeg = await mac.grab({"op": "shot", "w": state["w"], "q": state["q"], "last": last})
             if not head.get("ok"):
                 await ws.send_text(json.dumps({"t": "error", "error": head.get("error", "no picture")}))
                 credit.release()
@@ -342,4 +410,4 @@ async def live(ws, width: int = 1024, quality: float = 0.5) -> None:
                 await t
         if state["held"]:                                # never leave the button down when the phone goes away
             with contextlib.suppress(Exception):
-                await inputs.request({"op": "up", "x": state["held"][0], "y": state["held"][1]})
+                await mac.release(state["held"][0], state["held"][1])

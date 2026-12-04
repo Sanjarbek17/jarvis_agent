@@ -16,7 +16,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, grants, memory, origin, remote
+from . import board, cluster, coremem, grants, maclink, memory, origin, remote
 from .config import DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, reload_projects
 from .mac import MacWorker, run_quick
 
@@ -29,6 +29,18 @@ MAC_WAIT = {"Call": 25, "Telegram": 60}   # seconds mac_task waits for a result,
 
 def _mac_offline() -> str:
     return f"Mac is currently offline (Jarvis is running on {NODE_NAME})."
+
+
+async def on_mac(op: str, timeout: float = 60, **args) -> dict | None:
+    """Jarvis runs on a server: do a Mac-only job on the Mac through the Mac link (ticket 757ea014).
+    None = the Mac isn't linked (asleep, offline): the caller says the Mac is offline."""
+    if not await maclink.available():
+        return None
+    return await maclink.call(op, timeout=timeout, **args)
+
+
+def _mac_failed(res: dict) -> str:
+    return f"The Mac couldn't do it: {res.get('error')}"
 
 
 class Hooks:
@@ -64,7 +76,15 @@ async def take_screenshot(url: str = "") -> Path:
                f"--screenshot={path}", url]
     else:
         if not IS_MAC:
-            raise RuntimeError(_mac_offline())
+            res = await on_mac("screenshot", timeout=60)
+            if res is None:
+                raise RuntimeError(_mac_offline())
+            if not res.get("ok"):
+                raise RuntimeError(_mac_failed(res))
+            saved = maclink.save_files(res.get("files") or [], SHOTS / f"mac-{int(time.time())}")
+            if not saved:
+                raise RuntimeError("The Mac sent no screenshot.")
+            return saved[0]
         cmd = ["screencapture", "-x", str(path)]
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL,
                                                 stderr=asyncio.subprocess.PIPE)
@@ -128,6 +148,18 @@ def _followed(o: dict, project: str) -> str:
     from . import appserver
     moved = appserver.follow_ticket(o["chat"], project)
     return f" This chat is about {moved} now, so it moved under {moved} in the app." if moved else ""
+
+
+MAC_TASK_LIMIT = 4 * 3600
+
+
+async def mac_task_remote(task: str, words: str, app_chat: str = "") -> tuple[str, list[Path], bool]:
+    """mac_task while a server runs Jarvis: the Mac's own worker does it (same result as hooks.mac.run)."""
+    res = await maclink.call("mac_task", timeout=MAC_TASK_LIMIT, task=task, words=words, chat=app_chat)
+    if not res.get("ok"):
+        return f"Failed: {res.get('error')}", [], False
+    photos = maclink.save_files(res.get("files") or [], SHOTS / f"mac-{time.strftime('%Y%m%d%H%M%S')}")
+    return str(res.get("text") or ""), photos, bool(res.get("question"))
 
 
 def make_server(source: str) -> MCPServer:
@@ -410,7 +442,8 @@ def make_server(source: str) -> MCPServer:
         path: optional file or subfolder inside the project, e.g. "docs/PLAN.md"; empty = the
         project's folder(s)."""
         if not IS_MAC:
-            return _mac_offline()
+            res = await on_mac("open_editor", project=project, path=path)
+            return _mac_offline() if res is None else res.get("text") or _mac_failed(res)
         return await open_in_editor(project, path)
 
     @server.tool()
@@ -452,7 +485,10 @@ def make_server(source: str) -> MCPServer:
         """Lock the Mac for real: the login window comes up and only Sanjar's password opens it (not display
         sleep, which may not ask for a password). Use this whenever he says lock the Mac / the screen."""
         if not IS_MAC:
-            return _mac_offline()
+            res = await on_mac("lock")
+            if res is None:
+                return _mac_offline()
+            return ("Locked the Mac." if res.get("locked") else "Couldn't lock the Mac.") if res.get("ok") else _mac_failed(res)
         from . import guard
         return "Locked the Mac." if await asyncio.to_thread(guard.lock_screen) else "Couldn't lock the Mac."
 
@@ -462,9 +498,10 @@ def make_server(source: str) -> MCPServer:
         instant things like volume, open/quit an app, play/pause music, battery,
         what's running. language: "shell" or "applescript". Anything with several steps, the
         screen, or unknown apps -> mac_task. Same safety rules as mac_task."""
-        if not IS_MAC:
-            return _mac_offline()
         log.info("run_on_mac (%s): %s", language, script[:200])
+        if not IS_MAC:
+            res = await on_mac("run", timeout=60, script=script, language=language)
+            return _mac_offline() if res is None else res.get("text") or _mac_failed(res)
         return await run_quick(script, language)
 
     @server.tool()
@@ -486,9 +523,13 @@ def make_server(source: str) -> MCPServer:
         Waits a little for the result; a longer task finishes in the background and its
         result comes to Sanjar where he asked (the app chat or Telegram), and to you as an [UPDATE]."""
         if not IS_MAC:
-            return _mac_offline()
-        busy = hooks.mac.current
-        job = asyncio.create_task(hooks.mac.run(task, sanjar_words, origin.from_ctx(ctx).get("chat", "")))
+            if not await maclink.available():
+                return _mac_offline()
+            busy = ""
+            job = asyncio.create_task(mac_task_remote(task, sanjar_words, origin.from_ctx(ctx).get("chat", "")))
+        else:
+            busy = hooks.mac.current
+            job = asyncio.create_task(hooks.mac.run(task, sanjar_words, origin.from_ctx(ctx).get("chat", "")))
         done, _ = await asyncio.wait({job}, timeout=MAC_WAIT[source])
         if job not in done:
             app_chat = origin.from_ctx(ctx).get("chat", "")
@@ -505,7 +546,10 @@ def make_server(source: str) -> MCPServer:
         """The Mac guard: when Sanjar says "guard" (he's leaving the Mac), arm it; while it's on, anyone
         touching the Mac gets photographed and he's alerted on Telegram. It never turns on by itself.
         action: "on", "off", "status", or "test" (take a camera photo now and send it)."""
-        if not IS_MAC or hooks.guard is None:
+        if not IS_MAC:
+            res = await on_mac("guard", timeout=90, action=action)
+            return _mac_offline() if res is None else res.get("text") or _mac_failed(res)
+        if hooks.guard is None:
             return _mac_offline()
         action = action.strip().lower()
         if action == "on":
@@ -667,18 +711,29 @@ def make_server(source: str) -> MCPServer:
     @server.tool()
     async def mac_progress() -> str:
         """What the Mac worker is doing now, or did last: its task, last steps and result."""
-        if not IS_MAC or hooks.mac is None:
+        if not IS_MAC:
+            res = await on_mac("mac_progress")
+            return _mac_offline() if res is None else res.get("text") or _mac_failed(res)
+        if hooks.mac is None:
             return _mac_offline()
         return hooks.mac.progress()
 
     @server.tool()
     async def stop_mac_task(forget: bool = False) -> str:
         """Stop the Mac task that's running. forget=True also clears its memory of earlier Mac tasks."""
-        if not IS_MAC or hooks.mac is None:
+        if not IS_MAC:
+            res = await on_mac("mac_stop", forget=forget)
+            if res is None:
+                return _mac_offline()
+            if not res.get("ok"):
+                return _mac_failed(res)
+            stopped = res.get("stopped")
+        elif hooks.mac is None:
             return _mac_offline()
-        stopped = hooks.mac.stop()
-        if forget:
-            hooks.mac.forget()
+        else:
+            stopped = hooks.mac.stop()
+            if forget:
+                hooks.mac.forget()
         return ("Stopped it." if stopped else "No Mac task was running.") + (" Memory cleared." if forget else "")
 
     @server.tool()

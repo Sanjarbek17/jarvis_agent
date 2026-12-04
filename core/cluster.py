@@ -722,6 +722,11 @@ STANDBY_POLL = 20
 STANDBY_PULL_EVERY = 300
 
 
+def standby_expected() -> bool:
+    """Will this node's Jarvis wait as a standby (the Mac while a server is the primary)?"""
+    return IS_MAC and not is_primary() and bool(cluster_token()) and bool(higher_peers(NODE_NAME))
+
+
 async def wait_while_standby(poll: float = STANDBY_POLL, clock: Callable[[], float] = time.time) -> str:
     """The Mac has no node agent: when it isn't the primary, its Jarvis (started by launchd) waits here
     until it is needed. It is needed when every higher-priority server is either unreachable, or reachable
