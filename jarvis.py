@@ -1303,6 +1303,7 @@ async def main():
         return
     log.info("single-instance lock held (node=%s)", NODE_NAME)
     recovered_from = await cluster.acquire_before_start()
+    accounts.apply_claude_token()
     tools.hooks.send_photo = send_photo
     tools.hooks.send_photos = send_photos
     tools.hooks.hang_up = hang_up

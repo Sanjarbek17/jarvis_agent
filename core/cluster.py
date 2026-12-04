@@ -354,6 +354,8 @@ def unpack_state(blob: bytes) -> dict:
                     tmp = dst.with_name(f".{dst.name}.sync.tmp")
                     tmp.write_bytes(sc.read_bytes())
                     tmp.replace(dst)
+    from . import accounts
+    accounts.apply_claude_token()   # a new token from the Mac takes effect without a restart
     return meta
 
 
