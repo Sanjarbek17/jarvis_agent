@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE))
 from core.paths import VAR  # noqa: E402
 
 sys.path.insert(0, str(HERE))
-from core import outbox  # noqa: E402
+from core import outbox, relay  # noqa: E402
 
 load_dotenv(HERE / ".env")
 SESSION = VAR / "jarvis.session"
@@ -40,7 +40,7 @@ async def direct(to: int | str, text: str):
 def send_message(to: int | str, text: str):
     if not text.strip():
         sys.exit("Empty message text.")
-    if outbox.jarvis_running():
+    if outbox.jarvis_running() or relay.target():
         r = outbox.send(text=text, to=to, wait=60)
         if not r.get("ok"):
             sys.exit(f"Jarvis couldn't send it: {r.get('error')}")

@@ -98,7 +98,10 @@ def target() -> str:
     if time.monotonic() - _cache["at"] < 30:
         return _cache["url"]
     found, me = "", node_name(env)
-    for name, url in server_urls(env).items():
+    urls = server_urls(env)
+    primary = env.get("JARVIS_PRIMARY", "").strip().lower()
+    ordered = sorted(urls.items(), key=lambda kv: 0 if kv[0] == primary else 1)
+    for name, url in ordered:
         if name == me:
             continue
         try:

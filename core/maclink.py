@@ -213,7 +213,8 @@ async def _serve_one(name: str, url: str, handlers: dict[str, Handler]) -> None:
                 await asyncio.sleep(3 * (attempt + 1))
         running.pop(job["id"], None)
 
-    async with httpx.AsyncClient() as client:
+    # Uvicorn's default timeout_keep_alive is 5s; expire idle pool sockets sooner so poll doesn't hit ReadError
+    async with httpx.AsyncClient(limits=httpx.Limits(keepalive_expiry=4.0)) as client:
         try:
             while True:
                 try:
