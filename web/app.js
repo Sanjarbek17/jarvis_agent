@@ -1548,48 +1548,12 @@ function drawWorkers() {
 
   const elements = [];
 
-  // Limit status card (Gemini or Claude)
+  // Limit status cards: the engine in use first, then the other one (ticket 32b91210: Claude always shows too)
   const limits = workers.limits || {};
-  const gemini = limits.gemini;
-  const claude = limits.claude;
-  const activeLimit = (limits.engine === "antigravity" && gemini)
-    ? gemini
-    : (limits.engine === "claude" && claude)
-      ? claude
-      : (gemini || claude);
-
-  if (activeLimit && activeLimit.remaining !== undefined) {
-    const isGemini = activeLimit === gemini;
-    const modelName = isGemini ? "Gemini" : "Claude";
-    const remPct = Math.round(activeLimit.remaining * 100);
-    const usedPct = Math.min(100, Math.max(0, Math.round((activeLimit.util ?? (1 - activeLimit.remaining)) * 100)));
-    const isDanger = activeLimit.remaining <= 0;
-    const isWarn = usedPct >= 80;
-    const levelClass = isDanger ? "danger" : isWarn ? "warning" : "ok";
-
-    const resetStr = activeLimit.resets_at_str ? ` · resets at ${activeLimit.resets_at_str}` : "";
-    const weeklyStr = (isGemini && activeLimit.weekly_remaining !== undefined)
-      ? `Weekly: ${Math.round(activeLimit.weekly_remaining * 100)}% left`
-      : "";
-
-    elements.push(
-      h("div", { class: `limit-card ${levelClass}` },
-        h("div", { class: "limit-header" },
-          h("div", { class: "limit-title-wrap" },
-            h("span", { class: `limit-dot ${levelClass}` }),
-            h("span", { class: "limit-title", text: `${modelName} Limit Status` })
-          ),
-          h("span", { class: `limit-badge ${levelClass}`, text: `${remPct}% remaining` })
-        ),
-        h("div", { class: "limit-bar-bg" },
-          h("div", { class: `limit-bar-fill ${levelClass}`, style: `width: ${usedPct}%` })
-        ),
-        h("div", { class: "limit-details" },
-          h("span", { class: "muted small", text: `${usedPct}% used (5-hour window)${resetStr}` }),
-          weeklyStr ? h("span", { class: "muted small", text: weeklyStr }) : null
-        )
-      )
-    );
+  const cards = [["Claude", limits.claude], ["Gemini", limits.gemini]];
+  if (limits.engine === "antigravity") cards.reverse();
+  for (const [modelName, lim] of cards) {
+    if (lim && lim.remaining !== undefined) elements.push(limitCard(modelName, lim));
   }
 
   if (note) elements.push(h("p", { class: "muted", text: note }));
@@ -1605,6 +1569,34 @@ function drawWorkers() {
     );
   }
   box.replaceChildren(...elements);
+}
+
+function limitCard(modelName, lim) {
+  const remPct = Math.round(lim.remaining * 100);
+  const usedPct = Math.min(100, Math.max(0, Math.round((lim.util ?? (1 - lim.remaining)) * 100)));
+  const weekLeft = lim.weekly_remaining == null ? null : Math.round(lim.weekly_remaining * 100);
+  const isDanger = lim.remaining <= 0 || weekLeft === 0;
+  const isWarn = usedPct >= 80 || (weekLeft !== null && weekLeft <= 20);
+  const levelClass = isDanger ? "danger" : isWarn ? "warning" : "ok";
+  const resetStr = lim.resets_at_str ? ` · resets at ${lim.resets_at_str}` : "";
+  const weeklyStr = weekLeft === null ? ""
+    : `Weekly: ${weekLeft}% left${lim.weekly_resets_str ? ` · resets ${lim.weekly_resets_str}` : ""}`;
+  return h("div", { class: `limit-card ${levelClass}` },
+    h("div", { class: "limit-header" },
+      h("div", { class: "limit-title-wrap" },
+        h("span", { class: `limit-dot ${levelClass}` }),
+        h("span", { class: "limit-title", text: `${modelName} Limit Status` })
+      ),
+      h("span", { class: `limit-badge ${levelClass}`, text: `${remPct}% remaining` })
+    ),
+    h("div", { class: "limit-bar-bg" },
+      h("div", { class: `limit-bar-fill ${levelClass}`, style: `width: ${usedPct}%` })
+    ),
+    h("div", { class: "limit-details" },
+      h("span", { class: "muted small", text: `${usedPct}% used (5-hour window)${resetStr}` }),
+      weeklyStr ? h("span", { class: "muted small", text: weeklyStr }) : null
+    )
+  );
 }
 
 async function pollWorkers() {

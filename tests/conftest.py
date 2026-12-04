@@ -30,6 +30,8 @@ def isolated_runner_state(tmp_path, monkeypatch):
     async def no_probe(*a, **kw):          # never a real Claude call from a test (ticket 59f4e775)
         return False
     monkeypatch.setattr(usagewatch, "probe", no_probe)
+    monkeypatch.setattr(usagewatch, "fetch_claude_usage", lambda: None)   # never the real Claude account
+    monkeypatch.setattr(usagewatch, "_claude_live", {"data": None, "at": 0.0})
 
     async def _no_caffeinate(*cmd, stdin="", timeout=30):
         return 0, ""
