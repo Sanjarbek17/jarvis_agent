@@ -45,7 +45,7 @@ from telethon.tl.functions.messages import GetFullChatRequest
 from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 
 from core.paths import VAR
-from core import accounts, answering, appserver, blocked, board, chatcmd, cluster, codewatch, received, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
+from core import accounts, answering, appserver, blocked, board, chatcmd, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
 from core.board import Ticket
 from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_ON, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
@@ -1327,6 +1327,8 @@ async def main():
         log.error("another Jarvis still holds the lock after waiting; exiting so it keeps running")
         return
     log.info("single-instance lock held (node=%s)", NODE_NAME)
+    if IS_MAC:   # Drive's server docs <-> the servers' copies, standby or primary (ticket 691e63e1)
+        asyncio.create_task(serverdocs.run_forever())
     link = asyncio.create_task(mac_standby_link()) if cluster.standby_expected() else None
     try:
         standby_end = await cluster.wait_while_standby()   # a server is the primary: wait until it's gone (ticket 757ea014)

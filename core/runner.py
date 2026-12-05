@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, tgfmt, usagewatch
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, serverdocs, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from .config import (rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
@@ -552,6 +552,7 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   memory says to put files there, skip that step and mention it in your summary.
 - To send Sanjar a file (an APK, a PDF...), run:
   {HERE / ".venv/bin/python"} {HERE / "scripts/send_file.py"} <file> "<caption>"
+{serverdocs.PROMPT_NOTE}
 - If you truly can't continue without a decision from Sanjar, stop and make the LAST line of
   your final message: {NEEDS_ME} <one short question>
 - NEEDS ME is only for a decision or something only Sanjar can give (a choice, a password, a code). Never
