@@ -793,9 +793,10 @@ async def mac_standby_link():
                     busy=lambda: bool(mac.current) or macremote.controlling(), ours_at=macremote.last_input_at)
     log.info("Mac link: the Mac takes Mac-only jobs from the servers while it's the standby (code %s)",
              codewatch.LOADED[0][:8])
-    # new Mac jobs merged into dev reach the link: reload when the checkout's code changes (ticket 20700c09)
+    # new Mac jobs merged into dev reach the link: reload when the checkout's code changes (ticket 20700c09); on each
+    # connect the Mac first catches up with the dev the servers pushed while it was away (ticket 3e3f28dd)
     idle_not = lambda: bool(mac.current) or macremote.controlling() or maclink.jobs_in_flight() > 0
-    await asyncio.gather(g.run_forever(), maclink.serve(macjobs.handlers(mac, g)),
+    await asyncio.gather(g.run_forever(), maclink.serve(macjobs.handlers(mac, g), on_connect=macjobs.catch_up),
                          codewatch.reload_when_new_code(idle_not))
 
 
