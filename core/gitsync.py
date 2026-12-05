@@ -22,7 +22,7 @@ import tarfile
 import time
 from pathlib import Path
 
-from .config import DEV, HERE, NODE_NAME, PROJECTS, reload_projects
+from .config import DEV, HERE, IS_MAC, NODE_NAME, PROJECTS, reload_projects
 
 log = logging.getLogger("jarvis.gitsync")
 
@@ -575,6 +575,78 @@ def sync_dev_local(repo: Path) -> dict:
     return {"status": "diverged"}
 
 
+def git_busy(repo: Path) -> bool:
+    """A merge, rebase or other git command is half done: the files on disk aren't a finished commit yet."""
+    r = _git(repo, "rev-parse", "--absolute-git-dir", timeout=10)
+    gitdir = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else repo / ".git"
+    return any((gitdir / n).exists() for n in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                                                "rebase-merge", "rebase-apply", "index.lock"))
+
+
+def follow_dev(repo: Path) -> str:
+    """Bring a checkout that sits on a clean, finished `dev` up to origin/dev (sync_dev_local: ff-only, never forced).
+    Returns its status ('pulled', 'up_to_date', 'dirty_skipped', 'diverged'...) or why it didn't try: a worker
+    using the checkout on its own branch ('not_on_dev') or in the middle of a merge ('git_busy') is left alone."""
+    if _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=10).stdout.strip() != "dev":
+        return "not_on_dev"
+    if git_busy(repo):
+        return "git_busy"
+    return sync_dev_local(repo).get("status", "")
+
+
+def follow_dev_folders(folders: list[str]) -> dict[str, str]:
+    """follow_dev for each git repo holding one of these folders (relative to ~/dev): {folder: status}."""
+    out: dict[str, str] = {}
+    seen: set[Path] = set()
+    dev = DEV.resolve()
+    for rel in folders:
+        folder = (DEV / str(rel)).resolve()
+        if folder != dev and dev not in folder.parents or not folder.exists():
+            continue                                   # only folders inside ~/dev, and only ones this node has
+        root = git_root(folder)
+        if root is None or root in seen:
+            continue
+        seen.add(root)
+        try:
+            out[str(rel)] = follow_dev(root)
+        except Exception as e:
+            out[str(rel)] = f"error: {type(e).__name__}: {str(e)[:150]}"
+    return out
+
+
+def project_folders(project: str) -> list[str]:
+    reload_projects()
+    return [str(f) for f in PROJECTS.get(project, {}).get("folders", [])]
+
+
+def follow_dev_all() -> dict[str, str]:
+    """follow_dev for every configured project's repos on this node (the Mac's catch-up when its link connects)."""
+    reload_projects()
+    return follow_dev_folders([f for cfg in PROJECTS.values() for f in cfg.get("folders", [])])
+
+
+async def tell_mac_to_follow(project: str, folders: list[str] | None = None) -> dict | None:
+    """On a server, after it synced a finished ticket's `dev`: have the Mac's checkouts of the project follow it too.
+    The servers can't SSH to the Mac, so this goes as a Mac-link job (core/macjobs.py `follow_dev`). None when this
+    is the Mac or the Mac isn't linked; it catches up by itself when its link connects (ticket 3e3f28dd)."""
+    if IS_MAC:
+        return None
+    from . import maclink
+    if not await maclink.available(fresh=True):
+        log.info("gitsync: the Mac isn't linked; it catches up on %s when it connects", project)
+        return None
+    if folders is None:
+        folders = project_folders(project)
+    if not folders:
+        return None
+    res = await maclink.call("follow_dev", timeout=200, project=project, folders=folders)
+    if res.get("ok"):
+        log.info("gitsync: the Mac followed dev for %s: %s", project, res.get("repos"))
+    else:
+        log.warning("gitsync: the Mac couldn't follow dev for %s: %s", project, res.get("error"))
+    return res
+
+
 def _is_same_git_repo(a: Path, b: Path) -> bool:
     if a.resolve() == b.resolve():
         return True
@@ -861,7 +933,8 @@ async def auto_ensure_project(project: str) -> list[dict]:
 
 
 async def auto_sync_project(project: str) -> list[dict]:
-    """Non-fatal hook called after a ticket finishes: push dev & sync dev + secrets to remote nodes."""
+    """Non-fatal hook called after a ticket finishes: push dev & sync dev + secrets to remote nodes, and on a server
+    have the linked Mac follow dev too."""
     if not auto_enabled():
         return []
     try:
@@ -869,6 +942,9 @@ async def auto_sync_project(project: str) -> list[dict]:
         for r in results:
             if r.get("action") in ("created", "linked"):
                 log.info("gitsync: %s private repo %s for %s", r["action"], r.get("slug"), project)
+        # the Mac isn't one of the SSH target nodes, so a server tells it over the Mac link (ticket 3e3f28dd)
+        if any(r.get("ok") for r in results):
+            await tell_mac_to_follow(project)
         return results
     except Exception as e:
         log.warning("gitsync: auto_sync_project(%s) failed: %s", project, e)

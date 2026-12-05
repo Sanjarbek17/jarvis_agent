@@ -199,10 +199,13 @@ async def _do(handlers: dict[str, Handler], job: dict) -> dict:
         return {"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
 
 
-async def _serve_one(name: str, url: str, handlers: dict[str, Handler]) -> None:
-    """Poll one server for jobs for as long as the Mac is a standby; each job runs on its own."""
+async def _serve_one(name: str, url: str, handlers: dict[str, Handler],
+                     on_connect: Callable[[], Awaitable] | None = None) -> None:
+    """Poll one server for jobs for as long as the Mac is a standby; each job runs on its own. on_connect runs (beside
+    the polling) each time the link to this server comes up, e.g. to catch up on what was done while it was down."""
     import httpx
     running: dict[str, asyncio.Task] = {}
+    side: set[asyncio.Task] = set()            # on_connect runs (not jobs: never listed to the server)
     backoff = 5.0
     connected = False
 
@@ -239,6 +242,10 @@ async def _serve_one(name: str, url: str, handlers: dict[str, Handler]) -> None:
                     if not connected:
                         log.info("mac link: connected to %s", name)
                         connected = True
+                        if on_connect is not None:
+                            task = asyncio.create_task(_connected(on_connect))
+                            side.add(task)
+                            task.add_done_callback(side.discard)
                     backoff = 5.0
                 except asyncio.CancelledError:
                     raise
@@ -253,14 +260,21 @@ async def _serve_one(name: str, url: str, handlers: dict[str, Handler]) -> None:
                     log.info("mac link: %s asks for %s", name, job.get("op"))
                     running[job["id"]] = asyncio.create_task(run(client, job))
         finally:
-            for t in running.values():
+            for t in [*running.values(), *side]:
                 t.cancel()
 
 
-async def serve(handlers: dict[str, Handler]) -> None:
+async def _connected(on_connect: Callable[[], Awaitable]) -> None:
+    try:
+        await on_connect()
+    except Exception:
+        log.exception("mac link: the on-connect step failed")
+
+
+async def serve(handlers: dict[str, Handler], on_connect: Callable[[], Awaitable] | None = None) -> None:
     """On the Mac: take jobs from every server until cancelled (the Mac takes over Jarvis, or stops)."""
     from . import cluster
     if not _headers():
         return
     servers = [(n, u) for n, u in cluster.node_urls().items() if n != "mac"]
-    await asyncio.gather(*(_serve_one(n, u, handlers) for n, u in servers))
+    await asyncio.gather(*(_serve_one(n, u, handlers, on_connect) for n, u in servers))

@@ -3,15 +3,36 @@
 Each job runs the same code the Mac uses when it runs Jarvis itself, so a tool behaves the same wherever Jarvis
 is: mac_task's worker, run_on_mac's snippet, the lock, the screenshot, the guard, Antigravity, the app's Mac
 screen, Instagram's live numbers, and the node-agent requests that run a Mac project's ticket here.
+
+`follow_dev`: when a ticket finishes on a server, the server tells the Mac to bring its checkouts of that project up
+to origin/dev (the servers can't SSH to the Mac, so the Mac never got it: ticket 3e3f28dd). catch_up() does the same
+for every project once each time the link connects, for what was finished while the Mac was offline.
 """
 import asyncio
+import logging
 import sys
 from pathlib import Path
 
 from .config import HERE
 from .maclink import Handler, b64
 
+log = logging.getLogger("jarvis.macjobs")
+
 MAX_PHOTOS = 10
+_catching_up = asyncio.Lock()
+
+
+async def catch_up() -> dict[str, str] | None:
+    """The link (re)connected: what the servers finished while the Mac was away reaches its checkouts now.
+    Connecting to two servers at once runs it once (None for the second)."""
+    from . import gitsync
+    if _catching_up.locked():
+        return None
+    async with _catching_up:
+        res = await asyncio.to_thread(gitsync.follow_dev_all)
+    moved = {k: v for k, v in res.items() if v not in ("up_to_date", "no_github_remote", "no_dev_branch")}
+    log.info("mac link: caught up with dev on connect: %s", moved or "all up to date")
+    return res
 
 
 def _files(paths: list[Path]) -> list[dict]:
@@ -110,6 +131,11 @@ def handlers(mac, guard) -> dict[str, Handler]:
     async def windows(a):
         return {"windows": await macremote.windows()}
 
+    async def follow_dev(a):
+        from . import gitsync
+        folders = [str(f) for f in a.get("folders") or []] or gitsync.project_folders(str(a.get("project") or ""))
+        return {"repos": await asyncio.to_thread(gitsync.follow_dev_folders, folders)}
+
     async def livestats_one(a):
         from . import livestats
         return {"result": await livestats._one(a.get("acc") or {}, asyncio.Semaphore(1))}
@@ -117,4 +143,4 @@ def handlers(mac, guard) -> dict[str, Handler]:
     return {"ping": ping, "run": run, "lock": lock, "screenshot": screenshot, "open_editor": open_editor,
             "mac_task": mac_task, "mac_progress": mac_progress, "mac_stop": mac_stop, "guard": guard_job,
             "rpc": rpc, "screen": screen, "frame": frame, "input": mac_input, "wake": wake, "release": release, "windows": windows,
-            "livestats_one": livestats_one}
+            "livestats_one": livestats_one, "follow_dev": follow_dev}
