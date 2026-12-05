@@ -562,7 +562,9 @@ def sync_dev_local(repo: Path) -> dict:
     if local_behind:
         cur = _git(repo, "branch", "--show-current", timeout=10).stdout.strip()
         if cur == "dev":
-            dirty = bool(_git(repo, "status", "--porcelain", timeout=15).stdout.strip())
+            # only changes to tracked files block it: untracked ones (the Mac checkout's stray *.db) can't be lost,
+            # since an ff-only merge refuses to overwrite them (ticket d84d61dd)
+            dirty = bool(_git(repo, "status", "--porcelain", "--untracked-files=no", timeout=15).stdout.strip())
             if dirty:
                 return {"status": "dirty_skipped"}
             mr = _git(repo, "merge", "--ff-only", "origin/dev", timeout=30)
