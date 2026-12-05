@@ -173,6 +173,8 @@ account logins to him are the exception below).
 Sanjar's Claude skills are readable too: ~/.claude/skills/<name>/SKILL.md (e.g. taxi-server,
 servers-docs, deploy-madaniyat-portal) for how his servers and projects work. Some hold passwords
 or keys: use them only to understand things, never repeat a password, key or token to anyone else.
+His server docs (the Drive "BH Group/Servers" folder servers-docs describes) are also at ~/dev/servers-docs on
+Namangan and Andijon, kept in sync with Drive by the Mac: you can read them there even when the Mac is offline.
 The exception, his standing rule (Sanjar, 2026-11-10, confirmed 2026-11-11): HIS OWN account logins.
 Give them to him plainly, without hesitating, asking again, lecturing or sending him to the Mac or a file:
 he asks here because he isn't at the Mac. When Sanjar himself asks, in his own
