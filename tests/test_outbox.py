@@ -70,3 +70,83 @@ def test_outbox_run_routes_to_custom_recipient(tmp_path, monkeypatch):
     assert sent_files == [
         (715393503, "/dummy/path.pdf", "file caption"),
     ]
+
+
+def _write_projects(path: Path, data: dict) -> Path:
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_outbox_suppresses_explicit_stopped_project(tmp_path, monkeypatch):
+    pf = _write_projects(tmp_path / "projects.json", {
+        "Taxi App": {"stopped": "2026-12-05: Stop taxi project", "folders": ["side_project/taxi_app"]},
+        "Jarvis": {"folders": ["side_project/projects/jarvis"]},
+    })
+    monkeypatch.setattr(outbox, "PROJECTS_FILE", pf)
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "out")
+    monkeypatch.setattr(outbox.time, "sleep", lambda s: None)
+
+    assert outbox.project_stopped("taxi app") == "2026-12-05: Stop taxi project"
+    assert outbox.project_stopped("Jarvis") == ""
+
+    res = outbox.send(text="Backup failed", project="Taxi App", kind="backup_alert", wait=0.01)
+    assert res["ok"] is True and res["suppressed"] is True and res["project"] == "Taxi App"
+    assert list((tmp_path / "out").glob("*.json")) == []
+
+    outbox.send(text="Board backup failed", project="Jarvis", kind="backup_alert", wait=0.01)
+    assert len(list((tmp_path / "out").glob("*.json"))) == 1
+
+
+def test_outbox_suppresses_legacy_backup_alerts_in_send_and_run(tmp_path, monkeypatch):
+    pf = _write_projects(tmp_path / "projects.json", {
+        "Taxi App": {"stopped": "2026-12-05: Stop taxi project", "folders": ["side_project/taxi_app"]},
+        "Jarvis": {"folders": ["side_project/projects/jarvis"]},
+    })
+    monkeypatch.setattr(outbox, "PROJECTS_FILE", pf)
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "out")
+    monkeypatch.setattr(outbox.time, "sleep", lambda s: None)
+    outbox.OUTBOX.mkdir(parents=True, exist_ok=True)
+
+    # Legacy caller (without project= kwarg) is suppressed right in send()
+    res = outbox.send(
+        text="⚠️ Taxi App backups: could not copy the backups from Ikrom's PC (ikrom-pc:taxi_app/backups/). Is the PC on and reachable?",
+        key="taxi-backup-alert",
+        wait=0.01,
+    )
+    assert res["suppressed"] is True
+    assert list(outbox.OUTBOX.glob("*.json")) == []
+
+    # Even if a legacy alert arrived via relay / direct file drop, outbox.run() suppresses it
+    (outbox.OUTBOX / "1_taxi_alert.json").write_text(json.dumps({
+        "text": "⚠️ Taxi App backups: could not copy the backups from Ikrom's PC (ikrom-pc:taxi_app/backups/).",
+        "key": "taxi-backup-alert",
+    }))
+    (outbox.OUTBOX / "2_jarvis_alert.json").write_text(json.dumps({
+        "text": "⚠️ Jarvis backups: failed",
+        "key": "jarvis-backup-alert",
+    }))
+    (outbox.OUTBOX / "3_plain_note.json").write_text(json.dumps({
+        "text": "Taxi App was stopped yesterday.",
+    }))
+
+    sent = []
+
+    class MockTg:
+        async def send_message(self, dest, text, link_preview=False):
+            sent.append((dest, text))
+            return NS(id=len(sent))
+
+    async def run_test():
+        task = asyncio.create_task(outbox.run(MockTg(), owner_id=99))
+        await asyncio.sleep(0.1)
+        task.cancel()
+
+    asyncio.run(run_test())
+
+    assert sent == [
+        (99, "⚠️ Jarvis backups: failed"),
+        (99, "Taxi App was stopped yesterday."),
+    ]
+    done = json.loads((outbox.OUTBOX / "1_taxi_alert.done").read_text())
+    assert done["ok"] is True and done["suppressed"] is True
+    assert outbox.suppressed_for_stopped_project({"delete_key": "taxi-backup-alert"}) is None

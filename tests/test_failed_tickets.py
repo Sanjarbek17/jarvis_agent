@@ -3,11 +3,15 @@ overloaded API, the network) is queued again by the runner itself; any other fai
 a stopped project's open tickets leave the queue and none of its tickets start."""
 import asyncio
 import json
+import plistlib
 import time
 from types import SimpleNamespace as NS
 
-from core import config, runner
+import pytest
+
+from core import config, macjobs, outbox, remote, runner
 from core.board import Ticket
+from scripts import host_service
 
 from tests.test_usage_limit import run_worker
 
@@ -161,11 +165,95 @@ def _tools_roundtrip(monkeypatch):
 
     monkeypatch.setattr(runner.board, "all_tickets", all_tickets)
     monkeypatch.setattr(runner.board, "unqueue", unqueue)
+
+    stopped_svcs = []
+
+    async def fake_stop_services(project):
+        stopped_svcs.append(project)
+        return ["namangan:apt-svc"]
+
+    monkeypatch.setattr(tools.remote, "stop_project_services", fake_stop_services)
     tools.hooks.runner = runner.Runner(lambda *a: None)
     srv = tools.make_server("test")
     out = str(asyncio.run(srv.call_tool("stop_project", {"project": "apartment search", "reason": "found a flat"})))
     assert "is stopped" in out and "n" in unqueued and config.project_stopped("Apartment Search").endswith("found a flat")
+    assert stopped_svcs == ["Apartment Search"]
+    assert "namangan:apt-svc" in out
     out = str(asyncio.run(srv.call_tool("add_task", {"project": "Apartment Search", "task": "x", "my_words": "x"})))
     assert "resume_project" in out or "Unknown project" in out
     out = str(asyncio.run(srv.call_tool("resume_project", {"project": "Apartment Search"})))
     assert "active again" in out and config.project_stopped("Apartment Search") == ""
+
+
+def test_disable_project_backup_jobs_disables_only_matching_backup_or_monitor_plists(tmp_path):
+    pf = tmp_path / "projects.json"
+    pf.write_text(json.dumps({
+        "Taxi App": {"folders": ["side_project/taxi_app"], "stopped": "2026-12-05: Stop taxi project"},
+        "Jarvis": {"folders": ["side_project/projects/jarvis"]},
+    }))
+    agents = tmp_path / "LaunchAgents"
+    agents.mkdir()
+
+    def write_plist(filename: str, label: str, args: list[str]):
+        (agents / filename).write_bytes(plistlib.dumps({"Label": label, "ProgramArguments": args}))
+
+    write_plist("com.sanjar.taxi-backup-pull.plist", "com.sanjar.taxi-backup-pull", ["/bin/bash", "/Users/s/.local/share/taxi-backups/pull_backups.sh"])
+    write_plist("com.sanjar.taxi-uptime.plist", "com.sanjar.taxi-uptime", ["/usr/bin/python3", "/Users/s/side_project/taxi_app/deploy/uptime/uptime_check.py"])
+    write_plist("com.sanjar.taxi-demo.plist", "com.sanjar.taxi-demo", ["/bin/bash", "/Users/s/.local/share/taxi-demo/demo_mac.sh"])
+    write_plist("com.sanjar.jarvis-board-backup.plist", "com.sanjar.jarvis-board-backup", ["/usr/bin/python3", "/Users/s/jarvis/scripts/backup_boards.py"])
+    write_plist("com.sanjar.jarvis.plist", "com.sanjar.jarvis", ["/usr/bin/python3", "/Users/s/jarvis/jarvis.py"])
+
+    cmds = []
+    disabled = macjobs.disable_project_backup_jobs(
+        "Taxi App", projects_file=pf, launch_agents_dir=agents, run_cmd=cmds.append
+    )
+    assert disabled == ["com.sanjar.taxi-backup-pull", "com.sanjar.taxi-uptime"]
+    assert any("bootout" in c and any("com.sanjar.taxi-backup-pull" in a for a in c) for c in cmds)
+    assert any("disable" in c and any("com.sanjar.taxi-uptime" in a for a in c) for c in cmds)
+    assert not (agents / "com.sanjar.taxi-backup-pull.plist").exists()
+    assert (agents / "com.sanjar.taxi-backup-pull.plist.disabled").exists()
+    assert (agents / "com.sanjar.taxi-uptime.plist.disabled").exists()
+    assert (agents / "com.sanjar.taxi-demo.plist").exists()
+    assert (agents / "com.sanjar.jarvis-board-backup.plist").exists()
+    assert (agents / "com.sanjar.jarvis.plist").exists()
+
+
+def test_stopped_project_refuses_hosted_service_start(tmp_path, monkeypatch):
+    pf = tmp_path / "projects.json"
+    pf.write_text(json.dumps({"Taxi App": {"stopped": "2026-12-05: Stop taxi project", "folders": []}}))
+    monkeypatch.setattr(config, "PROJECTS_FILE", pf)
+    monkeypatch.setattr(config, "_projects", {"mtime": 0.0, "version": 0})
+    monkeypatch.setattr(outbox, "PROJECTS_FILE", pf)
+    saved = dict(config.PROJECTS)
+    try:
+        config.reload_projects()
+        msg = asyncio.run(remote.manage_hosted_services(
+            server="namangan", action="start", slug="taxi-api", cwd="/tmp", cmd="echo hi", project="Taxi App"
+        ))
+        assert "is stopped" in msg
+        with pytest.raises(RuntimeError, match="is stopped"):
+            host_service.start_service("taxi-api", cwd="/tmp", cmd="echo hi", project="Taxi App")
+    finally:
+        config.PROJECTS.clear()
+        config.PROJECTS.update(saved)
+
+
+def test_stop_project_services_stops_active_matching_services(monkeypatch):
+    calls = []
+
+    async def fake_call_node(host, method, path, payload=None, timeout=20.0):
+        calls.append((host, method, path, payload))
+        if method == "GET" and host == "namangan":
+            return {"services": [
+                {"slug": "taxi-api", "project": "Taxi App", "active": True},
+                {"slug": "other-svc", "project": "Theater", "active": True},
+                {"slug": "old-taxi", "project": "Taxi App", "active": False},
+            ]}
+        if method == "GET" and host == "andijon":
+            raise RuntimeError("offline")
+        return {"ok": True}
+
+    monkeypatch.setattr(remote, "call_node", fake_call_node)
+    stopped = asyncio.run(remote.stop_project_services("taxi app"))
+    assert stopped == ["namangan:taxi-api"]
+    assert ("namangan", "POST", "/services/stop", {"slug": "taxi-api", "remove": False}) in calls

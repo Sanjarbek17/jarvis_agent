@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 
 from . import cluster
-from .config import DEV, PROJECTS, REMOTE_HOSTS, reload_projects
+from .config import DEV, PROJECTS, REMOTE_HOSTS, project_stopped, reload_projects
 
 log = logging.getLogger("jarvis.remote")
 
@@ -294,6 +294,31 @@ async def sync_hosted_dns(host: str) -> list[dict]:
     return services
 
 
+async def stop_project_services(project: str) -> list[str]:
+    """Stop any active hosted services belonging to a stopped project across remote servers."""
+    want = project.strip().lower()
+    if not want:
+        return []
+    stopped: list[str] = []
+    for h in REMOTE_HOSTS:
+        try:
+            res = await call_node(h, "GET", "/services/list", None, timeout=10.0)
+        except Exception as e:
+            log.warning("couldn't list hosted services on %s while stopping %s: %s", h, project, e)
+            continue
+        for svc in res.get("services") or []:
+            if not svc.get("active"):
+                continue
+            svc_proj = str(svc.get("project") or "").strip().lower()
+            if svc_proj == want and svc.get("slug"):
+                try:
+                    await call_node(h, "POST", "/services/stop", {"slug": svc["slug"], "remove": False}, timeout=15.0)
+                    stopped.append(f"{h}:{svc['slug']}")
+                except Exception as e:
+                    log.warning("couldn't stop hosted service %s on %s: %s", svc["slug"], h, e)
+    return stopped
+
+
 async def manage_hosted_services(
     server: str = "",
     action: str = "list",
@@ -304,6 +329,7 @@ async def manage_hosted_services(
     health_path: str = "/health",
     continuous: bool = True,
     description: str = "",
+    project: str = "",
 ) -> str:
     """List, start, or stop continuous/preview hosted services on Andijon / Namangan."""
     act = (action or "list").strip().lower()
@@ -342,6 +368,8 @@ async def manage_hosted_services(
         return f"Stopped `{res.get('slug', slug)}` on {host}."
 
     if act == "start":
+        if project.strip() and (why := project_stopped(project.strip())):
+            return f"{project.strip()} is stopped ({why}). Resume it before starting services."
         if not cwd.strip() or not cmd.strip():
             return "Starting a service requires `cwd` and `cmd`."
         res = await call_node(
@@ -356,6 +384,7 @@ async def manage_hosted_services(
                 "health_path": health_path,
                 "continuous": continuous,
                 "description": description,
+                "project": project.strip(),
             },
             timeout=40.0,
         )
