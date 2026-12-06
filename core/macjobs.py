@@ -10,16 +10,100 @@ for every project once each time the link connects, for what was finished while 
 """
 import asyncio
 import logging
+import os
+import plistlib
+import re
+import subprocess
 import sys
 from pathlib import Path
 
+from . import outbox
 from .config import HERE
 from .maclink import Handler, b64
 
 log = logging.getLogger("jarvis.macjobs")
 
 MAX_PHOTOS = 10
+LAUNCH_AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
 _catching_up = asyncio.Lock()
+
+
+def _is_backup_or_monitor_plist(filename: str, label: str, text: str) -> bool:
+    name_l = f"{filename}\n{label}".lower()
+    if any(tok in name_l for tok in ("backup", "uptime", "monitor", "watchdog")):
+        return True
+    text_l = text.lower()
+    return "pull_backups" in text_l or "uptime_check" in text_l
+
+
+def _plist_matches_project(project: str, info: dict, filename: str, label: str, text: str) -> bool:
+    if label in ("com.sanjar.jarvis", "com.sanjar.jarvis-watchdog", "com.sanjar.jarvis-app-tunnel"):
+        return False
+    phrases, prefixes = outbox._project_tokens(project, info)
+    collapsed = re.sub(r"[^a-z0-9]+", "", project.strip().lower())
+    if len(collapsed) >= 5:
+        phrases = phrases | {collapsed}
+    extra_prefixes = set(prefixes)
+    for p in list(prefixes):
+        if "-" in p:
+            extra_prefixes.add(p.replace("-", "."))
+    haystack = f"{filename}\n{label}\n{text}".lower()
+    label_l = f"{filename}\n{label}".lower()
+    return any(kp in label_l for kp in extra_prefixes) or any(
+        re.search(rf"(?<![a-z0-9]){re.escape(ph)}(?![a-z0-9])", haystack) for ph in phrases
+    )
+
+
+def disable_project_backup_jobs(
+    project: str,
+    projects_file: Path | None = None,
+    launch_agents_dir: Path | None = None,
+    run_cmd=None,
+) -> list[str]:
+    """Unload, disable, and rename matching backup/monitor LaunchAgents for a stopped project."""
+    agents_dir = launch_agents_dir or LAUNCH_AGENTS_DIR
+    if not agents_dir.is_dir() or not project.strip():
+        return []
+    data = outbox._projects_data(projects_file)
+    canon, info = project.strip(), {}
+    for name, cfg in data.items():
+        if name.lower() == canon.lower() and isinstance(cfg, dict):
+            canon, info = name, cfg
+            break
+    runner = run_cmd or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True, timeout=15))
+    uid = os.getuid()
+    disabled: list[str] = []
+    for plist_path in sorted(agents_dir.glob("com.sanjar.*.plist")):
+        try:
+            raw = plist_path.read_bytes()
+        except OSError:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        label = plist_path.stem
+        try:
+            parsed = plistlib.loads(raw)
+            if isinstance(parsed, dict) and parsed.get("Label"):
+                label = str(parsed["Label"])
+        except Exception:
+            pass
+        if not _is_backup_or_monitor_plist(plist_path.name, label, text):
+            continue
+        if not _plist_matches_project(canon, info, plist_path.name, label, text):
+            continue
+        try:
+            runner(["launchctl", "bootout", f"gui/{uid}/{label}"])
+            runner(["launchctl", "disable", f"gui/{uid}/{label}"])
+        except Exception as e:
+            log.warning("launchctl disable failed for %s: %s", label, e)
+        target = plist_path.with_name(f"{plist_path.name}.disabled")
+        try:
+            plist_path.replace(target)
+        except OSError as e:
+            log.warning("couldn't rename %s: %s", plist_path, e)
+            continue
+        disabled.append(label)
+        log.info("disabled LaunchAgent %s for stopped project %s", label, canon)
+    return disabled
 
 
 async def catch_up() -> dict[str, str] | None:
@@ -140,7 +224,11 @@ def handlers(mac, guard) -> dict[str, Handler]:
         from . import livestats
         return {"result": await livestats._one(a.get("acc") or {}, asyncio.Semaphore(1))}
 
+    async def disable_project_jobs(a):
+        proj = str(a.get("project") or "").strip()
+        return {"disabled": await asyncio.to_thread(disable_project_backup_jobs, proj) if proj else []}
+
     return {"ping": ping, "run": run, "lock": lock, "screenshot": screenshot, "open_editor": open_editor,
             "mac_task": mac_task, "mac_progress": mac_progress, "mac_stop": mac_stop, "guard": guard_job,
             "rpc": rpc, "screen": screen, "frame": frame, "input": mac_input, "wake": wake, "release": release, "windows": windows,
-            "livestats_one": livestats_one, "follow_dev": follow_dev}
+            "livestats_one": livestats_one, "follow_dev": follow_dev, "disable_project_jobs": disable_project_jobs}

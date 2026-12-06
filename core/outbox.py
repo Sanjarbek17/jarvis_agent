@@ -14,6 +14,7 @@ import base64
 import fcntl
 import json
 import logging
+import re
 import time
 import uuid
 from pathlib import Path
@@ -21,6 +22,7 @@ from pathlib import Path
 from .paths import VAR
 
 HERE = Path(__file__).parent.parent
+PROJECTS_FILE = HERE / "config" / "projects.json"
 OUTBOX = VAR / "outbox"
 LOCK = VAR / "jarvis.lock"            # held by the running Jarvis (single-instance lock)
 SECRET_2FA = VAR / "state" / "tg_2fa_pending"   # /2fa <password> lands here for a waiting login
@@ -42,10 +44,116 @@ def jarvis_running() -> bool:
         return False
 
 
+def _projects_data(projects_file: Path | None = None) -> dict[str, dict]:
+    """Read projects.json using stdlib only so external scripts can import outbox cheaply."""
+    target = projects_file or PROJECTS_FILE
+    try:
+        data = json.loads(target.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _stopped_reason(val) -> str:
+    if not val:
+        return ""
+    return (val.strip() or "stopped") if isinstance(val, str) else "stopped"
+
+
+def stopped_projects(projects_file: Path | None = None) -> dict[str, dict]:
+    """Return {project_name: config_dict} for every project marked stopped in projects.json."""
+    return {
+        name: info
+        for name, info in _projects_data(projects_file).items()
+        if isinstance(info, dict) and info.get("stopped")
+    }
+
+
+def project_stopped(project: str, projects_file: Path | None = None) -> str:
+    """Why `project` is stopped ("" = active or unknown); case-insensitive."""
+    want = project.strip().lower()
+    if not want:
+        return ""
+    for name, info in _projects_data(projects_file).items():
+        if name.lower() == want and isinstance(info, dict):
+            return _stopped_reason(info.get("stopped"))
+    return ""
+
+
+def _project_tokens(name: str, info: dict) -> tuple[set[str], set[str]]:
+    """Return (phrase_tokens, key_prefixes) identifying a project in alert text or outbox keys."""
+    low = name.strip().lower()
+    phrases = {
+        low,
+        re.sub(r"[^a-z0-9]+", "-", low).strip("-"),
+        re.sub(r"[^a-z0-9]+", "_", low).strip("_"),
+    }
+    for folder in info.get("folders") or []:
+        base = Path(str(folder)).name.strip().lower()
+        if base:
+            phrases.add(base)
+            phrases.add(base.replace("_", "-"))
+    phrases = {p for p in phrases if len(p) >= 4}
+    key_prefixes = set(phrases)
+    words = re.findall(r"[a-z0-9]+", low)
+    if words and len(words[0]) >= 4:
+        first = words[0]
+        for suffix in ("backup", "uptime", "monitor", "watchdog"):
+            key_prefixes.add(f"{first}-{suffix}")
+            key_prefixes.add(f"{first}_{suffix}")
+    return phrases, key_prefixes
+
+
+def _is_backup_or_alert(note: dict) -> bool:
+    kind = str(note.get("kind") or "").strip().lower()
+    if kind in ("backup", "backup_alert", "alert", "monitor"):
+        return True
+    key_l = str(note.get("key") or "").lower()
+    if "backup" in key_l or "uptime" in key_l or key_l.endswith("-alert"):
+        return True
+    text = f"{note.get('text') or ''}\n{note.get('caption') or ''}"
+    text_l = text.lower()
+    if re.search(r"\bbackups?\b", text_l) and (
+        "⚠️" in text
+        or any(tok in text_l for tok in (
+            "could not", "failed", "failure", "error", "unreachable", "stopped",
+            "no database backup", "hours old", "alert",
+        ))
+    ):
+        return True
+    if "⚠️" in text and any(tok in text_l for tok in ("uptime", "is down", "no answer", "unreachable")):
+        return True
+    return False
+
+
+def suppressed_for_stopped_project(note: dict, projects_file: Path | None = None) -> tuple[str, str] | None:
+    """Return (project_name, reason) if this outbox note belongs to a stopped project and must not be sent."""
+    if note.get("delete_key") and not note.get("text") and not note.get("file"):
+        return None
+    proj = str(note.get("project") or "").strip()
+    if proj:
+        for name, info in _projects_data(projects_file).items():
+            if name.lower() == proj.lower() and isinstance(info, dict):
+                why = _stopped_reason(info.get("stopped"))
+                return (name, why) if why else None
+        return None
+    if not _is_backup_or_alert(note):
+        return None
+    key_l = str(note.get("key") or "").lower()
+    haystack = f"{note.get('text') or ''}\n{note.get('caption') or ''}\n{key_l}".lower()
+    for name, info in stopped_projects(projects_file).items():
+        phrases, key_prefixes = _project_tokens(name, info)
+        if any(kp in key_l for kp in key_prefixes) or any(
+            re.search(rf"(?<![a-z0-9]){re.escape(ph)}(?![a-z0-9])", haystack) for ph in phrases
+        ):
+            return name, _stopped_reason(info.get("stopped"))
+    return None
+
+
 def send(text: str = "", file: str | Path = "", caption: str = "", key: str = "",
          delete_key: str = "", document: bool = False, whoami: bool = False, accept_login: bytes = b"",
          wait: float = 120, app: bool = False, chat: str = "", announce: dict | None = None,
-         spambot: bool = False, to: int | str = 0) -> dict:
+         spambot: bool = False, to: int | str = 0, project: str = "", kind: str = "") -> dict:
     """Queue a message for Jarvis to send to Sanjar (or another recipient) and wait for the result.
     to: recipient (user ID, chat ID, or username); defaults to 0 (sends to Sanjar/owner_id).
     key: name this message; a later message with the same key replaces it (old one deleted).
@@ -54,11 +162,20 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
     accept_login: a QR login token; Jarvis approves it, like scanning it on a logged-in phone.
     app: the file also shows in the Jarvis app and website, in app chat `chat` or else in Updates.
     announce: {"chat", "text", "file"} - one post in an approved group (core/announce.py); spambot: ask @SpamBot.
+    project/kind: optional project and job kind (e.g. "backup", "backup_alert"); stopped projects are suppressed.
     Returns {"ok": bool, ...}."""
     note = {"text": text, "file": str(Path(file).resolve()) if file else "", "caption": caption,
             "key": key, "delete_key": delete_key, "document": document, "whoami": whoami,
             "accept_login": base64.b64encode(accept_login).decode(), "app": app, "chat": chat,
             "announce": announce, "spambot": spambot, "to": to}
+    if project:
+        note["project"] = project
+    if kind:
+        note["kind"] = kind
+    if suppressed := suppressed_for_stopped_project(note):
+        proj, why = suppressed
+        log.info("outbox send suppressed: %s is stopped (%s)", proj, why)
+        return {"ok": True, "suppressed": True, "project": proj, "reason": why}
     from . import relay
     if url := relay.target():          # this node doesn't run Jarvis (e.g. the Mac as a standby): the one that does sends it
         return _send_there(url, note, wait)
@@ -155,6 +272,13 @@ async def run(tg, owner_id: int, on_file=None) -> None:
             result: dict = {"ok": True}
             try:
                 note = json.loads(f.read_text())
+                if suppressed := suppressed_for_stopped_project(note):
+                    proj, why = suppressed
+                    log.info("outbox note %s suppressed: %s is stopped (%s)", f.name, proj, why)
+                    result = {"ok": True, "suppressed": True, "project": proj, "reason": why}
+                    f.with_suffix(".done").write_text(json.dumps(result))
+                    f.unlink(missing_ok=True)
+                    continue
                 if note.get("accept_login"):
                     from telethon.tl.functions.auth import AcceptLoginTokenRequest
                     await tg(AcceptLoginTokenRequest(base64.b64decode(note["accept_login"])))

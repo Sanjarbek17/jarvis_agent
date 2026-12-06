@@ -59,7 +59,8 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "online", lambda timeout=3: True)
     monkeypatch.setattr(runner, "project_host", lambda p: runner.NODE_NAME)
     monkeypatch.setattr(board, "project_host", lambda p: runner.NODE_NAME)   # board.ticket_host() asks it
-    from core import accounts, origin
+    from core import accounts, macjobs, origin
+    monkeypatch.setattr(macjobs, "LAUNCH_AGENTS_DIR", tmp_path / "LaunchAgents")
     monkeypatch.setattr(origin, "FILE", tmp_path / "ticket_origin.json")
     monkeypatch.setattr(accounts, "ACCOUNTS_FILE", tmp_path / "agy_accounts.json")
     monkeypatch.setattr(accounts, "APPLIED_FILE", tmp_path / "agy_applied.json")

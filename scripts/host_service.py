@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from core import outbox  # noqa: E402
 from core.config import NODE_NAME, STATE  # noqa: E402
 
 HOSTED_DIR = Path.home() / "var" / "hosted"
@@ -210,6 +211,8 @@ def start_service(
     env: dict[str, str] | None = None,
 ) -> dict:
     """Create/restart systemd user service + user nginx vhost for a project web/backend service."""
+    if project and (why := outbox.project_stopped(project)):
+        raise RuntimeError(f"{project} is stopped ({why}); resume it before starting services.")
     slug = sanitize_slug(slug)
     port = allocate_port(slug, port)
     domain = domain_for(slug)

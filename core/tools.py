@@ -16,7 +16,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, grants, localboard, maclink, memory, origin, remote
+from . import board, cluster, coremem, grants, localboard, macjobs, maclink, memory, origin, remote
 from . import runner as runner_mod
 from .config import (DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
@@ -364,7 +364,8 @@ def make_server(source: str) -> MCPServer:
     async def stop_project(project: str, reason: str) -> str:
         """Stop a whole project Sanjar is done with or has paused (e.g. "stop the apartment search"): its
         running workers stop, its open tickets (Queued, Needs me, Failed) leave Jarvis's queue so they don't
-        sit on the board, and no ticket of it starts until resume_project. Nothing is deleted. reason: his words."""
+        sit on the board, its hosted services and scheduled backup/monitor jobs stop, and no ticket of it
+        starts until resume_project. Nothing is deleted. reason: his words."""
         name = _project_name(project)
         if not name:
             return f"Unknown project {project!r}. Known: {', '.join(PROJECTS)}"
@@ -372,10 +373,20 @@ def make_server(source: str) -> MCPServer:
         set_project_stopped(name, why)
         stopped = await hooks.runner.stop_and_wait(name, f"the project is stopped ({why})") if hooks.runner.targets(name) else []
         closed = await runner_mod.close_project_tickets(name, why)
+        stopped_svcs = await remote.stop_project_services(name)
+        if IS_MAC:
+            disabled_jobs = await asyncio.to_thread(macjobs.disable_project_backup_jobs, name)
+        else:
+            res = await on_mac("disable_project_jobs", timeout=20, project=name)
+            disabled_jobs = list((res or {}).get("disabled") or []) if res and res.get("ok") else []
         refs = [t.ref for t in stopped] + [t.ref for t in closed]
-        return (f"{name} is stopped. " + (f"Took {len(refs)} ticket(s) off the queue: {', '.join(refs)}."
-                                          if refs else "It had no open tickets.")
-                + " Its own autopilot (if it has one) isn't touched by this; switch that off as its notes say.")
+        parts = [f"{name} is stopped."]
+        parts.append(f"Took {len(refs)} ticket(s) off the queue: {', '.join(refs)}." if refs else "It had no open tickets.")
+        if stopped_svcs:
+            parts.append(f"Stopped hosted service(s): {', '.join(stopped_svcs)}.")
+        if disabled_jobs:
+            parts.append(f"Disabled scheduled job(s): {', '.join(disabled_jobs)}.")
+        return " ".join(parts) + " Any external autopilot outside Jarvis/launchd isn't touched by this."
 
     @server.tool()
     async def resume_project(project: str) -> str:
