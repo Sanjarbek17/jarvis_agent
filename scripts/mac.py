@@ -15,6 +15,10 @@
 Coordinates are screen points, top-left = 0,0, the same as the pixels of `shot`.
 Needs Accessibility (mouse/keys) and Screen Recording (shot) for the app that runs Jarvis.
 """
+import ctypes
+import hashlib
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -22,7 +26,9 @@ import time
 from pathlib import Path
 
 import ApplicationServices as AS
+import objc
 import Quartz as Q
+from Foundation import NSArray, NSMutableData
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core.paths import VAR  # noqa: E402
@@ -66,6 +72,9 @@ MODS = {"cmd": Q.kCGEventFlagMaskCommand, "command": Q.kCGEventFlagMaskCommand,
         "shift": Q.kCGEventFlagMaskShift, "fn": Q.kCGEventFlagMaskSecondaryFn}
 # the modifier keys themselves, pressed and let go around a combo (ticket 59c7e073)
 MOD_KEYS = {"cmd": 55, "command": 55, "shift": 56, "alt": 58, "option": 58, "ctrl": 59, "control": 59, "fn": 63}
+# Arrow and navigation keys natively carry NumericPad | SecondaryFn; stripping them makes Mission Control ignore ctrl+arrow.
+NAV_KEYS = {115, 116, 119, 121, 123, 124, 125, 126}
+NAV_FLAGS = Q.kCGEventFlagMaskNumericPad | Q.kCGEventFlagMaskSecondaryFn
 
 
 def check() -> None:
@@ -155,6 +164,7 @@ def key(combo: str) -> None:
         e = Q.CGEventCreateKeyboardEvent(None, keycode, down)
         Q.CGEventSetFlags(e, flags)
         _post(e)
+        time.sleep(0.01)
 
 
 def combo_events(mods: list[str], keycode: int) -> list[tuple[int, bool, int]]:
@@ -163,10 +173,11 @@ def combo_events(mods: list[str], keycode: int) -> list[tuple[int, bool, int]]:
     last event as "held"; sending only the key with Cmd set left Cmd held after every shortcut, so the next click
     was a Cmd-click (a Dock icon opened in Finder) and typed letters were shortcuts (4445813a)."""
     events, held = [], 0
+    extra = NAV_FLAGS if keycode in NAV_KEYS else 0
     for m in mods:
         held |= MODS[m]
         events.append((MOD_KEYS[m], True, held))
-    events += [(keycode, True, held), (keycode, False, held)]
+    events += [(keycode, True, held | extra), (keycode, False, held | extra)]
     for m in reversed(mods):
         held &= ~MODS[m]
         events.append((MOD_KEYS[m], False, held))
@@ -177,7 +188,6 @@ def combo_events(mods: list[str], keycode: int) -> list[tuple[int, bool, int]]:
 
 def frame(width: int = 1024, quality: float = 0.5) -> tuple[bytes, int, int]:
     """The main display as JPEG `width` pixels wide, in memory (no screencapture, no files): ~60 ms."""
-    from Foundation import NSMutableData
     image = Q.CGDisplayCreateImage(Q.CGMainDisplayID())
     if image is None:
         raise RuntimeError("no picture: Screen Recording is off, or the display is asleep")
@@ -198,7 +208,7 @@ def cursor() -> tuple[int, int]:
 
 def windows() -> list[dict]:
     """The windows on screen, front to back: [{pid, app, title}] (ticket 95256775). Titles need Screen Recording."""
-    me = __import__("os").getpid()
+    me = os.getpid()
     out = []
     for w in Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements, Q.kCGNullWindowID) or []:
         if w.get("kCGWindowLayer") != 0 or w.get("kCGWindowOwnerPID") == me:
@@ -209,6 +219,157 @@ def windows() -> list[dict]:
         out.append({"pid": int(w["kCGWindowOwnerPID"]), "app": str(w.get("kCGWindowOwnerName") or ""),
                     "title": str(w.get("kCGWindowName") or "")})
     return out
+
+
+_CG_CACHE: tuple | None = None
+
+
+def _cg():
+    """CoreGraphics + CoreFoundation private Space functions (loaded once)."""
+    global _CG_CACHE
+    if _CG_CACHE is None:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cg.CGSMainConnectionID.restype = ctypes.c_uint32
+        cg.CGSGetActiveSpace.argtypes = [ctypes.c_uint32]
+        cg.CGSGetActiveSpace.restype = ctypes.c_uint64
+        cg.CGSCopyManagedDisplaySpaces.argtypes = [ctypes.c_uint32]
+        cg.CGSCopyManagedDisplaySpaces.restype = ctypes.c_void_p
+        cg.CGSManagedDisplaySetCurrentSpace.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint64]
+        cg.CGSManagedDisplaySetCurrentSpace.restype = ctypes.c_int
+        cg.CGSCopySpacesForWindows.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        cg.CGSCopySpacesForWindows.restype = ctypes.c_void_p
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        _CG_CACHE = (cg, cf)
+    return _CG_CACHE
+
+
+def _main_display_entry(displays: list) -> dict:
+    """Pick the main display's entry from CGSCopyManagedDisplaySpaces."""
+    if not displays:
+        return {}
+    try:
+        uuid_ref = Q.CGDisplayCreateUUIDFromDisplayID(Q.CGMainDisplayID())
+        if uuid_ref is not None:
+            main_uuid = str(Q.CFUUIDCreateString(None, uuid_ref)).upper()
+            for d in displays:
+                if str(d.get("Display Identifier") or "").upper() == main_uuid:
+                    return d
+    except Exception:
+        pass
+    return displays[0]
+
+
+def _space_apps(cg, cid: int) -> dict[int, list[str]]:
+    """Best-effort map of Space id -> distinct app names with normal windows on that Space."""
+    by_space: dict[int, list[str]] = {}
+    me = os.getpid()
+    try:
+        wins = Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionAll | Q.kCGWindowListExcludeDesktopElements, Q.kCGNullWindowID) or []
+        for w in wins:
+            if w.get("kCGWindowLayer") != 0 or w.get("kCGWindowOwnerPID") == me:
+                continue
+            b = w.get("kCGWindowBounds") or {}
+            if b.get("Width", 0) < 80 or b.get("Height", 0) < 60:
+                continue
+            app = str(w.get("kCGWindowOwnerName") or "").strip()
+            wid = int(w.get("kCGWindowNumber") or 0)
+            if not app or wid <= 0:
+                continue
+            ptr = cg.CGSCopySpacesForWindows(cid, 0x7, objc.pyobjc_id(NSArray.arrayWithObject_(wid)))
+            if not ptr:
+                continue
+            for sid in objc.objc_object(c_void_p=ptr):
+                apps = by_space.setdefault(int(sid), [])
+                if app not in apps:
+                    apps.append(app)
+    except Exception:
+        pass
+    return by_space
+
+
+def _space_label(s: dict, desktop_num: int, apps: list[str]) -> str:
+    """Human-readable label for a Desktop or fullscreen Space."""
+    stype = int(s.get("type") or 0)
+    if stype == 4:
+        tiles = ((s.get("TileLayoutManager") or {}).get("TileSpaces")) or []
+        parts = []
+        for t in tiles:
+            app = str(t.get("appName") or "").strip()
+            title = str(t.get("name") or "").strip()
+            if app and title and title != app:
+                parts.append(f"{app}: {title}")
+            elif app or title:
+                parts.append(app or title)
+        if parts:
+            return " + ".join(parts)
+    base = f"Desktop {desktop_num}"
+    return f"{base}: {', '.join(apps[:3])}" if apps else base
+
+
+def spaces() -> list[dict]:
+    """Spaces (Desktops + fullscreen apps) on the main display, left to right (ticket 764b0470)."""
+    cg, _ = _cg()
+    cid = cg.CGSMainConnectionID()
+    ptr = cg.CGSCopyManagedDisplaySpaces(cid)
+    if not ptr:
+        raise RuntimeError("Couldn't read the Mac's Spaces.")
+    entry = _main_display_entry(list(objc.objc_object(c_void_p=ptr) or []))
+    raw = list(entry.get("Spaces") or [])
+    if not raw:
+        raise RuntimeError("No Spaces found on the Mac.")
+    current_id = int(((entry.get("Current Space") or {}).get("id64")) or cg.CGSGetActiveSpace(cid) or 0)
+    apps_map = _space_apps(cg, cid)
+    out = []
+    desktop_num = 0
+    for idx, s in enumerate(raw, 1):
+        sid = int(s.get("id64") or 0)
+        stype = int(s.get("type") or 0)
+        if stype != 4:
+            desktop_num += 1
+        out.append({
+            "id": sid,
+            "index": idx,
+            "name": _space_label(s, desktop_num, apps_map.get(sid, [])),
+            "type": stype,
+            "current": sid == current_id,
+        })
+    return out
+
+
+def switch_space(space_id: int = 0, index: int = 0) -> None:
+    """Switch to the requested Space (by id64 or 1-based index on the main display) (ticket 764b0470)."""
+    cg, cf = _cg()
+    cid = cg.CGSMainConnectionID()
+    ptr = cg.CGSCopyManagedDisplaySpaces(cid)
+    entry = _main_display_entry(list(objc.objc_object(c_void_p=ptr) or []))
+    raw = list(entry.get("Spaces") or [])
+    if not raw:
+        raise RuntimeError("No Spaces found on the Mac.")
+    ids = [int(s.get("id64") or 0) for s in raw]
+    cur_id = int(((entry.get("Current Space") or {}).get("id64")) or cg.CGSGetActiveSpace(cid) or 0)
+    cur_pos = ids.index(cur_id) if cur_id in ids else 0
+    if space_id > 0 and space_id in ids:
+        tgt_pos = ids.index(space_id)
+    elif 1 <= index <= len(ids):
+        tgt_pos = index - 1
+    else:
+        raise RuntimeError("That Space is no longer open.")
+    delta = tgt_pos - cur_pos
+    if delta == 0:
+        return
+    combo = "ctrl+right" if delta > 0 else "ctrl+left"
+    for i in range(abs(delta)):
+        key(combo)
+        if i + 1 < abs(delta):
+            time.sleep(0.35)
+    time.sleep(0.4)
+    if cg.CGSGetActiveSpace(cid) != ids[tgt_pos]:
+        disp_id = str(entry.get("Display Identifier") or "")
+        if disp_id:
+            cf_disp = cf.CFStringCreateWithCString(None, disp_id.encode(), 0x08000100)
+            cg.CGSManagedDisplaySetCurrentSpace(cid, cf_disp, ids[tgt_pos])
 
 
 FOCUS_SCRIPT = """on run argv
@@ -239,16 +400,21 @@ def handle(req: dict) -> tuple[dict, bytes]:
     if op == "shot":
         jpeg, w, h = frame(int(req.get("w", 1024)), float(req.get("q", 0.5)))
         cx, cy = cursor()
-        digest = __import__("hashlib").blake2b(jpeg, digest_size=8).hexdigest()
+        digest = hashlib.blake2b(jpeg, digest_size=8).hexdigest()
         if digest == req.get("last"):
             return {"ok": True, "same": True, "cx": cx, "cy": cy}, b""
         return {"ok": True, "len": len(jpeg), "w": w, "h": h, "cx": cx, "cy": cy, "hash": digest}, jpeg
     if op == "windows":
         return {"ok": True, "windows": windows()}, b""
+    if op == "spaces":
+        return {"ok": True, "spaces": spaces()}, b""
     if not AS.AXIsProcessTrusted():
         raise RuntimeError("Accessibility is off for Jarvis, so it can't use the mouse or keyboard.")
     if op == "focus":
         focus(req["pid"], req.get("title") or "")
+        return {"ok": True}, b""
+    if op == "space":
+        switch_space(int(req.get("id") or 0), int(req.get("index") or 0))
         return {"ok": True}, b""
     x, y = req.get("x"), req.get("y")
     if op == "move":
@@ -277,7 +443,6 @@ def handle(req: dict) -> tuple[dict, bytes]:
 
 
 def serve() -> None:
-    import json
     out = sys.stdout.buffer
     for line in sys.stdin.buffer:
         try:

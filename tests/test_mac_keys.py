@@ -37,3 +37,13 @@ def test_posted_events_end_clean_and_clicks_carry_nothing(monkeypatch):
 def test_unknown_modifier_refused():
     with pytest.raises(SystemExit):
         mac.key("hyper+t")
+
+
+def test_arrow_combo_keeps_navigation_flags_and_releases_cleanly():
+    ev = mac.combo_events(["ctrl"], mac.KEYS["right"])
+    assert ev == [
+        (59, True, CTRL),
+        (124, True, CTRL | mac.NAV_FLAGS),
+        (124, False, CTRL | mac.NAV_FLAGS),
+        (59, False, 0),
+    ]
