@@ -24,6 +24,9 @@ class FakeHelper:
             return {"ok": True, "len": len(jpeg), "w": 1440, "h": 900, "cx": 5, "cy": 6, "hash": digest}, jpeg
         if req["op"] == "windows":
             return {"ok": True, "windows": [{"pid": 7, "app": "Safari", "title": "Home"}]}, b""
+        if req["op"] == "spaces":
+            return {"ok": True, "spaces": [{"id": 1, "index": 1, "name": "Desktop 1", "type": 0, "current": True},
+                                            {"id": 35, "index": 2, "name": "Telegram", "type": 4, "current": False}]}, b""
         return {"ok": True}, b""
 
     async def stop(self):
@@ -243,3 +246,20 @@ def test_window_list_and_switching(app, monkeypatch):
         ws.send_text(json.dumps({"action": "focus", "pid": "x"}))
         assert json.loads(next_text(ws))["t"] == "error"
     assert {"op": "focus", "pid": 7, "title": "Home"} in inputs.got
+
+
+def test_space_list_and_switching(app, monkeypatch):
+    """Ticket 764b0470: the phone lists the Mac's Spaces (Desktops) and switches to one."""
+    monkeypatch.setattr(appserver, "IS_MAC", True)
+    client, _, inputs, _ = app
+    with client.websocket_connect("/api/mac/live?token=my-session") as ws:
+        ws.send_text(json.dumps({"action": "spaces"}))
+        while True:
+            msg = json.loads(next_text(ws))
+            if msg["t"] == "spaces":
+                break
+        assert [s["name"] for s in msg["spaces"]] == ["Desktop 1", "Telegram"]
+        ws.send_text(json.dumps({"action": "space", "id": 35, "index": 2}))
+        ws.send_text(json.dumps({"action": "space"}))
+        assert json.loads(next_text(ws))["t"] == "error"
+    assert {"op": "space", "id": 35, "index": 2} in inputs.got

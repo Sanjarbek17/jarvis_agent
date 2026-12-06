@@ -215,6 +215,9 @@ def handlers(mac, guard) -> dict[str, Handler]:
     async def windows(a):
         return {"windows": await macremote.windows()}
 
+    async def spaces(a):
+        return {"spaces": await macremote.spaces()}
+
     async def follow_dev(a):
         from . import gitsync
         folders = [str(f) for f in a.get("folders") or []] or gitsync.project_folders(str(a.get("project") or ""))
@@ -231,4 +234,5 @@ def handlers(mac, guard) -> dict[str, Handler]:
     return {"ping": ping, "run": run, "lock": lock, "screenshot": screenshot, "open_editor": open_editor,
             "mac_task": mac_task, "mac_progress": mac_progress, "mac_stop": mac_stop, "guard": guard_job,
             "rpc": rpc, "screen": screen, "frame": frame, "input": mac_input, "wake": wake, "release": release, "windows": windows,
+            "spaces": spaces,
             "livestats_one": livestats_one, "follow_dev": follow_dev, "disable_project_jobs": disable_project_jobs}

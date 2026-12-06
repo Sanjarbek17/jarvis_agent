@@ -62,6 +62,12 @@ def input_command(body: dict) -> tuple[list[str], str]:
         return ["type", "-"], text                     # by stdin: a typed password must not show in `ps`
     if action == "focus":
         return ["focus", str(int(_number(body, "pid", 1, 4_000_000)))], ""
+    if action == "space":
+        sid = int(_number(body, "id", 0, 10_000_000)) if "id" in body else 0
+        idx = int(_number(body, "index", 0, 100)) if "index" in body else 0
+        if sid <= 0 and idx <= 0:
+            raise ValueError("bad space")
+        return ["space", str(sid), str(idx)], ""
     if action == "key":
         combo = body.get("key")
         if not isinstance(combo, str) or not _KEY.match(combo.lower()):
@@ -105,6 +111,8 @@ def input_op(body: dict) -> dict:
     elif action == "focus":                              # switch to a window (ticket 95256775)
         title = body.get("title")
         op.update(pid=int(args[1]), title=title[:300] if isinstance(title, str) else "")
+    elif action == "space":                              # switch to a Desktop / Space (ticket 764b0470)
+        op.update(id=int(args[1]), index=int(args[2]))
     return op
 
 
@@ -234,6 +242,14 @@ async def windows() -> list[dict]:
     return head.get("windows") or []
 
 
+async def spaces() -> list[dict]:
+    """The Spaces (Desktops + fullscreen apps) on the Mac, to switch between (ticket 764b0470)."""
+    head, _ = await inputs.request({"op": "spaces"})
+    if not head.get("ok"):
+        raise RuntimeError(head.get("error") or "Couldn't list the Spaces.")
+    return head.get("spaces") or []
+
+
 async def wake() -> None:
     """Wake the display (it's asleep when nobody's at the Mac and the picture is black)."""
     _mark_remote()                                        # "-u" counts as user activity: the guard would see a touch
@@ -295,6 +311,9 @@ class Linked:
     async def windows(self) -> list[dict]:
         return (await self._call("windows")).get("windows") or []
 
+    async def spaces(self) -> list[dict]:
+        return (await self._call("spaces")).get("spaces") or []
+
     async def screen(self, width: int = 1280) -> tuple[bytes, int, int]:
         import base64
         res = await self._call("screen", timeout=40, w=width)
@@ -323,6 +342,10 @@ class Local:
     @staticmethod
     async def windows() -> list[dict]:
         return await windows()
+
+    @staticmethod
+    async def spaces() -> list[dict]:
+        return await spaces()
 
     @staticmethod
     async def release(x: float, y: float) -> None:
@@ -371,6 +394,12 @@ async def live(ws, width: int = 1024, quality: float = 0.5, mac=None) -> None:
             if msg.get("action") == "windows":                # the list goes straight back, not through the input queue
                 try:
                     await ws.send_text(json.dumps({"t": "windows", "windows": await mac.windows()}))
+                except Exception as e:
+                    await ws.send_text(json.dumps({"t": "error", "error": str(e)[:200]}))
+                continue
+            if msg.get("action") == "spaces":                 # Desktops / Spaces list goes straight back too
+                try:
+                    await ws.send_text(json.dumps({"t": "spaces", "spaces": await mac.spaces()}))
                 except Exception as e:
                     await ws.send_text(json.dumps({"t": "error", "error": str(e)[:200]}))
                 continue
