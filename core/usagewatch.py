@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import os
+import shutil
 import ssl
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable
 
+<<<<<<< HEAD
 from .config import (
     AGY_BRAIN_MODEL,
     AGY_WORKER_MODEL,
@@ -33,6 +35,9 @@ from .config import (
     STATE,
     format_model_name,
 )
+=======
+from .config import AGY_CLI, JARVIS_ENGINE, STATE
+>>>>>>> origin/dev
 
 log = logging.getLogger("jarvis.usagewatch")
 FILE = STATE / "usage_watch.json"     # {"window", "util", "warned", "hit", "reset_due", "gemini": {...}}
@@ -43,6 +48,15 @@ DAEMON_DIRS = [
     Path.home() / ".gemini" / "antigravity-cli" / "daemon",
 ]
 _last_gemini_fail = 0.0
+_gemini_lock = threading.Lock()
+_loop: asyncio.AbstractEventLoop | None = None
+
+
+def capture_loop() -> None:
+    """Remember the active event loop so thread-offloaded refreshes can schedule notes."""
+    global _loop
+    with contextlib.suppress(RuntimeError):
+        _loop = asyncio.get_running_loop()
 
 
 def _load() -> dict:
@@ -53,7 +67,10 @@ def _load() -> dict:
 
 
 def _save(s: dict) -> None:
-    FILE.write_text(json.dumps(s))
+    FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = FILE.with_name(f".{FILE.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp.write_text(json.dumps(s))
+    tmp.replace(FILE)
 
 
 def _at(ts: float) -> str:
@@ -107,7 +124,7 @@ def parse_gemini_quota_summary(raw: dict) -> dict | None:
         raw_reset = bucket.get("resetTime") or bucket.get("reset_time")
         if raw_reset:
             try:
-                reset_ts = datetime.fromisoformat(str(raw_reset).replace("Z", "+00:00")).timestamp()
+                reset_ts = max(0.0, datetime.fromisoformat(str(raw_reset).replace("Z", "+00:00")).timestamp())
             except Exception:
                 reset_ts = 0.0
         return rem, reset_ts
@@ -131,41 +148,74 @@ def parse_gemini_quota_summary(raw: dict) -> dict | None:
     return res if res else None
 
 
+def _fetch_gemini_quota_cli(timeout: float = 12.0) -> dict | None:
+    """Fallback when no local IDE Language Server daemon is reachable: query `agy usage --json`."""
+    cli = AGY_CLI or "agy"
+    exe = cli if Path(cli).is_file() else shutil.which(cli)
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run(
+            [exe, "usage", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except Exception as e:
+        log.debug("agy usage cli failed: %s", type(e).__name__)
+        return None
+    if not proc.stdout.strip():
+        return None
+    try:
+        raw = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    return parse_gemini_quota_summary(raw)
+
+
+fetch_gemini_quota_cli = _fetch_gemini_quota_cli
+
+
 def fetch_gemini_quota() -> dict | None:
-    """Reads live Gemini quota from the local Antigravity Language Server daemon.
+    """Reads live Gemini quota from the local Antigravity Language Server daemon, or `agy usage --json`.
     Returns parsed dict with gemini_5h and gemini_weekly, or None if unavailable."""
+    from . import accounts
+
     hub_files = []
     for d in DAEMON_DIRS:
         if d.exists():
             hub_files.extend(d.glob("hub_*.json"))
     hub_files = sorted(hub_files, key=lambda p: p.stat().st_mtime, reverse=True)
-    if not hub_files:
-        return None
+    switched_at = float((accounts.load_applied() or {}).get("switched_at") or 0.0)
 
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
+    if hub_files:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
 
-    for hf in hub_files:
-        try:
-            info = json.loads(hf.read_text())
-            port = info.get("httpsPort")
-            token = info.get("csrfToken")
-            if not port or not token:
+        for hf in hub_files:
+            try:
+                if switched_at and hf.stat().st_mtime < switched_at:
+                    continue
+                info = json.loads(hf.read_text())
+                port = info.get("httpsPort")
+                token = info.get("csrfToken")
+                if not port or not token:
+                    continue
+                url = f"https://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+                req = urllib.request.Request(
+                    url, data=b"{}",
+                    headers={"Content-Type": "application/json", "x-codeium-csrf-token": token}
+                )
+                with urllib.request.urlopen(req, context=ctx, timeout=3) as resp:
+                    raw = json.loads(resp.read().decode())
+                    parsed = parse_gemini_quota_summary(raw)
+                    if parsed:
+                        return parsed
+            except Exception:
                 continue
-            url = f"https://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
-            req = urllib.request.Request(
-                url, data=b"{}",
-                headers={"Content-Type": "application/json", "x-codeium-csrf-token": token}
-            )
-            with urllib.request.urlopen(req, context=ctx, timeout=3) as resp:
-                raw = json.loads(resp.read().decode())
-                parsed = parse_gemini_quota_summary(raw)
-                if parsed:
-                    return parsed
-        except Exception:
-            continue
-    return None
+    return fetch_gemini_quota_cli()
 
 
 # --- Claude quota extraction -------------------------------------------------------------------
@@ -275,9 +325,9 @@ def observe_gemini(data: dict) -> list[str]:
     if "response" in data or "groups" in data or "command" in data:
         data = parse_gemini_quota_summary(data) or {}
     g5h = data.get("gemini_5h") or {}
-    if not g5h or not g5h.get("resets_at"):
+    if not g5h or (g5h.get("remaining") is None and g5h.get("utilization") is None and not g5h.get("resets_at")):
         return []
-    window = int(float(g5h["resets_at"]))
+    window = int(float(g5h.get("resets_at") or 0.0))
     util = float(g5h.get("utilization") or 0.0)
     rem = float(g5h["remaining"] if g5h.get("remaining") is not None else max(0.0, 1.0 - util))
     now = time.time()
@@ -301,12 +351,16 @@ def observe_gemini(data: dict) -> list[str]:
     if not rejected and float(gem.get("reset_due") or 0) > now:
         gem["reset_due"] = now          # reset early: "work goes on" now
 
-    if rejected and gem.get("hit") != hit_window:
-        gem.update(hit=hit_window, warned=hit_window, reset_due=hit_window)
+    hit_key = hit_window or -1
+    if rejected and gem.get("hit") != hit_key:
+        gem.update(hit=hit_key, warned=hit_key)
+        if hit_window:
+            gem["reset_due"] = hit_window
         if not in_fallback:
             kind_label = "weekly" if weekly_rejected else "5-hour"
-            notes.append(f"⛔ The Gemini {kind_label} limit is used up. Workers pause and carry on by themselves after {_at(hit_window)}.")
-    elif not rejected and util >= WARN_AT and gem.get("warned") != window and gem.get("hit") != window:
+            when = f"after {_at(hit_window)}" if hit_window else "soon"
+            notes.append(f"⛔ The Gemini {kind_label} limit is used up. Workers pause and carry on by themselves {when}.")
+    elif not rejected and util >= WARN_AT and window and gem.get("warned") != window and gem.get("hit") != window:
         gem["warned"] = window
         if not in_fallback:
             notes.append(f"⚠️ Gemini's 5-hour usage is at {util:.0%}. It resets at {_at(window)}.")
@@ -410,7 +464,23 @@ def check_reset(now: float | None = None) -> list[str]:
 sender: Callable[[str], Awaitable] | None = None      # set by jarvis.py: straight to Sanjar (Telegram + app)
 
 
+def _schedule_notes(notes: list[str]) -> None:
+    if not notes or not sender:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+        for n in notes:
+            loop.create_task(sender(n))
+        return
+    except RuntimeError:
+        pass
+    if _loop is not None and not _loop.is_closed():
+        for n in notes:
+            asyncio.run_coroutine_threadsafe(sender(n), _loop)
+
+
 async def _send(notes: list[str]) -> None:
+    capture_loop()
     for n in notes:
         if sender:
             try:
@@ -514,13 +584,15 @@ def status_line(engine: str = "", force: bool = False) -> str:
         refresh_gemini_quota(force=force)
         s = _load()
         gem = s.get("gemini") or {}
-        win = gem.get("window") or s.get("window")
-        if not win:
+        win = gem.get("window") or s.get("window") or 0
+        if not win and gem.get("remaining") is None:
             return ""
-        if time.time() > win:
+        if win and time.time() > win:
             return "Gemini 5-hour usage: the last window has reset."
-        util = float(gem.get("util") or s.get("util") or 0.0)
+        util = float(gem["util"] if gem.get("util") is not None else s.get("util") or 0.0)
         seen = gem.get("seen_at") or s.get("seen_at", 0)
+        if not win:
+            return f"Gemini 5-hour usage: {util:.0%} (read {_at(seen)})."
         return f"Gemini 5-hour usage: {util:.0%} (read {_at(seen)}), resets at {_at(win)}."
 
     if not s.get("window") or s.get("engine") == "antigravity":
@@ -532,12 +604,12 @@ def status_line(engine: str = "", force: bool = False) -> str:
 
 def gemini_is_stale(gem: dict, now: float | None = None) -> bool:
     """Returns True if Gemini quota cache is missing, window has reset, or seen_at is older than TTL."""
-    if not gem or not gem.get("window"):
+    if not gem or "seen_at" not in gem or gem.get("remaining") is None:
         return True
     now = time.time() if now is None else now
     win = float(gem.get("window") or 0)
     seen = float(gem.get("seen_at") or 0)
-    if now > win:
+    if win and now > win:
         return True
     if now - seen >= GEMINI_CACHE_TTL:
         return True
@@ -545,7 +617,7 @@ def gemini_is_stale(gem: dict, now: float | None = None) -> bool:
 
 
 def refresh_gemini_quota(force: bool = False) -> dict | None:
-    """Refreshes Gemini quota from the daemon if stale or forced, updating state and notifying if needed."""
+    """Refreshes Gemini quota from the daemon or CLI if stale or forced, updating state and notifying if needed."""
     global _last_gemini_fail
     now = time.time()
     s = _load()
@@ -557,21 +629,28 @@ def refresh_gemini_quota(force: bool = False) -> dict | None:
     if not force and _last_gemini_fail and (now - _last_gemini_fail < min(GEMINI_CACHE_TTL, 10)):
         return gem or None
 
-    quota = fetch_gemini_quota()
-    if quota:
-        _last_gemini_fail = 0.0
-        notes = observe_gemini(quota)
-        if notes and sender:
-            try:
-                loop = asyncio.get_running_loop()
-                for n in notes:
-                    loop.create_task(sender(n))
-            except RuntimeError:
-                pass
+    if not _gemini_lock.acquire(blocking=force):
+        return gem or None
+    try:
+        now = time.time()
         s = _load()
-        return s.get("gemini") or {}
-    _last_gemini_fail = now
-    return gem or None
+        gem = s.get("gemini") or {}
+        if not force and not gemini_is_stale(gem, now=now):
+            return gem
+        if not force and _last_gemini_fail and (now - _last_gemini_fail < min(GEMINI_CACHE_TTL, 10)):
+            return gem or None
+
+        quota = fetch_gemini_quota()
+        if quota:
+            _last_gemini_fail = 0.0
+            notes = observe_gemini(quota)
+            _schedule_notes(notes)
+            s = _load()
+            return s.get("gemini") or {}
+        _last_gemini_fail = now
+        return gem or None
+    finally:
+        _gemini_lock.release()
 
 
 def engine_models(engine: str) -> dict[str, str]:
@@ -594,7 +673,7 @@ def current_status(force: bool = False) -> dict:
     """Returns structured limit data for the app and API."""
     from . import accounts
     eff = accounts.active_engine(JARVIS_ENGINE)
-    if eff == "antigravity" or force:
+    if eff == "antigravity" or accounts.configured_engine(JARVIS_ENGINE) == "antigravity" or accounts.active_email() or force:
         refresh_gemini_quota(force=force)
 
     s = _load()
@@ -631,17 +710,21 @@ def current_status(force: bool = False) -> dict:
         res["claude_account"] = claude_email
     if claude_org:
         res["claude_org"] = claude_org
-    if gem.get("window"):
+    if gem.get("window") or gem.get("remaining") is not None:
         now = time.time()
-        win = gem["window"]
-        rem = float(gem.get("remaining") if gem.get("remaining") is not None else max(0.0, 1.0 - float(gem.get("util") or 0.0)))
-        util = float(gem.get("util") or max(0.0, 1.0 - rem))
+        win = gem.get("window") or 0
+        rem = float(gem["remaining"] if gem.get("remaining") is not None else max(0.0, 1.0 - float(gem.get("util") or 0.0)))
+        util = float(gem["util"] if gem.get("util") is not None else max(0.0, 1.0 - rem))
+        status_str = (
+            "Not started" if not win
+            else (f"{rem:.0%} remaining · resets at {_at(win)}" if now < win else "Reset")
+        )
         res["gemini"] = {
             "util": util,
             "remaining": rem,
             "resets_at": win,
-            "resets_at_str": _at(win),
-            "status": f"{rem:.0%} remaining · resets at {_at(win)}" if now < win else "Reset",
+            "resets_at_str": _at(win) if win else "",
+            "status": status_str,
             "weekly_remaining": gem.get("weekly_remaining"),
             "weekly_resets_at": gem.get("weekly_resets_at"),
             "seen_at": gem.get("seen_at", 0),
@@ -649,6 +732,8 @@ def current_status(force: bool = False) -> dict:
             "model_label": agy_models["worker_model_label"],
             **({"account": agy_email} if agy_email else {}),
         }
+        if gem.get("weekly_resets_at"):
+            res["gemini"]["weekly_resets_str"] = _day(float(gem["weekly_resets_at"]))
     live = claude_usage(wait=force)
     if live:
         five, week = live["five_hour"], live.get("seven_day") or {}
@@ -692,7 +777,7 @@ def limit_summary(force: bool = False) -> str:
     stat = current_status(force=force)
     if "gemini" in stat and stat.get("engine") == "antigravity":
         g = stat["gemini"]
-        return f"Gemini 5h: {g['remaining']:.0%} remaining · resets {g['resets_at_str']}"
+        return f"Gemini 5h: {g['remaining']:.0%} remaining" + (f" · resets {g['resets_at_str']}" if g["resets_at_str"] else "")
     if "claude" in stat:
         c = stat["claude"]
         return f"Claude 5h: {c['util']:.0%} used" + (f" · resets {c['resets_at_str']}" if c["resets_at_str"] else "")

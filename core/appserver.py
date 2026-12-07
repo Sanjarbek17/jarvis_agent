@@ -86,7 +86,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import accounts, answering, board, chatcmd, livestats, localboard, macremote
+from . import accounts, answering, board, chatcmd, livestats, localboard, macremote, usagewatch
 from .brain import Brain, is_silent
 from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
@@ -1222,7 +1222,8 @@ async def workers(req: Request):
         return _deny()
     if worker_status is None:
         return JSONResponse({"count": 0, "workers": [], "waiting": "", "error": "the ticket runner isn't up"})
-    return JSONResponse(worker_status())
+    usagewatch.capture_loop()
+    return JSONResponse(await asyncio.to_thread(worker_status))
 
 
 def _ticket_json(t: board.Ticket) -> dict:
@@ -1276,7 +1277,7 @@ async def ticket_view(req: Request):
         return JSONResponse({"ticket": _ticket_json(t), "text": "\n".join(await board.body_lines(t.page_id)), "log": []})
     data = await req.json()
     action = data.get("action")
-    running = {w["ref"] for w in (worker_status() if worker_status else {"workers": []})["workers"]}
+    running = {w["ref"] for w in (await asyncio.to_thread(worker_status) if worker_status else {"workers": []})["workers"]}
     if action in ("queue", "unqueue", "done", "drop") and t.ref in running:
         return JSONResponse({"error": "Jarvis is working on this ticket right now."}, status_code=409)
     if action == "queue":

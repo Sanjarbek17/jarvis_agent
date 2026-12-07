@@ -35,6 +35,7 @@ def isolated_runner_state(tmp_path, monkeypatch):
         return False
     monkeypatch.setattr(usagewatch, "probe", no_probe)
     monkeypatch.setattr(usagewatch, "fetch_claude_usage", lambda: None)   # never the real Claude account
+    monkeypatch.setattr(usagewatch, "fetch_gemini_quota_cli", lambda: None)  # never shell out to real agy CLI
     monkeypatch.setattr(usagewatch, "_claude_live", {"data": None, "at": 0.0})
 
     async def _no_caffeinate(*cmd, stdin="", timeout=30):

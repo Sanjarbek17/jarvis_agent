@@ -1404,6 +1404,7 @@ async def main():
     appserver.main_brain = chat                                          # the website's Telegram chat
     flatmates.sanjar_order = flatmates_order                             # his own orders in the Flatmates group
     usagewatch.sender = usage_note                                       # Claude 5-hour limit notes (ticket e6e75d74)
+    usagewatch.capture_loop()
     appserver.tell_telegram = lambda text: tgfmt.send(tg, OWNER_ID, tgfmt.md(text), link_preview=False)
     asyncio.create_task(appserver.serve())
     asyncio.create_task(send_format_samples())
