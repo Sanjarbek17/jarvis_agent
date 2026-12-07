@@ -11,11 +11,12 @@
 
 --text-file - reads the text from stdin. Only Jarvis moves a ticket's Jarvis state; `add --queue` hands a
 new ticket to it. --after <ref>: not started before that ticket is finished (Done); use it, not a guessed
---start-after time, when a ticket must wait for another one. --host: the machine this one ticket must run on,
-over its project's host (e.g. mac for an APK signed with the key that stays on the Mac); "" = the project's own.
-A worker on a server that sets --host mac on its own ticket sends it to the Mac worker when it finishes.
+--start-after time, when a ticket must wait for another one. --host: the machine a ticket runs on
+when set explicitly at creation (e.g. via add_task on_mac); "" = the project's own. Workers on a server
+must never reassign a non-Mac project's ticket to `--host mac` (rejected by `edit`).
 """
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -57,8 +58,6 @@ def relayed(argv: list[str], url: str) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help") and (url := relay.target()):
-        return relayed(sys.argv[1:], url)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list")
@@ -89,6 +88,12 @@ def main() -> int:
         except ValueError as e:
             print(e, file=sys.stderr)
             return 1
+    if a.cmd == "add" and a.host == "mac" and os.environ.get("JARVIS_OWNER") and board.project_host(a.project) != "mac":
+        print(f"Cannot add {a.project} ticket with --host mac from a worker: {a.project} runs on "
+              f"{board.project_host(a.project)}, not the Mac.", file=sys.stderr)
+        return 1
+    if url := relay.target():
+        return relayed(sys.argv[1:], url)
 
     if a.cmd == "list":
         if not localboard.is_local(a.project):
@@ -129,6 +134,11 @@ def main() -> int:
         if d["log"]:
             print("\n--- log ---\n" + "\n".join(e["line"] for e in d["log"]))
     elif a.cmd == "edit":
+        if a.host == "mac" and board.project_host(t.project) != "mac" and board.pinned_to(t) != "mac":
+            print(f"Cannot set --host mac on {t.ref} [{t.project}]: {t.project} runs on "
+                  f"{board.project_host(t.project)}, not the Mac (only tickets explicitly created with on_mac may run there).",
+                  file=sys.stderr)
+            return 1
         fields = {"title": a.new_title or a.title, "body": _text(a), "sprint": a.sprint, "status": a.status,
                   "start_after": None if a.start_after is None else start_time(a.start_after),
                   "after": None if a.after is None else a.after.strip().lower(), "host": a.host}
