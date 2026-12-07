@@ -35,6 +35,14 @@ def test_ticket_host_wins_over_the_project_host(boards):
     assert board.ticket_host(localboard.get(apk.ref)) == "andijon"
 
 
+def test_ticket_host_falls_back_to_namangan_by_default(monkeypatch):
+    monkeypatch.setitem(config.PROJECTS, "NoHost", {"folders": [], "local": True})
+    monkeypatch.setattr(config, "reload_projects", lambda: None)
+    monkeypatch.setattr(board, "project_host", config.project_host)
+    t = board.Ticket(page_id="local:n1", ref="n1", project="NoHost", title="Task", status="", jarvis="", note="", sprint="", url="")
+    assert board.ticket_host(t) == "namangan"
+
+
 def test_clean_host():
     assert board.clean_host(" Mac ") == "mac"
     assert board.clean_host("") == ""
@@ -168,11 +176,18 @@ def test_board_cli_rejects_moving_non_mac_ticket_to_mac(tmp_path):
     assert "Runs on: the Mac" in subprocess.run([*cli, "show", mac_ref],
                                                 capture_output=True, text=True, env=env, cwd=HERE, check=True).stdout
 
-    # Mac project (Jarvis runs on mac) allows --host mac
-    mac_proj = subprocess.run([*cli, "add", "Jarvis", "Mac project ticket"],
+    # Mac project (Yo'lchi runs on mac) allows --host mac
+    mac_proj = subprocess.run([*cli, "add", "Yo'lchi", "Mac project ticket"],
                               capture_output=True, text=True, env=env, cwd=HERE, check=True).stdout.strip()
     assert subprocess.run([*cli, "edit", mac_proj, "--host", "mac"],
                           capture_output=True, text=True, env=worker_env, cwd=HERE).returncode == 0
+
+    # Jarvis now runs on namangan, so a worker cannot redirect a Jarvis ticket to --host mac
+    jarvis_ref = subprocess.run([*cli, "add", "Jarvis", "Server ticket"],
+                                capture_output=True, text=True, env=env, cwd=HERE, check=True).stdout.strip()
+    bad_jarvis = subprocess.run([*cli, "edit", jarvis_ref, "--host", "mac"],
+                                capture_output=True, text=True, env=worker_env, cwd=HERE)
+    assert bad_jarvis.returncode == 1 and "runs on namangan, not the Mac" in bad_jarvis.stderr
 
 
 def test_worker_prompts_never_hand_off_server_tickets_to_mac(boards):

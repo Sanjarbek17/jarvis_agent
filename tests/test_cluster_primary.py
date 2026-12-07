@@ -16,8 +16,9 @@ URLS = {"andijon": "http://andijon.test", "namangan": "http://namangan.test"}
 
 def test_tier_order_follows_jarvis_primary(monkeypatch):
     monkeypatch.delenv("JARVIS_PRIMARY", raising=False)
-    assert cluster.tier_order() == ("mac", "andijon", "namangan")
-    assert cluster.is_primary("mac")
+    assert cluster.tier_order() == ("namangan", "andijon", "mac")
+    assert cluster.primary_node() == "namangan"
+    assert cluster.is_primary("namangan")
 
     monkeypatch.setenv("JARVIS_PRIMARY", "Namangan")
     assert cluster.tier_order() == ("namangan", "andijon", "mac")
@@ -32,8 +33,11 @@ def test_tier_order_follows_jarvis_primary(monkeypatch):
 
     monkeypatch.setenv("JARVIS_PRIMARY", "andijon")
     assert cluster.tier_order() == ("andijon", "namangan", "mac")
-    monkeypatch.setenv("JARVIS_PRIMARY", "nonsense")
+    monkeypatch.setenv("JARVIS_PRIMARY", "mac")
     assert cluster.tier_order() == ("mac", "andijon", "namangan")
+    assert cluster.is_primary("mac")
+    monkeypatch.setenv("JARVIS_PRIMARY", "nonsense")
+    assert cluster.tier_order() == ("namangan", "andijon", "mac")
 
 
 def _ops(node, clock, running, **kw):

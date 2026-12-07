@@ -21,7 +21,6 @@ def test_project_host_routing_matches_approved_plan(monkeypatch):
     assert config.project_host("Yo'lchi") == "mac"
     assert config.project_host("Haydovchi darslari") == "mac"
     assert config.project_host("Instagram Channels") == "mac"
-    assert config.project_host("Jarvis") == "mac"
 
     assert config.project_host("Code Explainer") == "andijon"
     assert config.project_host("Jarvis App") == "andijon"
@@ -29,6 +28,7 @@ def test_project_host_routing_matches_approved_plan(monkeypatch):
     assert config.project_host("Sado EQ") == "andijon"
     assert config.project_host("Game") == "andijon"
 
+    assert config.project_host("Jarvis") == "namangan"
     assert config.project_host("Theater") == "namangan"
     assert config.project_host("School") == "namangan"
     assert config.project_host("Taxi App") == "namangan"
@@ -37,6 +37,28 @@ def test_project_host_routing_matches_approved_plan(monkeypatch):
     assert config.project_host("Yugur") == "namangan"
     assert config.project_host("Bekobod Shahar") == "namangan"
     assert config.project_host("Yo'lda Pro") == "namangan"
+
+
+def test_project_host_and_projects_text_default_to_namangan(tmp_path, monkeypatch):
+    pfile = tmp_path / "projects.json"
+    pfile.write_text(json.dumps({
+        "DefaultProj": {"about": "no host set", "folders": ["a/b"]},
+        "BadHostProj": {"about": "invalid host", "folders": ["c/d"], "host": "mars"},
+        "MacProj": {"about": "iOS app", "folders": ["e/f"], "host": "mac"},
+    }))
+    monkeypatch.setattr(config, "PROJECTS_FILE", pfile)
+    monkeypatch.setattr(config, "_projects", {"mtime": 0.0, "version": 0})
+    monkeypatch.setattr(config, "PROJECTS", {})
+
+    assert config.project_host("DefaultProj") == "namangan"
+    assert config.project_host("BadHostProj") == "namangan"
+    assert config.project_host("UnknownProj") == "namangan"
+    assert config.project_host("MacProj") == "mac"
+
+    lines = config.projects_text().splitlines()
+    assert lines[0].startswith("- DefaultProj [namangan]:")
+    assert lines[1].startswith("- BadHostProj [namangan]:")
+    assert lines[2].startswith("- MacProj [mac]:")
 
 
 def test_call_node_uses_https_then_falls_back_to_ssh(monkeypatch):

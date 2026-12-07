@@ -207,6 +207,13 @@ def test_relay_target_is_the_server_running_jarvis(monkeypatch):
     assert relay.target() == "https://node-namangan.sanjarbek17.uz"
     assert asked == ["https://node-namangan.sanjarbek17.uz/cluster/status"]
 
+    # Even without JARVIS_PRIMARY in .env, namangan is queried first
+    monkeypatch.setattr(relay, "_env", lambda: {"JARVIS_CLUSTER_TOKEN": "tok", "JARVIS_NODE_NAME": "mac"})
+    monkeypatch.setattr(relay, "_cache", {"at": 0.0, "url": ""})
+    asked.clear()
+    assert relay.target() == "https://node-namangan.sanjarbek17.uz"
+    assert asked == ["https://node-namangan.sanjarbek17.uz/cluster/status"]
+
 
 def test_send_message_relays_when_active_jarvis_is_remote(monkeypatch):
     from scripts import send_message as send_msg

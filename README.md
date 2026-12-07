@@ -307,8 +307,8 @@ Jarvis requires configuration via `.env` and `config/projects.json`.
    - `GEMINI_API_KEY` (Voice transcription, Gemini Live TTS, and embeddings)
    - `APP_TOKEN` (Shared secret for Android App / Web Portal)
    - `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` (Optional: Google Workspace)
-   - `JARVIS_PRIMARY` (Optional, failover cluster): the node that normally runs Jarvis — `mac` (default),
-     `namangan` or `andijon`. Set the **same value in every node's `.env`**. With `namangan` the order is
+   - `JARVIS_PRIMARY` (Optional, failover cluster): the node that normally runs Jarvis — `namangan` (default),
+     `andijon` or `mac`. Set the **same value in every node's `.env`**. With `namangan` the order is
      Namangan → Andijon → Mac: Namangan's node agent starts Jarvis, and the Mac's Jarvis (still run by
      launchd) waits as a warm standby (`cluster.wait_while_standby`, pulls state every 5 min) and only
      takes over once both servers are gone. When Namangan comes back it asks the Mac, through the Mac's

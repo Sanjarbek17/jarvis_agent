@@ -104,7 +104,7 @@ def target() -> str:
         return _cache["url"]
     found, me = "", node_name(env)
     urls = server_urls(env)
-    primary = env.get("JARVIS_PRIMARY", "").strip().lower()
+    primary = env.get("JARVIS_PRIMARY", "").strip().lower() or "namangan"
     ordered = sorted(urls.items(), key=lambda kv: 0 if kv[0] == primary else 1)
     for name, url in ordered:
         if name == me:
