@@ -10,11 +10,19 @@ running worker mid-ticket, and `pkill -f jarvis.py` also hits the caffeinate hel
 
 Instead start the waiting restart and finish your ticket:
 
+On the Mac (launchd):
+
     nohup scripts/restart_when_idle.sh >/dev/null 2>&1 &            # waits for active calls or chat answers
     nohup scripts/restart_when_idle.sh --now-ish >/dev/null 2>&1 &  # drops active calls too
 
-It restarts Jarvis safely without waiting for running ticket workers (they run detached and
-are adopted by the new instance); launchd brings it back within seconds.
+On Namangan (systemd user services; launch in its own transient unit so `KillMode=control-group` doesn't kill it):
+
+    systemd-run --user --unit=jarvis-safe-restart.service \
+        .venv/bin/python scripts/restart_namangan.py <ticket_ref> <worker_pid>
+
+It restarts Jarvis safely without waiting for running ticket workers on the Mac (they run detached and
+are adopted by the new instance); on Namangan it waits for active local workers in `jarvis.service`'s
+cgroup, active calls, and active chat answers, then restarts `jarvis-node.service` and `jarvis.service`.
 Only one can wait at a time (a second one exits). Check `var/logs/restart.log`.
 
 Not needed after editing config/projects.json: Jarvis reloads that by itself.
