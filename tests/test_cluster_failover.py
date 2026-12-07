@@ -21,7 +21,8 @@ from scripts import mint_node_sessions, node_agent
 
 @pytest.fixture(autouse=True)
 def _default_primary(monkeypatch):
-    monkeypatch.delenv("JARVIS_PRIMARY", raising=False)
+    # These failover tests exercise the legacy Mac-first tier order.
+    monkeypatch.setenv("JARVIS_PRIMARY", "mac")
 
 
 def _patch_cluster_dirs(monkeypatch, tmp_path: Path, node: str = "mac"):

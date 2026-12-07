@@ -210,14 +210,15 @@ apps that may have unsaved work, sending messages or emails as him, uninstalling
 down or restarting the Mac (that also stops Jarvis until he's back)."""
 
 
+DEFAULT_HOST = "namangan"
 REMOTE_HOSTS = ("andijon", "namangan")
 
 
 def project_host(project: str) -> str:
-    """Execution host for a project's builds/workers: 'andijon', 'namangan', or 'mac'."""
+    """Execution host for a project's builds/workers: 'andijon', 'namangan', or 'mac' (defaults to 'namangan')."""
     reload_projects()
-    host = str(PROJECTS.get(project, {}).get("host") or "mac").strip().lower()
-    return host if host in ("mac", *REMOTE_HOSTS) else "mac"
+    host = str(PROJECTS.get(project, {}).get("host") or DEFAULT_HOST).strip().lower()
+    return host if host in ("mac", *REMOTE_HOSTS) else DEFAULT_HOST
 
 
 def project_dirs(project: str, folder: str = "") -> list[Path]:
@@ -261,7 +262,7 @@ def projects_text(max_about: int = 160) -> str:
     lines = []
     for name, p in PROJECTS.items():
         board = "" if p.get("board") else ", no board"
-        host = p.get("host") or "mac"
+        host = project_host(name)
         stopped_reason = project_stopped(name) if p.get("stopped") else ""
         stopped = f" [STOPPED: {stopped_reason[:60]}]" if p.get("stopped") else ""
         about = " ".join(str(p.get("about") or "").split())

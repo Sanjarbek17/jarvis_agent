@@ -1,10 +1,10 @@
 """3-tier Jarvis failover cluster, state sync, and server query client.
 
 Priority order (tier_order()): by default
-  1. mac      (Primary)
+  1. namangan (Primary)
   2. andijon  (Failover 1)
-  3. namangan (Failover 2)
-JARVIS_PRIMARY=namangan (same in every node's .env) makes it namangan -> andijon -> mac (ticket 757ea014).
+  3. mac      (Failover 2)
+JARVIS_PRIMARY (same in every node's .env) can override it (e.g. JARVIS_PRIMARY=mac restores mac -> andijon -> namangan).
 
 Split-brain prevention:
   - Only one node holds the active lease at a time.
@@ -42,15 +42,19 @@ from .paths import VAR
 
 log = logging.getLogger("jarvis.cluster")
 
-DEFAULT_ORDER = ("mac", "andijon", "namangan")
+DEFAULT_ORDER = ("namangan", "andijon", "mac")
+MAC_PRIMARY_ORDER = ("mac", "andijon", "namangan")
 
 
 def tier_order() -> tuple[str, ...]:
-    """Priority order of the nodes, best first. JARVIS_PRIMARY (same value in every node's .env) picks
-    the node that normally runs Jarvis; the others keep their default order behind it, except that a
-    server primary puts the Mac last (it sleeps and has the least RAM), e.g. namangan, andijon, mac."""
+    """Priority order of the nodes, best first (defaults to namangan, andijon, mac).
+    JARVIS_PRIMARY (same value in every node's .env) picks the node that normally runs Jarvis;
+    a server primary keeps the Mac last (it sleeps and has the least RAM), while JARVIS_PRIMARY=mac
+    restores Mac-first."""
     primary = os.environ.get("JARVIS_PRIMARY", "").strip().lower()
-    if primary not in DEFAULT_ORDER or primary == "mac":
+    if primary == "mac":
+        return MAC_PRIMARY_ORDER
+    if primary not in DEFAULT_ORDER:
         return DEFAULT_ORDER
     rest = [n for n in DEFAULT_ORDER if n not in (primary, "mac")]
     return (primary, *rest, "mac")
