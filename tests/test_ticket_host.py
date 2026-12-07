@@ -2,6 +2,7 @@
 the Jarvis App APK 0.42 release build went to andijon twice, where the Mac's signing key isn't, because only
 projects had a host)."""
 import asyncio
+import os
 import sqlite3
 import subprocess
 import sys
@@ -109,7 +110,7 @@ def test_work_on_a_mac_ticket_does_not_fall_back_to_the_server(boards, monkeypat
     assert apk.ref in r.finished and apk.ref not in r.hosts
 
 
-def test_server_worker_sends_its_ticket_to_the_mac(boards, monkeypatch):
+def test_server_worker_cannot_hand_off_non_mac_ticket_to_the_mac(boards, monkeypatch):
     t = localboard.add_ticket("Jarvis App", "build APK", "")
     r, _ = _server_runner(monkeypatch, mac_online=True)
     writes = []
@@ -119,18 +120,69 @@ def test_server_worker_sends_its_ticket_to_the_mac(boards, monkeypatch):
         return True
     monkeypatch.setattr(r, "_write", write)
     assert not asyncio.run(r._handed_over(t, "andijon", "done here"))        # nothing changed: normal finish
-    localboard.set_fields(t.ref, host="mac")                                  # the worker ran board.py edit --host mac
-    assert asyncio.run(r._handed_over(t, "andijon", "built nothing: needs the Mac's key"))
-    assert writes[-1]["jarvis"] == "Queued" and "the Mac" in writes[-1]["note"]
-    assert not asyncio.run(r._handed_over(t, "mac", "done"))                  # it ran on the Mac: finishes normally
+    localboard.set_fields(t.ref, host="mac")                                  # bypassed CLI to set host=mac
+    assert not asyncio.run(r._handed_over(t, "andijon", "ssh failed: tried to punt to Mac"))
+    assert writes == []                                                       # never re-queued onto the Mac
+    assert localboard.get(t.ref).host == ""                                   # cleared back to project default
+
+    apk = localboard.add_ticket("Jarvis App", "sign APK", "", host="mac")     # explicitly created with on_mac
+    assert not asyncio.run(r._handed_over(apk, "mac", "done"))                # it ran on the Mac: finishes normally
 
 
 def test_board_cli_refuses_an_unknown_host(tmp_path):
-    import os
     env = {**os.environ, "JARVIS_VAR": str(tmp_path), "JARVIS_NO_RELAY": "1"}
     out = subprocess.run([sys.executable, str(HERE / "scripts/board.py"), "edit", "nope1234", "--host", "windows"],
                          capture_output=True, text=True, env=env, cwd=HERE)
     assert out.returncode == 1 and "unknown host" in out.stderr
+
+
+def test_board_cli_rejects_moving_non_mac_ticket_to_mac(tmp_path):
+    base_env = {k: v for k, v in os.environ.items() if k != "JARVIS_OWNER"}
+    env = {**base_env, "JARVIS_VAR": str(tmp_path), "JARVIS_NO_RELAY": "1"}
+    cli = [sys.executable, str(HERE / "scripts/board.py")]
+
+    # Non-Mac project (Gas Finder runs on namangan), created without on_mac: edit --host mac is rejected
+    added = subprocess.run([*cli, "add", "Gas Finder", "Fix satira SSH", "--queue"],
+                           capture_output=True, text=True, env=env, cwd=HERE, check=True)
+    ref = added.stdout.strip()
+    bad = subprocess.run([*cli, "edit", ref, "--host", "mac"],
+                         capture_output=True, text=True, env=env, cwd=HERE)
+    assert bad.returncode == 1 and "not the Mac" in bad.stderr
+    assert "Runs on:" not in subprocess.run([*cli, "show", ref],
+                                            capture_output=True, text=True, env=env, cwd=HERE, check=True).stdout
+
+    # Worker (JARVIS_OWNER set) cannot add a non-Mac project ticket with --host mac either
+    worker_env = {**env, "JARVIS_OWNER": ref}
+    bad_add = subprocess.run([*cli, "add", "Gas Finder", "Run on Mac instead", "--host", "mac"],
+                             capture_output=True, text=True, env=worker_env, cwd=HERE)
+    assert bad_add.returncode == 1 and "not the Mac" in bad_add.stderr
+
+    # Explicit on_mac creation (without JARVIS_OWNER) succeeds, and editing that ticket with --host mac is allowed
+    on_mac = subprocess.run([*cli, "add", "Gas Finder", "Explicit Mac task", "--host", "mac"],
+                            capture_output=True, text=True, env=base_env | {"JARVIS_VAR": str(tmp_path), "JARVIS_NO_RELAY": "1"},
+                            cwd=HERE, check=True)
+    mac_ref = on_mac.stdout.strip()
+    ok_edit = subprocess.run([*cli, "edit", mac_ref, "--title", "Explicit Mac task v2", "--host", "mac"],
+                             capture_output=True, text=True, env=worker_env, cwd=HERE)
+    assert ok_edit.returncode == 0
+    assert "Runs on: the Mac" in subprocess.run([*cli, "show", mac_ref],
+                                                capture_output=True, text=True, env=env, cwd=HERE, check=True).stdout
+
+    # Mac project (Jarvis runs on mac) allows --host mac
+    mac_proj = subprocess.run([*cli, "add", "Jarvis", "Mac project ticket"],
+                              capture_output=True, text=True, env=env, cwd=HERE, check=True).stdout.strip()
+    assert subprocess.run([*cli, "edit", mac_proj, "--host", "mac"],
+                          capture_output=True, text=True, env=worker_env, cwd=HERE).returncode == 0
+
+
+def test_worker_prompts_never_hand_off_server_tickets_to_mac(boards):
+    t = localboard.add_ticket("Jarvis App", "Fix build", "")
+    remote_note = runner._remote_worker_note(t, "andijon")
+    assert "Never hand off this ticket" in remote_note
+    assert f"board.py edit {t.ref} --host mac" not in remote_note
+    prompt = runner._worker_prompt(t, HERE / "var" / "shots" / t.ref)
+    assert "Never set `--host mac`" in prompt
+    assert "Add `--host mac` to a ticket" not in prompt
 
 
 def test_relay_sends_a_user_agent_cloudflare_accepts(monkeypatch):

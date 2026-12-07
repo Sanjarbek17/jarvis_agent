@@ -516,10 +516,9 @@ REMOTE SERVER ENVIRONMENT ({target_host.upper()}):
 - If you build or run a web app, frontend preview, or backend API that Sanjar should inspect live or keep hosted continuously on `{target_host}`:
   start or update it with `{remote_root}/.venv/bin/python {remote_root}/scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" --health <path> --project "{t.project}"` (use `--preview` for temporary previews; picks an isolated port in `8900-8999`, sets up systemd user unit + nginx on `https://<slug>.sanjarbek17.uz`), test its health locally, and report the live `https://<slug>.sanjarbek17.uz` URL + health status in your summary so Sanjar can keep or stop it.
 - Save visual screenshots (headless Chrome/Playwright PNGs) in `{remote_shots}/` so Jarvis downloads and forwards them to Sanjar.
-- If this ticket (or what's left of it) can only be done on Sanjar's Mac (the signing keystore that stays there, Xcode or
-  the Simulator, the real Mac, his Chrome logins), don't ask with NEEDS ME and don't mark it blocked: do what can be done
-  here, then run `{remote_root}/.venv/bin/python {remote_root}/scripts/board.py edit {t.ref} --host mac` and end with
-  what's left for the Mac. Jarvis queues the ticket again for the Mac worker, which reads your summary in its log."""
+- Never hand off this ticket (or add a follow-up with `--host mac`) to Sanjar's Mac: server project tickets must stay on
+  `{target_host}`. If something needed on the server is unreachable or missing (SSH, credentials, or a Mac-only step),
+  report what is blocked or end with `{NEEDS_ME}` — never run `board.py edit ... --host mac`."""
 
 
 def _mac_worker_note(t: Ticket) -> str:
@@ -568,8 +567,8 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   `{HERE / '.venv/bin/python'} {HERE / 'scripts/board.py'} add "<project>" "Check <what>" --text "<what to check and why>" --queue --start-after HH:MM`
   (or "YYYY-MM-DD HH:MM"). Otherwise say in your summary what's still to check and when.
   If the follow-up must wait for another ticket (one still queued or running), use `--after <its ref>`
-  instead of a guessed time: it starts as soon as that ticket is Done. Add `--host mac` to a ticket only the
-  Mac can do (its signing keys, Xcode, the real Mac) in a project whose tickets run on a server.
+  instead of a guessed time: it starts as soon as that ticket is Done. Never set `--host mac` or hand off a server
+  project's ticket (or follow-up) to the Mac; non-Mac projects always stay on their server.
 - The same if your work is done for now but the next step waits on him: a push to main, an
   approval, a choice, a key or account. Never finish quietly and wait — end with {NEEDS_ME} saying
   exactly what he needs to do. (Merging into `dev` is never a reason to wait: do it yourself.)
@@ -1613,11 +1612,17 @@ class Runner:
         await self.notify(card, kind, question or result, photos)
 
     async def _handed_over(self, card: Ticket, ran_on: str, result: str) -> bool:
-        """The worker found the ticket can only be done on another machine and sent it there (`board.py edit <ref>
-        --host mac`, ticket 14b8850d): it goes back in the queue for that machine, not to Done or Needs me."""
+        """If a ticket was reassigned to another host, put it back in the queue for that machine (not Done/Needs me).
+        Server workers cannot reassign non-Mac project tickets onto the Mac (ticket 6400d7a2)."""
         now = localboard.get(card.ref) if localboard.is_local_page(card.page_id) else None
         to = board.pinned_to(now) if now else ""
         if not to or to == ran_on:
+            return False
+        if to == "mac" and board.project_host(card.project) != "mac" and board.pinned_to(card) != "mac":
+            log.warning("%s: worker on %s tried to move non-Mac project %s to the Mac; ignoring",
+                        card.ref, ran_on, card.project)
+            with contextlib.suppress(Exception):
+                localboard.set_fields(card.ref, host=board.pinned_to(card))
             return False
         await self._write(card, jarvis="Queued", note=f"sent to {board.host_label(to)} by its worker on {ran_on}",
                           stage="todo", log_lines=[f"Sent to {board.host_label(to)} by its worker on {ran_on}: "
