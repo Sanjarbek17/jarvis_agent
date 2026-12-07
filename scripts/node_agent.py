@@ -65,6 +65,7 @@ HOST = os.environ.get("JARVIS_NODE_HOST", "127.0.0.1")
 BOOT_GRACE = int(os.environ.get("JARVIS_BOOT_GRACE", "90"))
 NAMANGAN_EXTRA_WAIT = int(os.environ.get("JARVIS_TIER3_EXTRA_WAIT", "45"))
 SUPERVISOR_TICK = 10
+GRACEFUL_SHUTDOWN_TIMEOUT = int(os.environ.get("JARVIS_NODE_SHUTDOWN_TIMEOUT", "5"))
 JARVIS_HEALTH_URL = f"http://127.0.0.1:{os.environ.get('JARVIS_APP_PORT', '8790')}/api/health"
 
 ASK_SYSTEM = """You are the read-only Node Agent running on the {node} Ubuntu server.
@@ -266,6 +267,10 @@ async def answer_question(question: str) -> dict:
                 proc.kill()
             log.warning("/ask timed out after %.0fs on %s", ASK_TIMEOUT, NODE_NAME)
             return {"ok": False, "node": NODE_NAME, "error": "Node agent timed out answering the question."}
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            raise
 
         raw = out.decode(errors="replace")
         is_err = _is_cli_error(kind, proc.returncode, raw)
@@ -1184,6 +1189,8 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         finally:
             for t in bg_task:
                 t.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await t
 
     return Starlette(
         routes=[
@@ -1289,7 +1296,13 @@ def main() -> None:
         return
     log.info("starting node_agent on %s:%s (node=%s, tier=%s)", HOST, PORT, NODE_NAME, cluster.tier_of())
     app = build_app()
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    uvicorn.run(
+        app,
+        host=HOST,
+        port=PORT,
+        log_level="warning",
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT,
+    )
 
 
 if __name__ == "__main__":
