@@ -231,7 +231,14 @@ def handlers(mac, guard) -> dict[str, Handler]:
         proj = str(a.get("project") or "").strip()
         return {"disabled": await asyncio.to_thread(disable_project_backup_jobs, proj) if proj else []}
 
-    return {"ping": ping, "run": run, "lock": lock, "screenshot": screenshot, "open_editor": open_editor,
+    async def accounts_sync(a):
+        from . import accounts
+        res = await asyncio.to_thread(accounts.merge_from_cluster, a.get("store") or {}, True)
+        cred = await asyncio.to_thread(accounts.read_os_credential)
+        return {"active_email": res.get("active_email", ""),
+                "os_email": str((cred or {}).get("id_token_email") or "").strip().lower()}
+
+    return {"ping": ping, "accounts_sync": accounts_sync, "run": run, "lock": lock, "screenshot": screenshot, "open_editor": open_editor,
             "mac_task": mac_task, "mac_progress": mac_progress, "mac_stop": mac_stop, "guard": guard_job,
             "rpc": rpc, "screen": screen, "frame": frame, "input": mac_input, "wake": wake, "release": release, "windows": windows,
             "spaces": spaces,

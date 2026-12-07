@@ -78,6 +78,7 @@ def test_all_accounts_limited_activates_claude_fallback_and_syncs(monkeypatch):
         return ["andijon", "namangan"]
 
     monkeypatch.setattr(cluster, "push_accounts_to_peers", fake_push)
+    monkeypatch.setattr(accounts, "NODE_NAME", "mac")   # synced_nodes starts with the node that switched
     now = time.time()
 
     async def all_empty(timeout=20.0):
@@ -91,7 +92,7 @@ def test_all_accounts_limited_activates_claude_fallback_and_syncs(monkeypatch):
     assert res.reason == "all_accounts_limited"
     assert res.fallback_engine == "claude"
     assert res.fallback_activated is True
-    assert res.synced_nodes == ["andijon", "namangan"]
+    assert res.synced_nodes == ["mac", "andijon", "namangan"]
     assert abs(res.earliest_reset - (now + 1800)) < 5
     assert os_holder["cred"]["id_token_email"] == "a@gmail.com"
     assert accounts.generation() > g0

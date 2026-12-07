@@ -303,7 +303,7 @@ def make_server(source: str) -> MCPServer:
         if not sw.switched:
             known = ", ".join(accounts.list_emails()) or "none"
             return f"Couldn't switch account ({sw.reason}). Saved accounts: {known}."
-        peers = f" Synced to: {', '.join(sw.synced_nodes)}." if sw.synced_nodes else ""
+        peers = accounts.sync_note(sw.synced_nodes)
         return f"Switched Antigravity account from {sw.old_email or 'none'} to {sw.new_email}.{peers}"
 
     @server.tool()
@@ -315,7 +315,7 @@ def make_server(source: str) -> MCPServer:
         if not res.switched:
             return f"Couldn't switch engine ({res.reason})."
         chatcmd._clear_runner_hold()
-        peers = f" Synced to: {', '.join(res.synced_nodes)}." if res.synced_nodes else ""
+        peers = accounts.sync_note(res.synced_nodes)
         return f"Switched engine from {res.old_engine} to {res.new_engine}.{peers}"
 
     @server.tool()
