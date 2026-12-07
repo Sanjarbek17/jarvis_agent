@@ -263,14 +263,27 @@ function offline(on) {
   if (!on) bar?.remove();
 }
 
+function activeStatusSummary(w) {
+  if (!w) return "";
+  const lim = w.limits || {};
+  const model = w.active_model_label || lim.active_model_label || lim.active_model || w.active_model || "";
+  const acct = w.active_account || lim.active_account || "";
+  return [model, acct].filter(Boolean).join(" · ");
+}
+
 function renderSide() {
   const side = document.getElementById("side");
   if (!side) return;
   const here = location.hash;
   const count = workers?.count || 0;
   const updates = chatLink(GENERAL, UPDATES);
+  const statusSummary = activeStatusSummary(workers);
   side.replaceChildren(
-    h("header", { class: "top" }, h("img", { class: "brand-mark", src: "icon.svg", alt: "" }), h("h1", { class: "brand", text: "Jarvis" })),
+    h("header", { class: "top" },
+      h("img", { class: "brand-mark", src: "icon.svg", alt: "" }),
+      h("div", { class: "grow" },
+        h("h1", { class: "brand", text: "Jarvis" }),
+        statusSummary ? h("div", { class: "sub", title: statusSummary, text: statusSummary }) : null)),
     h("nav", { class: "list", "aria-label": "Jarvis" },
       h("a", { class: `row ${here === updates ? "on" : ""}`, href: updates },
         avatar("Updates"),
@@ -1547,31 +1560,110 @@ function drawWorkers() {
   const note = workers.error || (workers.waiting ? `Next in line: ${workers.waiting}` : n ? "" : "No tickets are being worked on right now.");
 
   const elements = [];
+  const limits = workers.limits || {};
+  const engine = workers.active_engine || limits.engine || "";
+  if (engine || workers.active_model || workers.active_account) {
+    elements.push(activeStatusCard(workers));
+  }
 
   // Limit status cards: the engine in use first, then the other one (ticket 32b91210: Claude always shows too)
-  const limits = workers.limits || {};
-  const cards = [["Claude", limits.claude], ["Gemini", limits.gemini]];
-  if (limits.engine === "antigravity") cards.reverse();
-  for (const [modelName, lim] of cards) {
-    if (lim && lim.remaining !== undefined) elements.push(limitCard(modelName, lim));
+  const models = limits.models || {};
+  const cards = [
+    ["Claude", limits.claude, {
+      isActive: engine === "claude",
+      fallbackModelLabel: models.claude?.worker_model_label || "",
+      fallbackAccount: limits.claude_account || workers.claude_account || "",
+    }],
+    ["Gemini", limits.gemini, {
+      isActive: engine === "antigravity",
+      fallbackModelLabel: models.antigravity?.worker_model_label || "",
+      fallbackAccount: limits.antigravity_account || workers.antigravity_account || "",
+    }],
+  ];
+  if (engine === "antigravity") cards.reverse();
+  for (const [modelName, lim, opts] of cards) {
+    if (lim && lim.remaining !== undefined) elements.push(limitCard(modelName, lim, opts));
   }
 
   if (note) elements.push(h("p", { class: "muted", text: note }));
   for (const w of workers.workers) {
     const name = `${w.project}: ${w.title}`;
+    const meta = [
+      w.ref,
+      w.model_label || w.model,
+      w.account,
+      w.started ? `started ${ago(w.started)}${ago(w.started) === "now" ? "" : " ago"}` : "",
+    ].filter(Boolean).join(" · ");
     elements.push(
       h("article", { class: "worker" },
         /^https:\/\//.test(w.url || "")
           ? h("a", { class: "name", href: w.url, target: "_blank", rel: "noopener noreferrer", text: name })
           : h("div", { class: "name", text: name }),
-        h("div", { class: "muted small", text: `${w.ref}${w.started ? ` · started ${ago(w.started)}${ago(w.started) === "now" ? "" : " ago"}` : ""}` }),
+        h("div", { class: "muted small", text: meta }),
         h("div", { class: "step", text: w.step || "working" }))
     );
   }
   box.replaceChildren(...elements);
 }
 
-function limitCard(modelName, lim) {
+function activeStatusCard(w) {
+  const limits = w.limits || {};
+  const engine = w.active_engine || limits.engine || "";
+  const brainModel = limits.brain_model_label || w.active_model_label || limits.active_model_label || limits.active_model || w.active_model || "";
+  const workerModel = limits.worker_model_label || brainModel;
+  const rawModel = limits.active_model || w.active_model || "";
+  const modelText = (workerModel && brainModel && workerModel !== brainModel)
+    ? `Brain: ${brainModel} · Workers: ${workerModel}`
+    : (brainModel || (engine === "claude" ? "Claude" : engine === "antigravity" ? "Gemini" : "—"));
+
+  const acct = w.active_account || limits.active_account || "";
+  const org = limits.claude_org || "";
+  const acctList = Array.isArray(w.accounts) ? w.accounts : [];
+  const readyCount = acctList.filter(a => !a.limited).length;
+  let acctText = "—";
+  if (acct) {
+    if (engine === "antigravity" && acctList.length > 0) acctText = `${acct} (${readyCount}/${acctList.length} available)`;
+    else if (engine === "claude" && org) acctText = `${acct} (${org})`;
+    else acctText = acct;
+  } else if (engine === "claude") {
+    acctText = org ? `Claude login (${org})` : "Claude login";
+  }
+
+  const fb = w.fallback || limits.fallback_info || {};
+  const isFallback = Boolean(limits.fallback || fb.active);
+  let modeLabel = "Active";
+  let modeClass = "ok";
+  if (isFallback) {
+    const until = fb.until ? new Date(fb.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    modeLabel = until ? `Auto fallback · until ${until}` : "Auto fallback";
+    modeClass = "warning";
+  } else if (limits.manual_engine) {
+    modeLabel = "Manual";
+    modeClass = "";
+  }
+
+  return h("div", { class: `limit-card status-card ${isFallback ? "warning" : "active"}` },
+    h("div", { class: "limit-header" },
+      h("div", { class: "limit-title-wrap" },
+        h("span", { class: `limit-dot ${isFallback ? "warning" : "ok"}` }),
+        h("span", { class: "limit-title", text: "Using right now" })
+      ),
+      h("span", { class: `limit-badge ${modeClass}`.trim(), text: modeLabel })
+    ),
+    h("div", { class: "status-grid" },
+      h("div", { class: "status-item" },
+        h("span", { class: "status-label", text: "Model" }),
+        h("span", { class: "status-value", ...(rawModel ? { title: rawModel } : {}), text: modelText })
+      ),
+      h("div", { class: "status-item" },
+        h("span", { class: "status-label", text: "Account" }),
+        h("span", { class: "status-value", text: acctText })
+      )
+    )
+  );
+}
+
+function limitCard(modelName, lim, opts = {}) {
   const remPct = Math.round(lim.remaining * 100);
   const usedPct = Math.min(100, Math.max(0, Math.round((lim.util ?? (1 - lim.remaining)) * 100)));
   const weekLeft = lim.weekly_remaining == null ? null : Math.round(lim.weekly_remaining * 100);
@@ -1581,14 +1673,20 @@ function limitCard(modelName, lim) {
   const resetStr = lim.resets_at_str ? ` · resets at ${lim.resets_at_str}` : "";
   const weeklyStr = weekLeft === null ? ""
     : `Weekly: ${weekLeft}% left${lim.weekly_resets_str ? ` · resets ${lim.weekly_resets_str}` : ""}`;
-  return h("div", { class: `limit-card ${levelClass}` },
+  const modelLabel = lim.model_label || lim.model || opts.fallbackModelLabel || "";
+  const accountLabel = lim.account || opts.fallbackAccount || "";
+  const accountText = accountLabel && lim.org ? `${accountLabel} (${lim.org})` : accountLabel;
+  const metaText = [modelLabel, accountText].filter(Boolean).join(" · ");
+  return h("div", { class: `limit-card ${levelClass}${opts.isActive ? " active" : ""}` },
     h("div", { class: "limit-header" },
       h("div", { class: "limit-title-wrap" },
         h("span", { class: `limit-dot ${levelClass}` }),
-        h("span", { class: "limit-title", text: `${modelName} Limit Status` })
+        h("span", { class: "limit-title", text: `${modelName} Limit Status` }),
+        opts.isActive ? h("span", { class: "limit-active-pill", text: "Active" }) : null
       ),
       h("span", { class: `limit-badge ${levelClass}`, text: `${remPct}% remaining` })
     ),
+    metaText ? h("div", { class: "limit-meta muted small", text: metaText }) : null,
     h("div", { class: "limit-bar-bg" },
       h("div", { class: `limit-bar-fill ${levelClass}`, style: `width: ${usedPct}%` })
     ),

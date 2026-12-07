@@ -26,7 +26,7 @@ from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis b
 from .board import Ticket
 from .config import (rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
                      PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_dirs, project_host, project_stopped, projects_version, reload_projects,
-                     AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE)
+                     AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE, format_model_name)
 
 log = logging.getLogger("jarvis.runner")
 SESSIONS = STATE / "sessions.json"
@@ -775,6 +775,7 @@ class Runner:
         self.procs: dict[str, WorkerProc] = {}
         self.current: dict[str, Ticket] = {}            # ref -> ticket being worked on
         self.hosts: dict[str, str] = {}                 # ref -> execution host ('mac', 'andijon', 'namangan')
+        self.worker_info: dict[str, dict[str, str]] = {}  # ref -> {engine, model, model_label, account}
         self.stop_reasons: dict[str, str] = {}          # ref -> why its worker was stopped on purpose
         self.in_main: dict[str, str] = {}               # project -> ref of the worker in its main checkout
         self.finished: dict[str, float] = {}            # ticket ref -> when it finished (monotonic)
@@ -1113,19 +1114,47 @@ class Runner:
                                                        self.last_start.get(it[1].project, 0.0), it[0]))
         return [t for _, t in order]
 
+    def _record_worker_info(self, ref: str, engine: str, agy_email: str = "") -> None:
+        model = AGY_WORKER_MODEL if engine == "antigravity" else BRAIN_MODEL
+        acct = agy_email if engine == "antigravity" else accounts.claude_account_info().get("email", "")
+        self.worker_info[ref] = {
+            "engine": engine,
+            "model": model,
+            "model_label": format_model_name(model),
+            "account": acct,
+        }
+
     def snapshot(self) -> dict:
         """For the phone app (ticket 0815c76f): how many workers run and what each is doing right now."""
         workers = []
         for ref, card in sorted(self.current.items(), key=lambda it: self.started.get(it[0], 0)):
             path = worker_log(card.project, ref)
             step, active = last_step(path) if path else ("starting", 0.0)
+            info = self.worker_info.get(ref) or {}
             workers.append({"project": card.project, "ref": ref, "title": card.title, "url": card.url,
                             "host": self.hosts.get(ref, NODE_NAME),
+                            "engine": info.get("engine", ""),
+                            "model": info.get("model", ""),
+                            "model_label": info.get("model_label", ""),
+                            "account": info.get("account", ""),
                             "started": self.started.get(ref, 0.0), "step": step, "active": active})
+        limits = usagewatch.current_status()
+        eff = limits.get("engine") or accounts.active_engine(JARVIS_ENGINE)
+        models = usagewatch.engine_models(eff)
+        active_model = limits.get("active_model") or models["brain_model"]
+        active_model_label = limits.get("active_model_label") or models["brain_model_label"]
+        agy_acct = limits.get("antigravity_account") or accounts.active_email()
+        claude_acct = limits.get("claude_account") or accounts.claude_account_info().get("email", "")
+        active_acct = limits.get("active_account") or (claude_acct if eff == "claude" else agy_acct)
         return {"count": len(workers), "workers": workers, "waiting": self.wait_reason, "at": time.time(),
-                "limits": usagewatch.current_status(), "limit_status": usagewatch.limit_summary(),
-                "active_account": accounts.active_email(), "accounts": accounts.status_summary(),
-                "active_engine": accounts.active_engine(JARVIS_ENGINE),
+                "limits": limits, "limit_status": usagewatch.limit_summary(),
+                "active_account": active_acct,
+                "antigravity_account": agy_acct,
+                "claude_account": claude_acct,
+                "accounts": accounts.status_summary(),
+                "active_engine": eff,
+                "active_model": active_model,
+                "active_model_label": active_model_label,
                 "fallback": accounts.fallback_info()}
 
     def progress(self, project: str, ticket: str = "") -> str:
@@ -1301,6 +1330,7 @@ class Runner:
         await asyncio.to_thread(accounts.reconcile_local, True)
         run_engine = str((adopt or {}).get("engine") or accounts.active_engine(JARVIS_ENGINE))
         worker_email = accounts.active_email() if run_engine == "antigravity" else ""
+        self._record_worker_info(card.ref, run_engine, worker_email)
         account_switches = 0
         try:
             while True:
@@ -1466,6 +1496,7 @@ class Runner:
                         await self._push_steps(card, [f"switched account to {sw.new_email}; continuing"])
                         attempt += 1
                         worker_email = sw.new_email
+                        self._record_worker_info(card.ref, run_engine, worker_email)
                         prompt = (
                             f"Note: the previous account ({sw.old_email or 'previous'}) hit its usage limit and Jarvis "
                             f"switched to {sw.new_email}. Continue where you left off: check git status, your branch "
@@ -1487,6 +1518,7 @@ class Runner:
                         attempt += 1
                         run_engine = "claude"
                         worker_email = ""
+                        self._record_worker_info(card.ref, run_engine, worker_email)
                         prompt = (
                             _worker_prompt(card, shots)
                             + (parallel_note(card.ref, worktrees) if worktrees else "")
@@ -1535,6 +1567,7 @@ class Runner:
             # ticket "working" for hours and blocked its board (ticket 9304deae)
             self.procs.pop(card.ref, None)
             self.hosts.pop(card.ref, None)
+            self.worker_info.pop(card.ref, None)
             if self.in_main.get(card.project) == card.ref:
                 self.in_main.pop(card.project, None)
             stopped = self.stop_reasons.pop(card.ref, None)
