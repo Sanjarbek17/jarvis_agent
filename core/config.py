@@ -124,6 +124,36 @@ JARVIS_ENGINE = os.environ.get("JARVIS_ENGINE", "antigravity").lower()
 AGY_CLI = os.environ.get("AGY_CLI", shutil.which("agy") or str(Path.home() / ".local/bin/agy"))
 AGY_BRAIN_MODEL = os.environ.get("AGY_BRAIN_MODEL", "gemini-4-hydrogen-high")
 AGY_WORKER_MODEL = os.environ.get("AGY_WORKER_MODEL", "gemini-4-hydrogen-high")
+CLAUDE_BRAIN_MODEL = os.environ.get("CLAUDE_BRAIN_MODEL", "claude-opus-5-5")
+
+_MODEL_EFFORTS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "XHigh", "max": "Max"}
+_SPECIAL_MODELS = {
+    "gemini-pro-orchestrator": "Orchestrator (Carbon)",
+    "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
+    "gemini-pro-orchestrator-argon": "Orchestrator (Argon)",
+}
+
+
+def format_model_name(model_id: str) -> str:
+    """Turn a CLI model id like `gemini-4-hydrogen-high` or `claude-opus-5-5` into a readable label."""
+    raw = (model_id or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    if low in _SPECIAL_MODELS:
+        return _SPECIAL_MODELS[low]
+    parts = low.split("-")
+    effort = ""
+    if len(parts) >= 2 and parts[-1] in _MODEL_EFFORTS:
+        effort = _MODEL_EFFORTS[parts.pop()]
+    if parts[0] == "claude" and len(parts) >= 4 and parts[-1].isdigit() and parts[-2].isdigit():
+        ver = f"{parts[-2]}.{parts[-1]}"
+        name = " ".join(p.capitalize() for p in parts[:-2]) + f" {ver}"
+    elif parts[0] in ("claude", "gemini"):
+        name = " ".join(p.upper() if p in ("ai", "pro") and len(p) <= 2 else p.capitalize() for p in parts)
+    else:
+        return raw
+    return f"{name} ({effort})" if effort else name
 
 # runner
 POLL_SECONDS = 10

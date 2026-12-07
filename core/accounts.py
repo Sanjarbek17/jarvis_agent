@@ -807,14 +807,64 @@ def claude_cli() -> str:
 
 CLAUDE_TOKEN_FILE = STATE / "claude_token.json"   # synced to every node with the rest of var/state
 CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+CLAUDE_CONFIG_FILE = Path.home() / ".claude.json"
 
 
-def save_claude_token(token: str) -> None:
+def _read_claude_config_account() -> dict[str, str]:
+    """Read non-secret Claude account metadata (email, org) from ~/.claude.json if present."""
+    data = _read_json(CLAUDE_CONFIG_FILE, {})
+    oauth = data.get("oauthAccount") if isinstance(data, dict) else None
+    if not isinstance(oauth, dict):
+        return {"email": "", "org": ""}
+    email = str(oauth.get("emailAddress") or "").strip().lower()
+    org = str(oauth.get("organizationName") or "").strip()
+    return {"email": email, "org": org}
+
+
+def _read_claude_token_meta() -> dict[str, str]:
+    """Read non-secret Claude account metadata stored alongside the shared token."""
+    data = _read_json(CLAUDE_TOKEN_FILE, {})
+    if not isinstance(data, dict):
+        return {"email": "", "org": ""}
+    return {
+        "email": str(data.get("email") or "").strip().lower(),
+        "org": str(data.get("org") or "").strip(),
+    }
+
+
+def claude_account_info() -> dict[str, str]:
+    """Return non-secret active Claude account metadata (`email`, `org`)."""
+    env_email = os.environ.get("CLAUDE_ACCOUNT_EMAIL", "").strip().lower()
+    env_org = os.environ.get("CLAUDE_ACCOUNT_ORG", "").strip()
+    if env_email:
+        return {"email": env_email, "org": env_org}
+    order = (
+        (_read_claude_config_account, _read_claude_token_meta)
+        if IS_MAC
+        else (_read_claude_token_meta, _read_claude_config_account)
+    )
+    first = order[0]()
+    second = order[1]()
+    return {
+        "email": first["email"] or second["email"],
+        "org": first["org"] or second["org"],
+    }
+
+
+def save_claude_token(token: str, email: str = "", org: str = "") -> None:
     """Save the long-lived token from `claude setup-token` (shared by all nodes) and use it here."""
     token = token.strip()
     if not token.startswith("sk-ant-"):
         raise ValueError("not a Claude token (expected it to start with sk-ant-)")
-    _write_json_0600(CLAUDE_TOKEN_FILE, {"token": token, "saved_at": time.time()})
+    meta = _read_claude_config_account()
+    acct_email = (email or meta["email"]).strip().lower()
+    acct_org = (org or meta["org"]).strip()
+    payload: dict = {"token": token, "saved_at": time.time()}
+    if acct_email:
+        payload["email"] = acct_email
+    if acct_org:
+        payload["org"] = acct_org
+    _write_json_0600(CLAUDE_TOKEN_FILE, payload)
     apply_claude_token()
 
 

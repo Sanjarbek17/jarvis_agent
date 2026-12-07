@@ -278,21 +278,27 @@ h1, h2, p { margin: 0; }
 .mac-keys { display: flex; flex-wrap: wrap; gap: 6px; }
 .btn.small { padding: 6px 12px; font-size: 13px; border-radius: 10px; }
 .workers { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+.workers > * { min-width: 0; }
 .worker { background: var(--card); border-radius: 14px; padding: 12px 14px; max-width: 760px; }
-.worker .name { font-weight: 600; }
+.worker .name { font-weight: 600; overflow-wrap: anywhere; }
+.worker .muted { overflow-wrap: anywhere; }
 .worker .step { margin-top: 4px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 
 /* limit status card */
 .limit-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; max-width: 760px; display: flex; flex-direction: column; gap: 8px; }
+.limit-card.active { border-color: rgba(91, 157, 255, 0.45); }
 .limit-card.warning { border-color: rgba(245, 166, 35, 0.4); background: rgba(245, 166, 35, 0.05); }
 .limit-card.danger { border-color: rgba(229, 72, 77, 0.4); background: rgba(229, 72, 77, 0.06); }
-.limit-header { display: flex; justify-content: space-between; align-items: center; }
-.limit-title-wrap { display: flex; align-items: center; gap: 8px; }
+.limit-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.limit-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .limit-title { font-weight: 600; font-size: 14px; }
+.limit-active-pill { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.limit-meta { overflow-wrap: anywhere; }
 .limit-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
 .limit-dot.warning { background: #f5a623; }
 .limit-dot.danger { background: var(--danger); }
 .limit-badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--field); color: var(--text); }
+.limit-badge.ok { background: var(--ok-soft); color: var(--ok); }
 .limit-badge.warning { background: rgba(245, 166, 35, 0.2); color: #f5a623; }
 .limit-badge.danger { background: rgba(229, 72, 77, 0.2); color: #ff8589; }
 .limit-bar-bg { width: 100%; height: 6px; background: var(--field); border-radius: 999px; overflow: hidden; }
@@ -300,6 +306,10 @@ h1, h2, p { margin: 0; }
 .limit-bar-fill.warning { background: #f5a623; }
 .limit-bar-fill.danger { background: var(--danger); }
 .limit-details { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; }
+.status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; }
+.status-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.status-label { font-size: 12px; color: var(--muted); }
+.status-value { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 
 /* boards */
 .board-bar { flex: none; display: flex; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); }

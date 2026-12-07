@@ -25,7 +25,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from .config import JARVIS_ENGINE, STATE
+from .config import (
+    AGY_BRAIN_MODEL,
+    AGY_WORKER_MODEL,
+    CLAUDE_BRAIN_MODEL,
+    JARVIS_ENGINE,
+    STATE,
+    format_model_name,
+)
 
 log = logging.getLogger("jarvis.usagewatch")
 FILE = STATE / "usage_watch.json"     # {"window", "util", "warned", "hit", "reset_due", "gemini": {...}}
@@ -567,6 +574,22 @@ def refresh_gemini_quota(force: bool = False) -> dict | None:
     return gem or None
 
 
+def engine_models(engine: str) -> dict[str, str]:
+    """Return configured brain and worker model IDs plus readable labels for an engine."""
+    if (engine or "").strip().lower() == "antigravity":
+        brain = AGY_BRAIN_MODEL
+        worker = AGY_WORKER_MODEL
+    else:
+        brain = CLAUDE_BRAIN_MODEL
+        worker = CLAUDE_BRAIN_MODEL
+    return {
+        "brain_model": brain,
+        "brain_model_label": format_model_name(brain),
+        "worker_model": worker,
+        "worker_model_label": format_model_name(worker),
+    }
+
+
 def current_status(force: bool = False) -> dict:
     """Returns structured limit data for the app and API."""
     from . import accounts
@@ -576,16 +599,38 @@ def current_status(force: bool = False) -> dict:
 
     s = _load()
     gem = s.get("gemini") or {}
+    agy_email = accounts.active_email()
+    claude_acct = accounts.claude_account_info()
+    claude_email = claude_acct.get("email", "")
+    claude_org = claude_acct.get("org", "")
+    active_acct = claude_email if eff == "claude" else agy_email
+    active_models = engine_models(eff)
+    agy_models = engine_models("antigravity")
+    claude_models = engine_models("claude")
 
     res: dict = {
         "engine": eff,
         "configured_engine": accounts.configured_engine(JARVIS_ENGINE),
         "manual_engine": accounts.manual_engine(),
         "fallback": accounts.is_claude_fallback(JARVIS_ENGINE),
+        "fallback_info": accounts.fallback_info(),
+        "active_model": active_models["brain_model"],
+        "active_model_label": active_models["brain_model_label"],
+        "brain_model": active_models["brain_model"],
+        "brain_model_label": active_models["brain_model_label"],
+        "worker_model": active_models["worker_model"],
+        "worker_model_label": active_models["worker_model_label"],
+        "models": {"antigravity": agy_models, "claude": claude_models},
     }
-    if active := accounts.active_email():
-        res["active_account"] = active
+    if active_acct:
+        res["active_account"] = active_acct
+    if agy_email:
+        res["antigravity_account"] = agy_email
         res["account_count"] = len(accounts.list_emails())
+    if claude_email:
+        res["claude_account"] = claude_email
+    if claude_org:
+        res["claude_org"] = claude_org
     if gem.get("window"):
         now = time.time()
         win = gem["window"]
@@ -600,6 +645,9 @@ def current_status(force: bool = False) -> dict:
             "weekly_remaining": gem.get("weekly_remaining"),
             "weekly_resets_at": gem.get("weekly_resets_at"),
             "seen_at": gem.get("seen_at", 0),
+            "model": agy_models["worker_model"],
+            "model_label": agy_models["worker_model_label"],
+            **({"account": agy_email} if agy_email else {}),
         }
     live = claude_usage(wait=force)
     if live:
@@ -613,6 +661,10 @@ def current_status(force: bool = False) -> dict:
             "status": f"{util:.0%} used · resets at {_at(win)}" if win else "Not started",
             "seen_at": live["seen_at"],
             "live": True,
+            "model": claude_models["worker_model"],
+            "model_label": claude_models["worker_model_label"],
+            **({"account": claude_email} if claude_email else {}),
+            **({"org": claude_org} if claude_org else {}),
         }
         if week:
             res["claude"].update(weekly_remaining=max(0.0, 1.0 - week["util"]), weekly_resets_at=week["resets_at"],
@@ -627,6 +679,10 @@ def current_status(force: bool = False) -> dict:
             "resets_at_str": _at(win),
             "status": f"{util:.0%} used · resets at {_at(win)}" if time.time() < win else "Reset",
             "seen_at": s.get("seen_at", 0),
+            "model": claude_models["worker_model"],
+            "model_label": claude_models["worker_model_label"],
+            **({"account": claude_email} if claude_email else {}),
+            **({"org": claude_org} if claude_org else {}),
         }
     return res
 

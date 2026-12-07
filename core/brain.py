@@ -20,6 +20,7 @@ from .config import (
     AGY_BRAIN_MODEL,
     AGY_CLI,
     CALLS,
+    CLAUDE_BRAIN_MODEL,
     DEV,
     HERE,
     IS_MAC,
@@ -303,7 +304,7 @@ list of concrete pieces of work that came up (who asked, which project if clear)
 work-like came up, say so instead of the list. Use the language most of the call was in."""
 
 
-BRAIN_MODEL = "claude-opus-5-5"     # Opus: Sanjar wants Jarvis itself on the smartest model
+BRAIN_MODEL = CLAUDE_BRAIN_MODEL     # Opus: Sanjar wants Jarvis itself on the smartest model
 PORTS = {"call": TOOLS_PORT, "chat": TOOLS_PORT + 1, "guest": TOOLS_PORT + 2, "group": TOOLS_PORT + 3}
 MAX_BRAIN_CONTEXT_TOKENS = int(os.environ.get("JARVIS_MAX_BRAIN_TOKENS", "60000"))
 MAX_BRAIN_TURNS = int(os.environ.get("JARVIS_MAX_BRAIN_TURNS", "24"))
