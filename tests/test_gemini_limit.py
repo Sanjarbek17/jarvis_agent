@@ -351,3 +351,130 @@ def test_gemini_quota_graceful_fallback_when_daemon_fails(monkeypatch):
     curr = usagewatch.current_status()
     assert curr["gemini"]["util"] == 0.40
     assert curr["gemini"]["remaining"] == 0.60
+
+
+def test_fetch_gemini_quota_falls_back_to_agy_cli_without_daemon(monkeypatch, tmp_path):
+    """Namangan/Andijon servers have no hub_*.json daemon; fetch_gemini_quota uses `agy usage --json`."""
+    from types import SimpleNamespace
+
+    agy_json = json.dumps({
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {
+                                "id": "gemini-weekly",
+                                "window": "weekly",
+                                "remaining_fraction": 0.83,
+                                "reset_time": "2026-12-14T11:41:37Z",
+                            },
+                            {
+                                "id": "gemini-5h",
+                                "window": "5h",
+                                "remaining_fraction": 0.38,
+                                "reset_time": "2026-12-07T16:41:37Z",
+                            },
+                        ],
+                    }
+                ]
+            },
+        },
+    })
+    fake_cli = tmp_path / "agy"
+    fake_cli.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(usagewatch, "AGY_CLI", str(fake_cli))
+    monkeypatch.setattr(usagewatch, "fetch_gemini_quota_cli", usagewatch._fetch_gemini_quota_cli)
+
+    seen_cmds = []
+
+    def fake_run(cmd, **kw):
+        seen_cmds.append(cmd)
+        return SimpleNamespace(returncode=0, stdout=agy_json, stderr="")
+
+    monkeypatch.setattr(usagewatch.subprocess, "run", fake_run)
+    quota = usagewatch.fetch_gemini_quota()
+    assert seen_cmds == [[str(fake_cli), "usage", "--json"]]
+    assert quota is not None
+    assert quota["gemini_5h"]["remaining"] == 0.38
+    assert quota["gemini_weekly"]["remaining"] == 0.83
+
+    curr = usagewatch.current_status()
+    assert curr["gemini"]["remaining"] == 0.38
+    assert curr["gemini"]["weekly_remaining"] == 0.83
+    assert curr["gemini"]["weekly_resets_str"]
+
+
+def test_fetch_gemini_quota_skips_hub_older_than_account_switch(monkeypatch, tmp_path):
+    from core import accounts
+
+    daemon = tmp_path / "daemon"
+    daemon.mkdir()
+    hub = daemon / "hub_123.json"
+    hub.write_text(json.dumps({"httpsPort": 12345, "csrfToken": "tok"}))
+    # Pretend an account switch happened after the hub daemon file was created
+    accounts.save_applied("new@gmail.com", hub.stat().st_mtime + 60)
+
+    monkeypatch.setattr(usagewatch, "fetch_gemini_quota_cli", lambda: {
+        "gemini_5h": {"utilization": 0.1, "remaining": 0.9, "resets_at": time.time() + 3600, "status": "allowed"}
+    })
+    quota = usagewatch.fetch_gemini_quota()
+    assert quota is not None and quota["gemini_5h"]["remaining"] == 0.9
+
+
+def test_unstarted_5h_window_is_observed_cached_and_displayed(monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(usagewatch, "fetch_gemini_quota", lambda: {
+        "gemini_5h": {"utilization": 0.0, "remaining": 1.0, "resets_at": 0.0, "status": "allowed"},
+        "gemini_weekly": {"utilization": 0.05, "remaining": 0.95, "resets_at": now + 86400 * 3},
+    })
+    curr = usagewatch.current_status()
+    assert curr["gemini"]["remaining"] == 1.0
+    assert curr["gemini"]["util"] == 0.0
+    assert curr["gemini"]["resets_at_str"] == ""
+    assert curr["gemini"]["status"] == "Not started"
+    assert curr["gemini"]["weekly_remaining"] == 0.95
+    assert curr["gemini"]["weekly_resets_str"]
+
+    # Must not be immediately stale within GEMINI_CACHE_TTL
+    s = usagewatch._load()
+    assert usagewatch.gemini_is_stale(s["gemini"], now=s["gemini"]["seen_at"] + 5) is False
+
+
+def test_account_switch_clears_quota_and_next_status_refreshes(monkeypatch):
+    now = time.time()
+    usagewatch.observe_gemini({
+        "gemini_5h": {"utilization": 0.9, "remaining": 0.1, "resets_at": now + 3600, "status": "allowed"}
+    })
+    usagewatch.reset_for_account_switch("fresh@gmail.com", quota=None)
+    s = usagewatch._load()
+    assert usagewatch.gemini_is_stale(s["gemini"], now=now) is True
+
+    monkeypatch.setattr(usagewatch, "fetch_gemini_quota", lambda: {
+        "gemini_5h": {"utilization": 0.12, "remaining": 0.88, "resets_at": now + 18000, "status": "allowed"}
+    })
+    curr = usagewatch.current_status()
+    assert curr["gemini"]["remaining"] == 0.88
+
+
+def test_workers_endpoint_returns_gemini_limit_off_event_loop(monkeypatch):
+    from starlette.testclient import TestClient
+    from core import appserver
+
+    now = time.time()
+    monkeypatch.setattr(usagewatch, "fetch_gemini_quota", lambda: {
+        "gemini_5h": {"utilization": 0.62, "remaining": 0.38, "resets_at": now + 3000, "status": "allowed"},
+        "gemini_weekly": {"utilization": 0.17, "remaining": 0.83, "resets_at": now + 500000},
+    })
+    r = runner.Runner(notify=None)
+    monkeypatch.setenv("APP_TOKEN", "t0k")
+    monkeypatch.setattr(appserver, "worker_status", r.snapshot)
+    client = TestClient(appserver.app)
+    res = client.get("/api/workers", headers={"Authorization": "Bearer t0k"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["limits"]["gemini"]["remaining"] == 0.38
+    assert body["limits"]["gemini"]["weekly_remaining"] == 0.83
