@@ -26,18 +26,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable
 
-<<<<<<< HEAD
 from .config import (
     AGY_BRAIN_MODEL,
+    AGY_CLI,
     AGY_WORKER_MODEL,
     CLAUDE_BRAIN_MODEL,
     JARVIS_ENGINE,
     STATE,
     format_model_name,
 )
-=======
-from .config import AGY_CLI, JARVIS_ENGINE, STATE
->>>>>>> origin/dev
 
 log = logging.getLogger("jarvis.usagewatch")
 FILE = STATE / "usage_watch.json"     # {"window", "util", "warned", "hit", "reset_due", "gemini": {...}}
