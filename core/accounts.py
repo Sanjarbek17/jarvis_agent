@@ -184,7 +184,7 @@ def write_os_credential(payload: dict) -> bool:
             f"-s {KEYCHAIN_SERVICE} -a {KEYCHAIN_ACCOUNT} -w {encoded}\n"
         )
         try:
-            r = subprocess.run(["security", "-i"], input=cmd_line, capture_output=True, text=True, timeout=8)
+            r = subprocess.run(["security", "-i"], input=cmd_line, capture_output=True, text=True, timeout=20)
             if r.returncode == 0:
                 wrote = True
             else:
@@ -847,10 +847,29 @@ async def _sync_to_cluster() -> list[str]:
     from . import cluster
 
     try:
-        return await cluster.push_accounts_to_peers()
+        peers = await cluster.push_accounts_to_peers()
     except Exception as e:
         log.warning("cluster account push failed: %s", type(e).__name__)
+        peers = []
+    return [NODE_NAME, *(n for n in peers if n != NODE_NAME)]   # the switch itself was made here
+
+
+def sync_note(synced: list[str], fmt=lambda n: n) -> str:
+    """' Synced to: namangan, andijon, mac.' plus the nodes it didn't reach, for switch replies."""
+    if not synced:
+        return ""
+    note = " Synced to: " + ", ".join(fmt(n) for n in synced) + "."
+    if missed := unsynced_nodes(synced):
+        note += f" Not reached yet: {', '.join(fmt(n) for n in missed)} (offline or asleep; it catches up when it's back)."
+    return note
+
+
+def unsynced_nodes(synced: list[str]) -> list[str]:
+    """Cluster nodes a switch didn't reach yet (they pick it up when they're back)."""
+    from . import cluster
+    if not cluster.cluster_token():
         return []
+    return [n for n in cluster.tier_order() if n not in synced]
 
 
 def _reset_usagewatch(email: str, quota: dict | None) -> None:

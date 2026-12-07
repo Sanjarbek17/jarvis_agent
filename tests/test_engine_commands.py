@@ -106,13 +106,14 @@ def test_switch_engine_manual_claude_gemini_toggle_auto_and_cli_checks(monkeypat
         return ["andijon", "namangan"]
 
     monkeypatch.setattr(cluster, "push_accounts_to_peers", fake_push)
+    monkeypatch.setattr(accounts, "NODE_NAME", "mac")   # synced_nodes starts with the node that switched
 
     # 1. Switch to Claude
     r1 = asyncio.run(accounts.switch_engine("claude"))
     assert r1.switched is True and r1.changed is True
     assert r1.old_engine == "antigravity" and r1.new_engine == "claude"
     assert r1.preferred_engine == "claude"
-    assert r1.synced_nodes == ["andijon", "namangan"]
+    assert r1.synced_nodes == ["mac", "andijon", "namangan"]
     assert accounts.active_engine("antigravity") == "claude"
     assert accounts.configured_engine("antigravity") == "claude"
     # Manual Claude is NOT temporary quota fallback

@@ -318,7 +318,9 @@ Jarvis requires configuration via `.env` and `config/projects.json`.
      goes back to `mac`). Mac-only tools stay on the Mac: the standby Mac long-polls the servers' node agents
      (`core/maclink.py`: `/mac/poll`, `/mac/result`; Jarvis calls `/mac/call` on its own node agent) and does
      mac_task, run_on_mac, lock_mac, the Mac screenshot, the guard, Antigravity, Instagram live stats, the app's Mac
-     screen and the tickets of `"host": "mac"` projects (`node_agent.py --rpc` on the Mac). They say "Mac is offline"
+     screen and the tickets of `"host": "mac"` projects (`node_agent.py --rpc` on the Mac). An Antigravity account or engine
+     switch made on a server reaches the Mac the same way (`accounts_sync` job), and the reply lists every node it
+     reached, the switching one included, and any it didn't. They say "Mac is offline"
      only while the Mac is asleep or offline (Mac-project tickets then run on the server, as before). Scripts on a
      node that isn't running Jarvis (`send_file.py`, `board.py`, `core/asks.py`) pass their request to the node
      agent of the server that is (`core/relay.py`, `/relay/...`), so the live board stays the active node's.

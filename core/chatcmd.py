@@ -125,11 +125,7 @@ def _engine_label(engine: str) -> str:
 
 
 def _sync_note(synced_nodes: list[str]) -> str:
-    if synced_nodes:
-        return " Synced to: " + ", ".join(f"`{n}`" for n in synced_nodes) + "."
-    if cluster.lower_peers(NODE_NAME) and cluster.cluster_token():
-        return " (Peers unreachable right now; will sync automatically.)"
-    return ""
+    return accounts.sync_note(synced_nodes, fmt=lambda n: f"`{n}`")
 
 
 def _clear_runner_hold() -> None:

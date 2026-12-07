@@ -584,7 +584,29 @@ async def push_accounts_to_peers(client: httpx.AsyncClient | None = None) -> lis
     finally:
         if own_client:
             await c.aclose()
+    names = {n for n, _ in peers}
+    if not IS_MAC and "mac" not in names and await _push_accounts_to_mac(store):
+        synced.append("mac")
     return synced
+
+
+async def _push_accounts_to_mac(store: dict) -> bool:
+    """The Mac has no public address (no node agent, so it's never in node_urls()): a server reaches it over
+    the Mac link instead, which its standby Jarvis polls. True once the Mac has merged the store and put the
+    active account into its keychain (ticket 88307078: switches reached Andijon only)."""
+    from . import maclink
+    if not await maclink.available(fresh=True):
+        return False
+    res = await maclink.call("accounts_sync", timeout=30, store=store)
+    if not res.get("ok"):
+        log.info("cluster account push to mac failed: %s", str(res.get("error") or "")[:200])
+        return False
+    want = str(store.get("active_email") or "").strip().lower()
+    got = str(res.get("os_email") or "").strip().lower()
+    if want and got != want:
+        log.info("cluster account push to mac: its keychain is on %s, not %s", got or "nothing", want)
+        return False
+    return True
 
 
 async def harvest_accounts_from_peers(client: httpx.AsyncClient | None = None) -> None:
@@ -772,6 +794,9 @@ async def wait_while_standby(poll: float = STANDBY_POLL, clock: Callable[[], flo
                             sr = await client.get(f"{holder_url}/cluster/state", headers=headers, timeout=SYNC_TIMEOUT)
                             sr.raise_for_status()
                             meta = await asyncio.to_thread(unpack_state, sr.content)
+                            from . import accounts      # the pulled account pool only merged the file: put its
+                            with contextlib.suppress(Exception):   # active account into the keychain too
+                                await asyncio.to_thread(accounts.apply_if_needed)
                             await pull_files_from(client, holder_url, headers)
                             save_local_meta({**load_local_meta(), "state_ts": float(meta.get("ts") or holder_ts)})
                 else:

@@ -151,6 +151,7 @@ def test_auto_switch_on_limit_skips_exhausted_candidate_and_syncs_peers(tmp_path
         return ["andijon", "namangan"]
 
     monkeypatch.setattr(cluster, "push_accounts_to_peers", fake_push)
+    monkeypatch.setattr(accounts, "NODE_NAME", "mac")   # synced_nodes starts with the node that switched
 
     async def fake_probe(timeout=20.0):
         cur = os_holder["cred"]["id_token_email"]
@@ -173,7 +174,7 @@ def test_auto_switch_on_limit_skips_exhausted_candidate_and_syncs_peers(tmp_path
     assert res.newly_switched is True
     assert res.old_email == "a@gmail.com"
     assert res.new_email == "c@gmail.com"
-    assert res.synced_nodes == ["andijon", "namangan"]
+    assert res.synced_nodes == ["mac", "andijon", "namangan"]
     assert os_holder["cred"]["id_token_email"] == "c@gmail.com"
     assert pushed == ["c@gmail.com"]
 
