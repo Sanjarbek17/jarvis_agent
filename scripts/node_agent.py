@@ -599,6 +599,19 @@ def worker_prepare(data: dict) -> dict:
     return {"ok": True, "dirs": final_dirs, "worktrees": worktrees, "host": NODE_NAME}
 
 
+def _stop_pid_group(pid: int) -> bool:
+    if pid <= 0 or not _remote_pid_alive(pid):
+        return False
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGTERM)
+    time.sleep(0.4)
+    if _remote_pid_alive(pid):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)
+        _remote_pid_alive(pid)
+    return True
+
+
 def worker_start(data: dict) -> dict:
     """Spawn a detached AI worker on this server writing stream-json output to remote LOGS."""
     project = str(data.get("project") or "")
@@ -643,10 +656,18 @@ def worker_start(data: dict) -> dict:
         if session_id:
             cmd += ["--resume", session_id]
 
+    workers = _load_json_dict(REMOTE_WORKERS)
+    if not attempt:
+        old_pid = int((workers.get(ref) or {}).get("pid") or 0)
+        if old_pid and _stop_pid_group(old_pid):
+            log.info("stopped previous worker %s pid=%s before restart", ref, old_pid)
+
     LOGS.mkdir(parents=True, exist_ok=True)
     SHOTS.mkdir(parents=True, exist_ok=True)
     (SHOTS / ref).mkdir(parents=True, exist_ok=True)
     log_path = LOGS / f"{project}-{ref}.jsonl"
+    if not attempt:
+        log_path.unlink(missing_ok=True)
     offset = log_path.stat().st_size if (attempt and log_path.exists()) else 0
 
     env = _toolchain_env({
@@ -654,7 +675,7 @@ def worker_start(data: dict) -> dict:
         "JARVIS_APP_CHAT": app_chat,
         "JARVIS_NODE_NAME": NODE_NAME,
     })
-    with log_path.open("ab" if attempt else "wb") as out:
+    with log_path.open("ab") as out:
         proc = subprocess.Popen(
             cmd,
             cwd=cwd,
@@ -665,7 +686,6 @@ def worker_start(data: dict) -> dict:
             start_new_session=True,
         )
 
-    workers = _load_json_dict(REMOTE_WORKERS)
     workers[ref] = {
         "pid": proc.pid,
         "project": project,
@@ -723,16 +743,7 @@ def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = Fa
     workers = _load_json_dict(REMOTE_WORKERS)
     w = workers.get(ref) or {}
     pid = int(w.get("pid") or 0)
-    stopped = False
-    if stop_proc and pid > 0 and _remote_pid_alive(pid):
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pid, signal.SIGTERM)
-            stopped = True
-        time.sleep(0.4)
-        if _remote_pid_alive(pid):
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(pid, signal.SIGKILL)
-        _remote_pid_alive(pid)
+    stopped = _stop_pid_group(pid) if stop_proc else False
 
     if sys.platform == "darwin" and (stop_proc or remove_worktrees):
         # a ticket of a Mac project run for a server's Jarvis: close the real-Chrome windows it opened, as the

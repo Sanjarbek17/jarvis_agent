@@ -308,13 +308,50 @@ def _has_result(path: Path) -> bool:
         return False
 
 
+def parse_log_line(line: bytes | str) -> dict | None:
+    """Decode one worker log line as UTF-8, strip NUL padding, and parse a JSON object."""
+    text = line.decode("utf-8", errors="replace") if isinstance(line, (bytes, bytearray)) else line
+    text = text.replace("\x00", "").lstrip("\ufeff").strip()
+    if not text:
+        return None
+    try:
+        event = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def _update_worker_remote_offset(ref: str, remote_offset: int) -> None:
+    data = _workers()
+    entry = data.get(ref)
+    if not entry or int(entry.get("remote_offset", 0)) == remote_offset:
+        return
+    entry["remote_offset"] = remote_offset
+    try:
+        WORKERS.write_text(json.dumps(data))
+    except OSError as e:
+        log.warning("couldn't save worker offset (%s): %s", ref, e)
+
+
+async def _poll_for_recover(host: str, ref: str) -> dict:
+    """Poll a remote worker during startup recovery, giving the Mac link a brief reconnect window."""
+    deadline = time.monotonic() + (15.0 if host == "mac" and maclink.LOCAL_AGENT else 0.0)
+    while True:
+        try:
+            return await remote.poll_remote_worker(host, ref, 0)
+        except Exception:
+            if time.monotonic() >= deadline:
+                raise
+            await asyncio.sleep(2.0)
+
+
 async def _follow_remote(path: Path, handle: RemoteWorkerProc, replay_until: int = -1):
     """Stream lines from a remote worker via node_agent (HTTPS + SSH fallback), mirroring into local `path`."""
     buf = b""
     if replay_until > 0 and path.exists():
         with path.open("rb") as rf:
             raw_replay = rf.read(replay_until)
-        for line in raw_replay.splitlines():
+        for line in raw_replay.split(b"\n"):
             if line.strip():
                 yield line, True
 
@@ -335,6 +372,7 @@ async def _follow_remote(path: Path, handle: RemoteWorkerProc, replay_until: int
             with path.open("ab") as lf:
                 lf.write(raw)
             handle.remote_offset = new_off
+            _update_worker_remote_offset(handle.ref, new_off)
             buf += raw
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
@@ -652,11 +690,8 @@ def last_step(path: Path, tail: int = 200_000) -> tuple[str, float]:
     except OSError:
         return "", 0.0
     for line in reversed(lines):
-        try:
-            e = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(e, dict):
+        e = parse_log_line(line)
+        if e is None:
             continue
         # Antigravity format
         if e.get("event") == "result":
@@ -689,9 +724,8 @@ def progress_text(path: Path, running: bool, steps: int = 12) -> str:
     still running (and its latest output), and the result if it's finished."""
     done_steps, open_calls, last_out, said, result, started = [], {}, "", "", None, None
     for line in path.read_text(errors="replace").splitlines():
-        try:
-            e = json.loads(line)
-        except json.JSONDecodeError:
+        e = parse_log_line(line)
+        if e is None:
             continue
         if not started and e.get("timestamp"):
             started = e["timestamp"]
@@ -897,8 +931,9 @@ class Runner:
                     adopted = True
             elif w and w_host in (*REMOTE_HOSTS, "mac"):   # any primary follows its workers on the other nodes
                 with contextlib.suppress(Exception):
-                    st = await remote.poll_remote_worker(w_host, t.ref, 0)
-                    if st.get("known") and (st.get("alive") or _has_result(Path(w.get("log", "")))):
+                    st = await _poll_for_recover(w_host, t.ref)
+                    has_remote_tail = int(st.get("file_size") or 0) > int(w.get("remote_offset") or 0)
+                    if st.get("known") and (st.get("alive") or has_remote_tail or _has_result(Path(w.get("log", "")))):
                         adopted = True
             if adopted:
                 self._adopt(t, w)             # still running (or finished meanwhile): carry on with it
@@ -1341,10 +1376,13 @@ class Runner:
                     if adopt:
                         replay_until = path.stat().st_size if path.exists() else 0
                         remote_off = int(adopt.get("remote_offset", 0))
+                        if not remote_off and replay_until:
+                            remote_off = replay_until
                         handle = RemoteWorkerProc(host, card.ref, int(adopt["pid"]), path, remote_off)
                         adopt = None
                     else:
                         if not attempt:
+                            path.unlink(missing_ok=True)
                             path.write_bytes(b"")
                         replay_until = -1
                         start_res = await remote.start_remote_worker(host, {
@@ -1381,8 +1419,10 @@ class Runner:
                     else:
                         # detached (own session) and writing straight into its log, so a Jarvis restart doesn't
                         # kill it (ticket 2475b845); worker_progress reads the same file live
+                        if not attempt:
+                            path.unlink(missing_ok=True)
                         offset, replay_until = path.stat().st_size if attempt and path.exists() else 0, -1
-                        with path.open("ab" if attempt else "wb") as out:
+                        with path.open("ab") as out:
                             proc = await asyncio.create_subprocess_exec(
                                 *make_cmd(prompt, run_engine), cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
                                 env={**os.environ, **GIT_ENV, "JARVIS_APP_CHAT": origin.get(card.ref).get("chat", ""),
@@ -1396,9 +1436,8 @@ class Runner:
                     stream = _follow(path, offset, handle, replay_until)
                 self.procs[card.ref] = handle
                 async for line, replayed in stream:
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
+                    event = parse_log_line(line)
+                    if event is None:
                         continue
                     if isinstance(event.get("event"), str):
                         event_type = event.get("event")
@@ -1579,7 +1618,10 @@ class Runner:
                 _set_worker(card.ref, None)
                 try:
                     if is_remote:
-                        clean = await remote.cleanup_remote_worker(host, card.ref, remove_worktrees=True)
+                        if remote_handle and remote_handle.returncode is None:
+                            clean = await remote.stop_remote_worker(host, card.ref, remove_worktrees=True)
+                        else:
+                            clean = await remote.cleanup_remote_worker(host, card.ref, remove_worktrees=True)
                         kept = list(clean.get("kept") or [])
                         if remote_handle and remote_handle.remote_shots:
                             await remote.download_remote_shots(host, card.ref, remote_handle.remote_shots, shots)

@@ -154,11 +154,17 @@ class MacWorker:
                             stderr=asyncio.subprocess.STDOUT, limit=50_000_000,
                             env={**os.environ, "JARVIS_APP_CHAT": app_chat, "JARVIS_OWNER": "mac"})
                         while line := await self.proc.stdout.readline():
-                            logfile.write(line.decode(errors="replace"))
+                            text = line.decode(errors="replace")
+                            logfile.write(text)
                             logfile.flush()
+                            cleaned = text.replace("\x00", "").lstrip("\ufeff").strip()
+                            if not cleaned:
+                                continue
                             try:
-                                event = json.loads(line)
+                                event = json.loads(cleaned)
                             except json.JSONDecodeError:
+                                continue
+                            if not isinstance(event, dict):
                                 continue
                             if isinstance(event.get("event"), str):
                                 event_type = event.get("event")
