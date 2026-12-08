@@ -104,9 +104,12 @@ def test_mac_keychain_stdin_and_base64_decode(monkeypatch):
 
     def fake_run(cmd, input=None, capture_output=True, text=True, timeout=5):
         if cmd[0] == "security" and cmd[1] == "-i":
-            # Ensure raw secret is passed via stdin, never in argv
+            # Ensure raw secret is passed via stdin, never in argv, and no -T/-A ACL flags
+            # that would call SecKeychainItemSetAccess and trigger a SecurityAgent prompt on Mac.
             assert all("SECRET_ACCESS" not in str(a) for a in cmd)
             assert input and "-w go-keyring-base64:" in input
+            tokens = input.split()
+            assert "-T" not in tokens and "-A" not in tokens
             val = input.strip().split("-w ", 1)[1]
             stored["val"] = val
             return NS(returncode=0, stdout="", stderr="")

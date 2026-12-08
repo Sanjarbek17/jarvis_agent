@@ -179,8 +179,11 @@ def write_os_credential(payload: dict) -> bool:
     if IS_MAC:
         encoded = _encode_keyring_value(payload)
         # Pass the secret via stdin (`security -i`) so it never appears in process args (`ps`).
+        # Omit `-T` so updating an existing item only modifies its password (`SecKeychainItemModifyContent`)
+        # without calling `SecKeychainItemSetAccess` (which prompts SecurityAgent for ACL changes);
+        # on creation `/usr/bin/security` is already trusted by default, matching `agy` (go-keyring).
         cmd_line = (
-            f"add-generic-password -U -T /usr/bin/security "
+            f"add-generic-password -U "
             f"-s {KEYCHAIN_SERVICE} -a {KEYCHAIN_ACCOUNT} -w {encoded}\n"
         )
         try:
