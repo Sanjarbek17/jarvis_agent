@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .config import IS_MAC
+from .paths import under_tests
 
 log = logging.getLogger("jarvis.maclink")
 
@@ -32,7 +33,9 @@ POLL_WAIT = 25            # seconds one poll waits for a job (well under Cloudfl
 ONLINE_FOR = 75           # the Mac polled within this long: it's linked
 LOST_AFTER = 20           # a job the Mac took but no longer lists this long after taking it was lost on the way
 STATUS_TTL = 10           # available() asks the node agent at most this often
-LOCAL_AGENT = f"http://127.0.0.1:{os.environ.get('JARVIS_NODE_PORT', '8780')}"
+# Under pytest, never target the host's live node agent so server tests cannot control the real Mac.
+# Tests with an in-process test agent (test_mac_link.py, test_mac_follow_dev.py) point LOCAL_AGENT at it.
+LOCAL_AGENT = "" if under_tests() else f"http://127.0.0.1:{os.environ.get('JARVIS_NODE_PORT', '8780')}"
 
 
 class MacQueue:
@@ -129,7 +132,7 @@ def _headers() -> dict[str, str]:
 
 async def available(fresh: bool = False) -> bool:
     """Is the Mac linked to this server right now? Never on the Mac itself (it does its jobs directly)."""
-    if IS_MAC or not _headers():
+    if IS_MAC or not _headers() or not LOCAL_AGENT:
         return False
     if not fresh and time.monotonic() - _status["at"] < STATUS_TTL:
         return _status["online"]
@@ -145,6 +148,8 @@ async def available(fresh: bool = False) -> bool:
 
 async def call(op: str, timeout: float = 60, **args) -> dict:
     """Have the Mac do one job; {"ok": True, ...its answer} or {"ok": False, "error"}. Never raises."""
+    if not LOCAL_AGENT:
+        return {"ok": False, "error": "The Mac isn't connected (maclink disabled)."}
     import httpx
     try:
         async with httpx.AsyncClient() as client:

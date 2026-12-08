@@ -36,6 +36,7 @@ class FakeHelper:
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
+    monkeypatch.setattr(appserver, "IS_MAC", True)           # exercises macremote.Local (FakeHelper), never maclink
     appserver.SESSIONS.write_text(json.dumps({hashlib.sha256(b"my-session").hexdigest(): {"device": "Mi 11", "used": 9e12}}))
     monkeypatch.setenv("APP_TOKEN", "home-token")
     frames = FakeHelper([b"\xff\xd8\xff-one", b"\xff\xd8\xff-two"])
@@ -231,9 +232,8 @@ def test_an_asleep_display_is_woken_before_the_capture(monkeypatch):
     assert woke == [1] and len(helper.got) == 1                   # woken first, one capture, no hang
 
 
-def test_window_list_and_switching(app, monkeypatch):
+def test_window_list_and_switching(app):
     """Ticket 95256775: the phone lists the Mac's windows and switches to one."""
-    monkeypatch.setattr(appserver, "IS_MAC", True)
     client, _, inputs, _ = app
     with client.websocket_connect("/api/mac/live?token=my-session") as ws:
         ws.send_text(json.dumps({"action": "windows"}))
@@ -248,9 +248,8 @@ def test_window_list_and_switching(app, monkeypatch):
     assert {"op": "focus", "pid": 7, "title": "Home"} in inputs.got
 
 
-def test_space_list_and_switching(app, monkeypatch):
+def test_space_list_and_switching(app):
     """Ticket 764b0470: the phone lists the Mac's Spaces (Desktops) and switches to one."""
-    monkeypatch.setattr(appserver, "IS_MAC", True)
     client, _, inputs, _ = app
     with client.websocket_connect("/api/mac/live?token=my-session") as ws:
         ws.send_text(json.dumps({"action": "spaces"}))

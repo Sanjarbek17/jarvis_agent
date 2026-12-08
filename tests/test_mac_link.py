@@ -304,3 +304,24 @@ def test_node_agent_runs_relayed_board_commands_without_relaying_again(monkeypat
     res = node_agent.run_board_cli(["show", "abc"], "")
     assert res == {"ok": True, "rc": 0, "out": "ok\n", "err": ""}
     assert seen["cmd"][-2:] == ["show", "abc"] and seen["env"][relay.NO_RELAY] == "1"
+
+
+def test_no_test_can_reach_the_real_mac_over_maclink(monkeypatch):
+    """Ticket 3ffb0b28: tests on a server must never contact the live node agent or control the real Mac."""
+    import httpx
+    from core import appserver, macremote
+
+    def fail_http(*a, **kw):
+        raise AssertionError("tests must not make HTTP calls to the real node agent")
+
+    monkeypatch.setattr(httpx, "AsyncClient", fail_http)
+    monkeypatch.setattr(appserver, "IS_MAC", False)
+    monkeypatch.setattr(maclink, "IS_MAC", False, raising=False)
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "any-token")
+
+    assert maclink.LOCAL_AGENT == ""
+    assert asyncio.run(maclink.available(fresh=True)) is False
+    assert asyncio.run(appserver._the_mac()) is None
+    assert asyncio.run(maclink.call("wake"))["ok"] is False
+    err = asyncio.run(macremote.Linked().do_input({"action": "click", "x": 1, "y": 1}))
+    assert "disabled" in err or "not" in err.lower()
