@@ -16,6 +16,7 @@ PUBLIC = {"Cf-Connecting-IP": "203.0.113.9"}
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
+    monkeypatch.setattr(appserver, "IS_MAC", True)           # exercises macremote.Local mocks, never maclink
     appserver.SESSIONS.write_text(json.dumps({hashlib.sha256(b"my-session").hexdigest(): {"device": "Huawei", "used": 9e12}}))
     monkeypatch.setenv("APP_TOKEN", "home-token")
     done, told = [], []
