@@ -153,7 +153,8 @@ def suppressed_for_stopped_project(note: dict, projects_file: Path | None = None
 def send(text: str = "", file: str | Path = "", caption: str = "", key: str = "",
          delete_key: str = "", document: bool = False, whoami: bool = False, accept_login: bytes = b"",
          wait: float = 120, app: bool = False, chat: str = "", announce: dict | None = None,
-         spambot: bool = False, to: int | str = 0, project: str = "", kind: str = "") -> dict:
+         spambot: bool = False, to: int | str = 0, project: str = "", kind: str = "",
+         flat: dict | None = None) -> dict:
     """Queue a message for Jarvis to send to Sanjar (or another recipient) and wait for the result.
     to: recipient (user ID, chat ID, or username); defaults to 0 (sends to Sanjar/owner_id).
     key: name this message; a later message with the same key replaces it (old one deleted).
@@ -163,6 +164,7 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
     app: the file also shows in the Jarvis app and website, in app chat `chat` or else in Updates.
     announce: {"chat", "text", "file"} - one post in an approved group (core/announce.py); spambot: ask @SpamBot.
     project/kind: optional project and job kind (e.g. "backup", "backup_alert"); stopped projects are suppressed.
+    flat: optional flat metadata dict (key, link, place) for client media reply tracking.
     Returns {"ok": bool, ...}."""
     note = {"text": text, "file": str(Path(file).resolve()) if file else "", "caption": caption,
             "key": key, "delete_key": delete_key, "document": document, "whoami": whoami,
@@ -172,6 +174,8 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
         note["project"] = project
     if kind:
         note["kind"] = kind
+    if flat:
+        note["flat"] = flat
     if suppressed := suppressed_for_stopped_project(note):
         proj, why = suppressed
         log.info("outbox send suppressed: %s is stopped (%s)", proj, why)
@@ -323,7 +327,14 @@ async def run(tg, owner_id: int, on_file=None) -> None:
                 if msg is not None and note.get("key"):
                     keyed[note["key"]] = msg
                 if msg is not None:
-                    result["message_id"] = msg.id
+                    sent_items = msg if isinstance(msg, list) else [msg]
+                    if sent_items and getattr(sent_items[0], "id", None) is not None:
+                        result["message_id"] = sent_items[0].id
+                    try:
+                        from . import aptclient
+                        aptclient.record_outbox_sent(note, dest, sent_items)
+                    except Exception:
+                        log.debug("aptclient outbox tracking failed", exc_info=True)
             except Exception as e:
                 log.warning("outbox note %s failed: %r", f.name, e)
                 result = {"ok": False, "error": repr(e)[:300]}

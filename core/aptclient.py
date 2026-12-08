@@ -68,6 +68,8 @@ Strict rules:
 - Convert any price given in Uzbek so'm (e.g. "3 mln", "4 million", "3 500 000") to USD integers using 1 USD = {usd_uzs} so'm.
 - Only set fields in "config_updates" when his message clearly specifies or changes them; leave unchanged fields as null.
 - Only ask for missing details if essential criteria (budget / max_usd, rooms, or family size/who will live there) are still unknown — never re-ask details he already gave.
+- If he replies to a photo, voice message, video, or other media (even without a caption), use the flat details in "--- Message he replied to (if any) ---" and "--- Recent flats found ---" to identify which flat it belongs to and answer directly.
+- If a replied-to media or message truly has no identifiable flat context, NEVER guess a flat and NEVER escalate to Sanjar: politely ask @Clay0406 to reply to or forward the flat's main listing message/link so you can identify it, and leave "notify_sanjar" as "".
 
 --- Current client state ---
 {client_state}
@@ -109,12 +111,35 @@ Answer with JSON only:
     "message": "clear short question/message for the owner, or viewing time/note, or empty string"
   }},
   "missing_details": ["list of essential details still missing, e.g. budget, rooms, family_size"],
-  "notify_sanjar": "short 1-line English summary for Sanjar ONLY when details are newly collected/updated, search is paused/resumed, or Sanjar's own action is needed; otherwise empty string"
+  "notify_sanjar": "short 1-line English summary for Sanjar ONLY when details are newly collected/updated, search is paused/resumed, or Sanjar's own external action (e.g. calling a phone-only owner) is needed; NEVER for missing context, unidentified media/voice/photos, or asking Sanjar to clarify; otherwise empty string"
 }}"""
 
-_pending: list[tuple[object, str, str]] = []
+_pending: list[tuple[object, str, str, dict]] = []
 _running = False
 _turn_lock = asyncio.Lock()
+
+MAX_MEDIA_CONTEXT = 300
+MAX_GROUP_CONTEXT = 100
+LAST_FLAT_TTL = 600.0
+_GENERIC_MEDIA_CAPTIONS = {
+    "the owner's voice message",
+    "the owner's video",
+    "chat with the owner",
+    "voice message",
+    "video",
+    "photo",
+}
+_MISSING_CONTEXT_PAT = re.compile(
+    r"(?:"
+    r"missing\s+context|no\s+(?:flat\s+)?context|without\s+context|"
+    r"not\s+identified\s+in\s+(?:the\s+)?(?:current\s+)?context|"
+    r"(?:could\s*n[o']?t|can\s*n[o']?t|unable\s+to|failed\s+to)\s+(?:identify|tell|match|find)\s+(?:which\s+)?(?:flat|apartment|message|voice|photo|video|media)|"
+    r"(?:which|what)\s+(?:flat|apartment)\b.*\b(?:belongs\s+to|is\s+(?:it|this|from))|"
+    r"(?:voice\s+message|photo|video|media)\s+belongs\s+to|"
+    r"please\s+check\s+and\s+clarify|uncaptioned"
+    r")",
+    re.I,
+)
 
 
 def _default_state() -> dict:
@@ -471,6 +496,359 @@ async def _recent_flats_text(uid: int) -> tuple[str, list[dict]]:
     return "none yet", []
 
 
+def _context_file() -> Path:
+    return STATE_FILE.with_name("apartment_media_context.json")
+
+
+def _load_media_context() -> dict:
+    try:
+        raw = json.loads(_context_file().read_text())
+        if isinstance(raw, dict):
+            return {
+                "messages": raw.get("messages") if isinstance(raw.get("messages"), dict) else {},
+                "groups": raw.get("groups") if isinstance(raw.get("groups"), dict) else {},
+                "last_flat": raw.get("last_flat") if isinstance(raw.get("last_flat"), dict) else {},
+            }
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"messages": {}, "groups": {}, "last_flat": {}}
+
+
+def _save_media_context(ctx: dict) -> None:
+    p = _context_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    msgs = ctx.get("messages") or {}
+    if len(msgs) > MAX_MEDIA_CONTEXT:
+        items = sorted(msgs.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0))
+        ctx["messages"] = dict(items[-MAX_MEDIA_CONTEXT:])
+    grps = ctx.get("groups") or {}
+    if len(grps) > MAX_GROUP_CONTEXT:
+        items = sorted(grps.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0))
+        ctx["groups"] = dict(items[-MAX_GROUP_CONTEXT:])
+    tmp = p.with_name(f".{p.name}.tmp")
+    tmp.write_text(json.dumps(ctx, ensure_ascii=False, indent=2) + "\n")
+    tmp.replace(p)
+
+
+def is_client_dest(dest) -> bool:
+    """True when `dest` (user ID, username, or Telethon entity) targets the active single client."""
+    target = only_client()
+    if not target or dest is None or dest == 0 or dest == "":
+        return False
+    want_id, want_user = target
+    want_user_low = want_user.strip().lstrip("@").lower()
+    if isinstance(dest, int):
+        return bool(want_id and dest == want_id)
+    if isinstance(dest, str):
+        raw = dest.strip()
+        if raw.lstrip("-").isdigit():
+            return bool(want_id and int(raw) == want_id)
+        return bool(want_user_low and raw.lstrip("@").lower() == want_user_low)
+    uid = getattr(dest, "id", None)
+    uname = (getattr(dest, "username", "") or "").strip().lstrip("@").lower()
+    if uid is not None and want_id and int(uid) == want_id:
+        return True
+    return bool(uname and want_user_low and uname == want_user_low)
+
+
+def _is_generic_media_caption(text: str) -> bool:
+    low = (text or "").strip().lower()
+    if not low or low in _GENERIC_MEDIA_CAPTIONS:
+        return True
+    return low.startswith("the owner's ") and "🏠" not in text and "t.me/" not in low
+
+
+def _normalize_flat_ctx(flat: dict, media_kind: str = "", ts: float = 0.0) -> dict:
+    key = str(flat.get("key") or "").strip()
+    link = str(flat.get("link") or "").strip()
+    place = str(flat.get("place") or "").strip()[:500]
+    label = str(flat.get("label") or "").strip()[:200]
+    if not label and place:
+        label = place.splitlines()[0].strip()[:200]
+    if not place and label:
+        place = label
+    if not any((key, link, place, label)):
+        return {}
+    out = {"key": key, "link": link, "place": place, "label": label, "ts": ts or time.time()}
+    if media_kind:
+        out["media_kind"] = media_kind
+    return out
+
+
+def _extract_flat_context(text: str = "", flat: dict | None = None,
+                          rows: list[dict] | None = None) -> dict:
+    """Extract normalized flat metadata from explicit flat info, view rows, or flat message text."""
+    view_rows = rows if rows is not None else (_read_local_apt_view() or list(_view_cache.get("rows") or []))
+    if isinstance(flat, dict) and any(flat.get(k) for k in ("key", "link", "place", "label")):
+        probe = str(flat.get("key") or flat.get("link") or flat.get("place") or flat.get("label") or "")
+        row = _find_flat_in_rows(probe, view_rows) or flatmates.find_flat(probe)[0]
+        if row:
+            merged = {
+                "key": flat.get("key") or row.get("key", ""),
+                "link": flat.get("link") or row.get("link", ""),
+                "place": flat.get("place") or row.get("place", ""),
+                "label": flat.get("label") or "",
+            }
+            return _normalize_flat_ctx(merged)
+        return _normalize_flat_ctx(flat)
+
+    cleaned = (text or "").strip()
+    if not cleaned or _is_generic_media_caption(cleaned):
+        return {}
+
+    row = _find_flat_in_rows(cleaned, view_rows) or flatmates.find_flat(cleaned)[0]
+    if row:
+        return _normalize_flat_ctx(row)
+
+    m_link = re.search(r"https?://t\.me/[A-Za-z0-9_]+/\d+", cleaned)
+    link = m_link.group(0) if m_link else ""
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+    home_line = next((ln.lstrip("📍 ").strip() for ln in lines if "🏠" in ln), "")
+    if not home_line and not link:
+        return {}
+    label = home_line or lines[0]
+    if label.lower().startswith("apartment search:"):
+        return {}
+    start_idx = next((i for i, ln in enumerate(lines) if "🏠" in ln), 0)
+    place_lines = []
+    for ln in lines[start_idx:]:
+        if ln.lower().startswith(("they answered", "their words", "↪")):
+            break
+        place_lines.append(ln.lstrip("📍 ").strip() if ln.startswith("📍 🏠") else ln)
+        if len(place_lines) >= 5:
+            break
+    place = "\n".join(place_lines) or label
+    return _normalize_flat_ctx({"key": "", "link": link, "place": place, "label": label})
+
+
+def _media_kind_of(message) -> str:
+    if message is None:
+        return ""
+    if getattr(message, "voice", None) or getattr(message, "audio", None):
+        return "voice"
+    if getattr(message, "video_note", None):
+        return "video_note"
+    if getattr(message, "video", None):
+        return "video"
+    if getattr(message, "photo", None):
+        return "photo"
+    if getattr(message, "geo", None):
+        return "location"
+    if getattr(message, "document", None):
+        return "document"
+    return ""
+
+
+def _media_kind_from_note(note: dict) -> str:
+    file_path = str(note.get("file") or "").strip().lower()
+    cap = str(note.get("caption") or "").strip().lower()
+    if not file_path:
+        return "text" if note.get("text") else ""
+    ext = Path(file_path).suffix
+    if ext in (".ogg", ".oga", ".mp3", ".wav", ".m4a", ".opus") or "voice" in cap:
+        return "voice"
+    if ext in (".mp4", ".mov", ".mkv", ".avi", ".webm") or "video" in cap:
+        return "video"
+    if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+        return "photo"
+    return "document"
+
+
+def record_sent_ids(msg_ids: list[int], *, grouped_id: int | None = None, text: str = "",
+                    flat: dict | None = None, media_kind: str = "",
+                    allow_last_flat: bool = False, rows: list[dict] | None = None) -> None:
+    """Persist message-id/group-id -> flat mapping so replies to uncaptioned media keep flat context."""
+    ids = [int(mid) for mid in (msg_ids or []) if mid]
+    if not ids and not grouped_id:
+        return
+    now = time.time()
+    ctx = _load_media_context()
+    extracted = _extract_flat_context(text=text, flat=flat, rows=rows)
+    resolved = {}
+    if extracted:
+        resolved = _normalize_flat_ctx(extracted, media_kind=media_kind, ts=now)
+        ctx["last_flat"] = {k: v for k, v in resolved.items() if k != "media_kind"}
+    elif grouped_id and str(grouped_id) in ctx.get("groups", {}):
+        resolved = _normalize_flat_ctx(ctx["groups"][str(grouped_id)], media_kind=media_kind, ts=now)
+    elif allow_last_flat:
+        last = ctx.get("last_flat") or {}
+        if last and now - float(last.get("ts") or 0) <= LAST_FLAT_TTL:
+            resolved = _normalize_flat_ctx(last, media_kind=media_kind, ts=now)
+    if not resolved:
+        return
+    for mid in ids:
+        ctx["messages"][str(mid)] = dict(resolved)
+    if grouped_id:
+        ctx["groups"][str(grouped_id)] = {k: v for k, v in resolved.items() if k != "media_kind"}
+    _save_media_context(ctx)
+
+
+def record_sent_messages(sent_msgs, *, text: str = "", flat: dict | None = None,
+                         media_kind: str = "", allow_last_flat: bool = False,
+                         rows: list[dict] | None = None) -> None:
+    """Record Telegram Message object(s) sent to the active client."""
+    items = sent_msgs if isinstance(sent_msgs, list) else ([sent_msgs] if sent_msgs is not None else [])
+    if not items:
+        return
+    ids = [int(getattr(m, "id", 0) or 0) for m in items if getattr(m, "id", 0)]
+    grouped_id = next((getattr(m, "grouped_id", None) for m in items if getattr(m, "grouped_id", None)), None)
+    kind = media_kind or _media_kind_of(items[0])
+    record_sent_ids(
+        ids,
+        grouped_id=grouped_id,
+        text=text,
+        flat=flat,
+        media_kind=kind,
+        allow_last_flat=allow_last_flat,
+        rows=rows,
+    )
+
+
+def record_outbox_sent(note: dict, dest, sent_msgs) -> None:
+    """Called by core.outbox.run after sending a note; tracks flat context when sent to @Clay0406."""
+    if not is_client_dest(dest):
+        return
+    text = str(note.get("caption") or note.get("text") or "").strip()
+    media_kind = _media_kind_from_note(note)
+    allow_last = bool(note.get("file")) or _is_generic_media_caption(text)
+    record_sent_messages(
+        sent_msgs,
+        text=text,
+        flat=note.get("flat") if isinstance(note.get("flat"), dict) else None,
+        media_kind=media_kind,
+        allow_last_flat=allow_last,
+    )
+
+
+def _lookup_message_flat(msg_id: int = 0, grouped_id: int | None = None) -> dict:
+    ctx = _load_media_context()
+    if msg_id and str(msg_id) in ctx.get("messages", {}):
+        return dict(ctx["messages"][str(msg_id)])
+    if grouped_id and str(grouped_id) in ctx.get("groups", {}):
+        return dict(ctx["groups"][str(grouped_id)])
+    return {}
+
+
+async def _find_context_from_chat(client, earlier, rows: list[dict] | None = None) -> dict:
+    """Fallback for messages sent before tracking: inspect album siblings or preceding flat posts in Telegram."""
+    if not client or earlier is None or not hasattr(client, "iter_messages"):
+        return {}
+    earlier_id = int(getattr(earlier, "id", 0) or 0)
+    if not earlier_id:
+        return {}
+    grouped_id = getattr(earlier, "grouped_id", None)
+    earlier_date = getattr(earlier, "date", None)
+    peer = getattr(earlier, "chat_id", None) or getattr(earlier, "peer_id", None)
+    if peer is None:
+        target = only_client()
+        peer = (target[0] or target[1]) if target else None
+    if peer is None:
+        return {}
+    try:
+        it = client.iter_messages(peer, limit=25, offset_id=earlier_id + 10)
+    except TypeError:
+        it = client.iter_messages(peer, limit=30)
+
+    scanned: list[object] = []
+    with contextlib.suppress(Exception):
+        async for m in it:
+            scanned.append(m)
+
+    if grouped_id:
+        for m in scanned:
+            if getattr(m, "grouped_id", None) == grouped_id:
+                m_text = (getattr(m, "message", "") or getattr(m, "raw_text", "") or "").strip()
+                if ctx := _extract_flat_context(m_text, rows=rows):
+                    return ctx
+                if getattr(m, "id", 0) and (stored := _lookup_message_flat(msg_id=m.id)):
+                    return stored
+
+    for m in sorted(scanned, key=lambda x: int(getattr(x, "id", 0) or 0), reverse=True):
+        mid = int(getattr(m, "id", 0) or 0)
+        if not mid or mid >= earlier_id:
+            continue
+        if earlier_id - mid > 20:
+            break
+        m_date = getattr(m, "date", None)
+        if earlier_date and m_date:
+            with contextlib.suppress(Exception):
+                if (earlier_date - m_date).total_seconds() > LAST_FLAT_TTL:
+                    break
+        if not getattr(m, "out", False):
+            continue
+        if stored := _lookup_message_flat(msg_id=mid, grouped_id=getattr(m, "grouped_id", None)):
+            return stored
+        m_text = (getattr(m, "message", "") or getattr(m, "raw_text", "") or "").strip()
+        if ctx := _extract_flat_context(m_text, rows=rows):
+            return ctx
+        if m_text and not _is_generic_media_caption(m_text):
+            break
+    return {}
+
+
+async def _resolve_replied_context(event, earlier, transcribe: Callable[[bytes], Awaitable[str]] | None = None,
+                                   rows: list[dict] | None = None) -> tuple[str, dict]:
+    """Build rich reply context (including flat details & media type) even for uncaptioned media."""
+    if earlier is None:
+        return "", {}
+    earlier_text = (getattr(earlier, "message", "") or getattr(earlier, "raw_text", "") or "").strip()
+    media_kind = _media_kind_of(earlier)
+    flat_ctx = _extract_flat_context(earlier_text, rows=rows)
+    if not flat_ctx:
+        flat_ctx = _lookup_message_flat(
+            msg_id=int(getattr(earlier, "id", 0) or 0),
+            grouped_id=getattr(earlier, "grouped_id", None),
+        )
+    if not flat_ctx and (media_kind or _is_generic_media_caption(earlier_text)):
+        flat_ctx = await _find_context_from_chat(getattr(event, "client", None), earlier, rows=rows)
+        if flat_ctx and getattr(earlier, "id", 0):
+            record_sent_messages([earlier], flat=flat_ctx, media_kind=media_kind)
+
+    heard = ""
+    if media_kind in ("voice", "video_note") and transcribe is not None and "[voice" not in earlier_text.lower():
+        dl = getattr(earlier, "download_media", None)
+        if callable(dl):
+            with contextlib.suppress(Exception):
+                raw = await dl(file=bytes)
+                if raw:
+                    heard = (await transcribe(raw)).strip()
+
+    kind_label = {
+        "voice": "voice message",
+        "video_note": "video message",
+        "video": "video",
+        "photo": "photo",
+        "location": "location pin",
+        "document": "file",
+    }.get(media_kind or str(flat_ctx.get("media_kind") or ""), "message")
+
+    parts: list[str] = []
+    if flat_ctx:
+        meta_lines = [f"[Replied to {kind_label} belonging to flat:"]
+        if flat_ctx.get("place"):
+            meta_lines.append(flat_ctx["place"])
+        elif flat_ctx.get("label"):
+            meta_lines.append(flat_ctx["label"])
+        if flat_ctx.get("link") and flat_ctx["link"] not in (flat_ctx.get("place") or ""):
+            meta_lines.append(f"Link: {flat_ctx['link']}")
+        if flat_ctx.get("key"):
+            meta_lines.append(f"Key: {flat_ctx['key']}")
+        meta_lines[-1] += "]"
+        parts.append("\n".join(meta_lines))
+    elif media_kind:
+        parts.append(f"[Replied to {kind_label} without flat details]")
+
+    if earlier_text:
+        parts.append(earlier_text)
+    if heard:
+        parts.append(f"[Voice transcript: {heard}]")
+    return "\n".join(parts).strip(), flat_ctx
+
+
+def _is_missing_context_escalation(note: str) -> bool:
+    return bool(note and _MISSING_CONTEXT_PAT.search(note))
+
+
 def _find_flat_in_rows(candidate: str, rows: list[dict]) -> dict:
     low = (candidate or "").strip().lower()
     if not low:
@@ -494,7 +872,8 @@ def _find_flat_in_rows(candidate: str, rows: list[dict]) -> dict:
     return with_chat[0] if len(with_chat) == 1 else {}
 
 
-async def _match_flat(query: str, replied: str, uid: int, rows: list[dict] | None = None) -> tuple[dict, list[str]]:
+async def _match_flat(query: str, replied: str, uid: int, rows: list[dict] | None = None,
+                      replied_flat: dict | None = None) -> tuple[dict, list[str]]:
     """Find the flat @Clay0406 refers to by number, link, words, or replied message."""
     view_rows = rows if rows is not None else await _load_apt_view()
     q = (query or "").strip()
@@ -511,6 +890,17 @@ async def _match_flat(query: str, replied: str, uid: int, rows: list[dict] | Non
         row, _ = flatmates.find_flat(candidate)
         if row:
             return row, []
+    if isinstance(replied_flat, dict) and any(replied_flat.get(k) for k in ("key", "link", "place", "label")):
+        for probe in (replied_flat.get("key"), replied_flat.get("link"), replied_flat.get("place"), replied_flat.get("label")):
+            if not probe:
+                continue
+            if row := _find_flat_in_rows(str(probe), view_rows):
+                return row, []
+            row, _ = flatmates.find_flat(str(probe))
+            if row:
+                return row, []
+        if replied_flat.get("key"):
+            return dict(replied_flat), []
     asked = flatmates._dms().get(str(uid), {}).get("flats", [])
     if len(asked) == 1:
         if row := _find_flat_in_rows(asked[0], view_rows):
@@ -596,7 +986,7 @@ async def _dispatch_flat_order(kind: str, *, key: str = "", text: str = "", aske
 
 
 async def _apply_flat_action(action_data: dict, st: dict, replied: str, reply_text: str,
-                             rows: list[dict] | None = None) -> bool:
+                             rows: list[dict] | None = None, replied_flat: dict | None = None) -> bool:
     if not isinstance(action_data, dict):
         return False
     action = str(action_data.get("action") or "").strip().lower()
@@ -606,7 +996,7 @@ async def _apply_flat_action(action_data: dict, st: dict, replied: str, reply_te
     name = st.get("name") or CLIENT_NAME
     flat_ref = str(action_data.get("flat") or "").strip()
     msg = str(action_data.get("message") or "").strip()
-    row, _ = await _match_flat(flat_ref, replied, uid, rows=rows)
+    row, _ = await _match_flat(flat_ref, replied, uid, rows=rows, replied_flat=replied_flat)
     key = row.get("key", "") if row else ""
     if action == "ask_owner" and key and msg:
         await _dispatch_flat_order("ask_owner", key=key, text=msg[:400], asker=name, reply_to=0)
@@ -656,7 +1046,7 @@ async def _fallback_reply(text: str, uid: int, st: dict, rows: list[dict] | None
     return "Qabul qildim! Oilaviy kvartira qidiruvi bo'yicha ma'lumotingiz saqlandi."
 
 
-async def _process_turn(event, text: str, replied: str) -> None:
+async def _process_turn(event, text: str, replied: str, replied_flat: dict | None = None) -> None:
     st = load_state()
     if not st.get("active"):
         return
@@ -678,7 +1068,7 @@ async def _process_turn(event, text: str, replied: str) -> None:
         apt_config=json.dumps(cfg, ensure_ascii=False, indent=2) if cfg else "{}",
         flats=flats_txt,
         history=hist_txt,
-        replied=replied[:500] if replied else "(none)",
+        replied=replied[:1000] if replied else "(none)",
         message=text[:2000],
     )
 
@@ -724,9 +1114,13 @@ async def _process_turn(event, text: str, replied: str) -> None:
                     notify_sanjar = f"Apartment Search active={new_cfg.get('active')} (by @{st['username']})."
                 elif not was_collected and st["details_collected"] and not ans.get("notify_sanjar"):
                     notify_sanjar = f"@{st['username']} gave his family apartment search details: {json.dumps(clean_updates, ensure_ascii=False)}"
-        await _apply_flat_action(ans.get("flat_action"), st, replied, reply, rows=rows)
+        await _apply_flat_action(ans.get("flat_action"), st, replied, reply, rows=rows, replied_flat=replied_flat)
         if not notify_sanjar and ans.get("notify_sanjar"):
-            notify_sanjar = str(ans["notify_sanjar"]).strip()[:400]
+            cand_note = str(ans["notify_sanjar"]).strip()[:400]
+            if _is_missing_context_escalation(cand_note):
+                log.info("aptclient: suppressed missing-context escalation to Sanjar: %s", cand_note)
+            else:
+                notify_sanjar = cand_note
     else:
         reply = await _fallback_reply(text, uid, st, rows=rows)
 
@@ -772,12 +1166,13 @@ async def handle_private(event, transcribe: Callable[[bytes], Awaitable[str]] | 
         return True
 
     replied = ""
+    replied_flat: dict = {}
     with contextlib.suppress(Exception):
         earlier = await event.get_reply_message()
         if earlier:
-            replied = (getattr(earlier, "message", "") or getattr(earlier, "raw_text", "") or "").strip()
+            replied, replied_flat = await _resolve_replied_context(event, earlier, transcribe=transcribe)
 
-    _pending.append((event, text, replied))
+    _pending.append((event, text, replied, replied_flat))
     if _running:
         return True
 
@@ -788,11 +1183,12 @@ async def handle_private(event, transcribe: Callable[[bytes], Awaitable[str]] | 
                 await asyncio.sleep(DEBOUNCE_SECONDS)
             batch = _pending[:]
             _pending.clear()
-            combined = "\n".join(t for _, t, _ in batch)
+            combined = "\n".join(t for _, t, _, _ in batch)
             last_event = batch[-1][0]
-            first_replied = next((r for _, _, r in batch if r), "")
+            first_replied = next((r for _, _, r, _ in batch if r), "")
+            first_replied_flat = next((rf for _, _, _, rf in batch if rf), {})
             async with _turn_lock:
-                await _process_turn(last_event, combined, first_replied)
+                await _process_turn(last_event, combined, first_replied, first_replied_flat)
     finally:
         _running = False
     return True

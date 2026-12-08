@@ -165,8 +165,14 @@ async def apply_pins(tg) -> None:
         if client_target:
             dest = await _resolve_client_entity(tg, client_target)
             if dest is not None:
-                await tg.send_message(dest, f"📍 {note['head']}", link_preview=False)
-                await tg.send_file(dest, InputMediaGeoPoint(InputGeoPoint(note["lat"], note["long"])))
+                m1 = await tg.send_message(dest, f"📍 {note['head']}", link_preview=False)
+                m2 = await tg.send_file(dest, InputMediaGeoPoint(InputGeoPoint(note["lat"], note["long"])))
+                aptclient.record_sent_messages(
+                    [m1, m2],
+                    text=f"📍 {note['head']}",
+                    flat={"key": note.get("key", ""), "link": note.get("link", ""), "place": note.get("head", "")},
+                    media_kind="location",
+                )
             f.unlink(missing_ok=True)
             continue
         where = await find_post(tg, note["key"], note["link"])
@@ -739,6 +745,12 @@ async def dm_members(tg, flats: list[str], photos: list[str] = (), reprompt: boo
         prev_ids = dms.get(str(u.id), {}).get("message_ids", [])
         dms[str(u.id)] = {"at": time.time(), "name": u.first_name or "someone", "flats": unique_flats,
                           "message_ids": [mid for mid in prev_ids + sent_ids if mid]}
+        if client_target and sent_ids:
+            aptclient.record_sent_ids(
+                sent_ids,
+                text=unique_flats[0] if len(unique_flats) == 1 else text,
+                media_kind="photo" if valid_photos else "text",
+            )
         sent += 1
     DMS.parent.mkdir(parents=True, exist_ok=True)
     DMS.write_text(json.dumps(dms, ensure_ascii=False))
@@ -1093,9 +1105,15 @@ async def post(tg, note: dict) -> None:
         if dest is None:
             return
         if photos:
-            await tg.send_file(dest, photos, caption=note["text"][:1000])
+            res = await tg.send_file(dest, photos, caption=note["text"][:1000])
         else:
-            await tg.send_message(dest, note["text"][:4000], link_preview=False)
+            res = await tg.send_message(dest, note["text"][:4000], link_preview=False)
+        aptclient.record_sent_messages(
+            res,
+            text=note["text"],
+            flat={"key": note.get("key", ""), "link": note.get("link", ""), "place": note["text"]},
+            media_kind="photo" if photos else "text",
+        )
         return
     key = note.get("key", "")
     original = note.get("reply_to") or (0 if note.get("first") else await find_post(tg, key, note.get("link", "")))
