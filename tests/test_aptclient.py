@@ -511,3 +511,220 @@ def test_aptclient_uses_local_view_and_orders_when_hosted_on_server(monkeypatch,
     assert len(flatmates.proof_requests()) == 1
     assert len(flatmates._chat()) == 1
     assert mac_calls == []
+
+
+def test_outbox_media_context_tracks_uncaptioned_photos_and_voices(monkeypatch, tmp_path):
+    from core import outbox
+
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "out")
+    outbox.OUTBOX.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(flatmates, "FLATMATES_VIEW", aptclient.APT_VIEW)
+    monkeypatch.setattr(flatmates, "OWNER_ASKS", tmp_path / "owner_asks")
+
+    aptclient.APT_VIEW.write_text(json.dumps([
+        {
+            "key": "@usmanovmaga",
+            "link": "https://t.me/samkvartira/9376",
+            "place": "🏠 2 rooms, Atlas, $250 a month\nhttps://t.me/samkvartira/9376",
+            "status": "still open",
+            "chat": True,
+        }
+    ]))
+    aptclient.ensure_initialized()
+
+    sent_log = []
+
+    class OutboxTG(FakeTG):
+        async def send_message(self, dest, text, link_preview=False):
+            mid = 500 + len(sent_log) + 1
+            sent_log.append(("msg", mid, dest, text))
+            return NS(id=mid, out=True, raw_text=text, message=text, grouped_id=None)
+
+        async def send_file(self, dest, file_path, caption="", force_document=False):
+            mid = 500 + len(sent_log) + 1
+            sent_log.append(("file", mid, dest, file_path, caption))
+            return NS(id=mid, out=True, raw_text=caption, message=caption, grouped_id=None)
+
+    # 1. Main flat photo with caption
+    (outbox.OUTBOX / "01.json").write_text(json.dumps({
+        "file": "/tmp/p0.jpg",
+        "caption": "🏠 2 rooms, Atlas, $250 a month\nhttps://t.me/samkvartira/9376",
+        "to": 5002225283,
+        "project": "Apartment Search",
+    }))
+    # 2. Extra uncaptioned photo for the same flat
+    (outbox.OUTBOX / "02.json").write_text(json.dumps({
+        "file": "/tmp/p1.jpg",
+        "caption": "",
+        "to": 5002225283,
+        "project": "Apartment Search",
+    }))
+    # 3. Owner's voice message with generic caption
+    (outbox.OUTBOX / "03.json").write_text(json.dumps({
+        "file": "/tmp/6769.ogg",
+        "caption": "The owner's voice message",
+        "to": 5002225283,
+        "project": "Apartment Search",
+    }))
+    # 4. Unrelated text status message (must NOT inherit last_flat)
+    (outbox.OUTBOX / "04.json").write_text(json.dumps({
+        "text": "We aren't talking to that owner right now, so I couldn't ask them.",
+        "to": 5002225283,
+        "project": "Apartment Search",
+    }))
+
+    tg = OutboxTG()
+
+    async def run_outbox():
+        task = asyncio.create_task(outbox.run(tg, owner_id=999))
+        await asyncio.sleep(0.15)
+        task.cancel()
+
+    asyncio.run(run_outbox())
+    assert len(sent_log) == 4
+    extra_photo_id = sent_log[1][1]
+    voice_msg_id = sent_log[2][1]
+    status_msg_id = sent_log[3][1]
+
+    assert aptclient._lookup_message_flat(status_msg_id) == {}
+    assert aptclient._lookup_message_flat(extra_photo_id)["key"] == "@usmanovmaga"
+    assert aptclient._lookup_message_flat(voice_msg_id)["link"] == "https://t.me/samkvartira/9376"
+
+    prompts_seen = []
+
+    async def fake_claude(prompt, model="", timeout=0):
+        prompts_seen.append(prompt)
+        return {
+            "reply": "Bu Atlasdagi 2 xonali kvartira ($250) egasining ovozli xabari.",
+            "config_updates": {},
+            "flat_action": {"action": "ask_owner", "flat": None, "message": "Agentlik xizmati bormi?"},
+            "missing_details": [],
+            "notify_sanjar": "",
+        }
+
+    monkeypatch.setattr(aptclient.memory, "_ask_claude_json", fake_claude)
+
+    async def fake_reply_voice(raw):
+        return "Ertaga soat beshda ko'rsangiz bo'ladi"
+
+    async def dl_voice(file=None):
+        return b"voice-bytes"
+
+    replied_voice = NS(
+        id=voice_msg_id,
+        message="The owner's voice message",
+        raw_text="The owner's voice message",
+        voice=object(),
+        video_note=None,
+        audio=None,
+        video=None,
+        photo=None,
+        geo=None,
+        document=None,
+        grouped_id=None,
+        download_media=dl_voice,
+    )
+    ev = _priv_event(5002225283, "bu qaysi kvartiraniki", client=tg)
+
+    async def get_reply_voice():
+        return replied_voice
+
+    ev.get_reply_message = get_reply_voice
+    assert asyncio.run(aptclient.handle_private(ev, transcribe=fake_reply_voice)) is True
+    assert "Atlas" in prompts_seen[0]
+    assert "https://t.me/samkvartira/9376" in prompts_seen[0]
+    assert "Ertaga soat beshda" in prompts_seen[0]
+    asks = flatmates.owner_asks()
+    assert len(asks) == 1 and asks[0][1]["key"] == "@usmanovmaga"
+
+
+def test_reply_to_untracked_album_or_preceding_flat_resolves_from_chat_and_never_escalates_missing_context(monkeypatch):
+    aptclient.ensure_initialized()
+
+    chat_msgs = [
+        NS(id=900, out=True, raw_text="🏠 3 rooms, Aeroport, Farovon city, $200 a month\nhttps://t.me/ijara_kvartiraaa/166282", message="🏠 3 rooms, Aeroport, Farovon city, $200 a month\nhttps://t.me/ijara_kvartiraaa/166282", grouped_id=77, date=None),
+        NS(id=901, out=True, raw_text="", message="", grouped_id=77, photo=object(), date=None),
+        NS(id=902, out=True, raw_text="The owner's voice message", message="The owner's voice message", grouped_id=None, voice=object(), date=None),
+    ]
+
+    class ChatTG(FakeTG):
+        async def iter_messages(self, peer, limit=25, offset_id=0):
+            for m in reversed(chat_msgs):
+                yield m
+
+    tg = ChatTG()
+    prompts = []
+
+    async def fake_claude(prompt, model="", timeout=0):
+        prompts.append(prompt)
+        return {
+            "reply": "Bu Aeroport, Farovon citydagi 3 xonali kvartira ($200) e'loni.",
+            "config_updates": {},
+            "flat_action": None,
+            "missing_details": [],
+            "notify_sanjar": "",
+        }
+
+    monkeypatch.setattr(aptclient.memory, "_ask_claude_json", fake_claude)
+
+    # Reply to untracked message 902 (voice message preceded by flat 900)
+    ev = _priv_event(5002225283, "bu qaysi kvartiraniki", client=tg)
+
+    async def get_reply_902():
+        return chat_msgs[2]
+
+    ev.get_reply_message = get_reply_902
+    assert asyncio.run(aptclient.handle_private(ev)) is True
+    assert "Aeroport, Farovon city" in prompts[0]
+    assert "https://t.me/ijara_kvartiraaa/166282" in prompts[0]
+
+    # Now simulate an unmatchable message where Claude still tries to escalate missing context -> must be suppressed
+    class EmptyChatTG(FakeTG):
+        async def iter_messages(self, peer, limit=25, offset_id=0):
+            if False:
+                yield None
+
+    tg2 = EmptyChatTG()
+
+    async def fake_claude_escalates(prompt, model="", timeout=0):
+        return {
+            "reply": "Iltimos, qaysi e'lon haqida so'rayotganingizni ko'rsatib yuboring.",
+            "config_updates": {},
+            "flat_action": None,
+            "missing_details": [],
+            "notify_sanjar": "Client asked which flat the forwarded owner's voice message belongs to, but the flat is not identified in the current context; please check and clarify.",
+        }
+
+    monkeypatch.setattr(aptclient.memory, "_ask_claude_json", fake_claude_escalates)
+    ev2 = _priv_event(5002225283, "bu qaysi kvartiraniki", client=tg2)
+
+    async def get_reply_unknown():
+        return NS(id=9999, message="", raw_text="", voice=object())
+
+    ev2.get_reply_message = get_reply_unknown
+    assert asyncio.run(aptclient.handle_private(ev2)) is True
+    assert [m for m in tg2.sent if m[0] == flatmates.OWNER_ID] == []
+    assert "ko'rsatib yuboring" in ev2._replies[0]
+
+
+def test_flatmates_dm_album_tracks_media_ids_for_clay(monkeypatch, tmp_path):
+    monkeypatch.setattr(flatmates, "DMS", tmp_path / "dms.json")
+    aptclient.ensure_initialized()
+    p1 = tmp_path / "a.jpg"
+    p2 = tmp_path / "b.jpg"
+    p1.write_bytes(b"img1")
+    p2.write_bytes(b"img2")
+
+    class AlbumTG(FakeTG):
+        async def send_file(self, to, files, caption="", **kw):
+            dest = getattr(to, "id", to)
+            self.files.append((dest, files, caption))
+            return [
+                NS(id=701, grouped_id=888, raw_text=caption, message=caption),
+                NS(id=702, grouped_id=888, raw_text="", message=""),
+            ]
+
+    tg = AlbumTG()
+    count = asyncio.run(flatmates.dm_members(tg, ["🏠 2 rooms, Sogdiana, $300 a month"], photos=[str(p1), str(p2)]))
+    assert count == 1
+    assert "Sogdiana" in aptclient._lookup_message_flat(702)["place"]

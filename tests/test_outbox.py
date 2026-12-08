@@ -150,3 +150,21 @@ def test_outbox_suppresses_legacy_backup_alerts_in_send_and_run(tmp_path, monkey
     done = json.loads((outbox.OUTBOX / "1_taxi_alert.done").read_text())
     assert done["ok"] is True and done["suppressed"] is True
     assert outbox.suppressed_for_stopped_project({"delete_key": "taxi-backup-alert"}) is None
+
+
+def test_outbox_send_forwards_optional_flat_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "out")
+    monkeypatch.setattr(outbox.time, "sleep", lambda s: None)
+
+    outbox.send(
+        file="/tmp/extra.jpg",
+        to=5002225283,
+        project="Apartment Search",
+        flat={"key": "@daminovyt", "link": "https://t.me/ijara_kvartiraaa/166282", "place": "🏠 3 rooms, Aeroport"},
+        wait=0.01,
+    )
+    notes = list((tmp_path / "out").glob("*.json"))
+    assert len(notes) == 1
+    data = json.loads(notes[0].read_text())
+    assert data["flat"]["key"] == "@daminovyt"
+    assert data["flat"]["link"] == "https://t.me/ijara_kvartiraaa/166282"
