@@ -4,7 +4,17 @@ import json
 from pathlib import Path
 from types import SimpleNamespace as NS
 
-from core import aptclient, flatmates
+import pytest
+
+from core import aptclient, config, flatmates, macjobs
+
+
+@pytest.fixture(autouse=True)
+def _no_real_maclink(monkeypatch):
+    async def _offline():
+        return False
+
+    monkeypatch.setattr(aptclient.maclink, "available", _offline)
 
 
 class FakeTG:
@@ -264,3 +274,186 @@ def test_flatmates_dm_and_post_only_target_clay_when_active(monkeypatch, tmp_pat
     tg3 = FakeTG()
     asyncio.run(flatmates.post(tg3, {"text": "👋 Guys!", "mention": True}))
     assert tg3.sent == []
+
+
+def test_mac_group_view_read_cached_and_fallback(monkeypatch, tmp_path):
+    monkeypatch.setattr(aptclient, "IS_MAC", False)
+    monkeypatch.setattr(flatmates, "FLATMATES_VIEW", tmp_path / "missing_local_view.json")
+    monkeypatch.setattr(flatmates, "DMS", tmp_path / "dms.json")
+
+    mac_rows = [
+        {
+            "key": "mac-flat-1",
+            "link": "https://t.me/sam_kv/202",
+            "place": "🏠 3 rooms, Bogishamol, $350 a month\nNice family flat",
+            "owner_said": "Available today",
+            "status": "still open",
+            "chat": True,
+        }
+    ]
+    calls = []
+    online = {"val": True}
+
+    async def fake_avail():
+        return online["val"]
+
+    async def fake_call(op, timeout=60, **args):
+        calls.append((op, args))
+        if op == "apt_view":
+            return {"ok": True, "rows": mac_rows}
+        return {"ok": False, "error": "unexpected"}
+
+    monkeypatch.setattr(aptclient.maclink, "available", fake_avail)
+    monkeypatch.setattr(aptclient.maclink, "call", fake_call)
+
+    # First read fetches from Mac via maclink
+    txt1, rows1 = asyncio.run(aptclient._recent_flats_text(5002225283))
+    assert "Bogishamol" in txt1
+    assert rows1 == mac_rows
+    assert len(calls) == 1 and calls[0][0] == "apt_view"
+
+    # Second read within TTL hits in-memory cache without another maclink call
+    txt2, rows2 = asyncio.run(aptclient._recent_flats_text(5002225283))
+    assert rows2 == mac_rows
+    assert len(calls) == 1
+
+    # _match_flat resolves flat from Mac rows even when local APT_VIEW doesn't exist
+    row, _ = asyncio.run(aptclient._match_flat("", "Hey Abdumannon,\n\n🏠 3 rooms, Bogishamol, $350 a month", 5002225283))
+    assert row["key"] == "mac-flat-1"
+
+    # Expire cache and simulate Mac offline -> falls back to stale cache if local APT_VIEW missing
+    aptclient._view_cache["at"] = 0.0
+    online["val"] = False
+    _, stale_rows = asyncio.run(aptclient._recent_flats_text(5002225283))
+    assert stale_rows == mac_rows
+
+    # If local APT_VIEW exists when offline, local APT_VIEW is preferred over stale cache
+    aptclient.APT_VIEW.write_text(json.dumps([{"key": "local-1", "place": "Local flat", "status": "still open"}]))
+    _, local_rows = asyncio.run(aptclient._recent_flats_text(5002225283))
+    assert local_rows[0]["key"] == "local-1"
+
+    # If Mac has older code ("doesn't know the job"), falls back to `run`
+    aptclient._view_cache = {"at": 0.0, "rows": None}
+    online["val"] = True
+
+    async def fake_call_old_mac(op, timeout=60, **args):
+        calls.append((op, args))
+        if op == "apt_view":
+            return {"ok": False, "error": "The Mac doesn't know the job 'apt_view' (older code there?)."}
+        return {"ok": True, "text": "exit 0\n" + json.dumps([{"key": "run-flat-1", "place": "Via run", "status": "still open", "chat": True}])}
+
+    monkeypatch.setattr(aptclient.maclink, "call", fake_call_old_mac)
+    txt3, rows3 = asyncio.run(aptclient._recent_flats_text(5002225283))
+    assert "Via run" in txt3 and rows3[0]["key"] == "run-flat-1"
+
+
+def test_apply_flat_action_forwards_to_mac_and_avoids_local_queues(monkeypatch, tmp_path):
+    monkeypatch.setattr(aptclient, "IS_MAC", False)
+    monkeypatch.setattr(flatmates, "FLATMATES_VIEW", tmp_path / "missing_view.json")
+    monkeypatch.setattr(flatmates, "OWNER_ASKS", tmp_path / "owner_asks")
+    monkeypatch.setattr(flatmates, "PROOFS", tmp_path / "proofs")
+    monkeypatch.setattr(flatmates, "CHAT", tmp_path / "chat.jsonl")
+
+    mac_rows = [
+        {"key": "owner-mac-1", "link": "https://t.me/sam_kv/303", "place": "🏠 2 rooms, Center, $320", "status": "still open", "chat": True}
+    ]
+    forwarded = []
+
+    async def fake_avail():
+        return True
+
+    async def fake_call(op, timeout=60, **args):
+        forwarded.append((op, args))
+        if op == "apt_view":
+            return {"ok": True, "rows": mac_rows}
+        if op == "apt_order":
+            return {"ok": True, "written": True}
+        return {"ok": False, "error": "unexpected"}
+
+    monkeypatch.setattr(aptclient.maclink, "available", fake_avail)
+    monkeypatch.setattr(aptclient.maclink, "call", fake_call)
+
+    st = aptclient.ensure_initialized()
+
+    # 1. ask_owner -> forwarded to Mac, NOT kept in local OWNER_ASKS
+    assert asyncio.run(aptclient._apply_flat_action(
+        {"action": "ask_owner", "flat": "1", "message": "Is Wi-Fi included?"}, st, "", "", rows=mac_rows
+    )) is True
+    assert flatmates.owner_asks() == []
+    assert forwarded[-1] == ("apt_order", {
+        "kind": "ask_owner", "key": "owner-mac-1", "text": "Is Wi-Fi included?",
+        "asker": aptclient.CLIENT_NAME, "reply_to": 0, "ts": forwarded[-1][1]["ts"],
+    })
+
+    # 2. tell_owner -> forwarded to Mac, NOT kept in local OWNER_ASKS
+    assert asyncio.run(aptclient._apply_flat_action(
+        {"action": "tell_owner", "flat": "https://t.me/sam_kv/303", "message": "We can view at 18:00"}, st, "", "", rows=mac_rows
+    )) is True
+    assert flatmates.owner_asks() == []
+    assert forwarded[-1][1]["kind"] == "tell_owner"
+    assert forwarded[-1][1]["key"] == "owner-mac-1"
+
+    # 3. proof -> forwarded to Mac, NOT kept in local PROOFS
+    assert asyncio.run(aptclient._apply_flat_action(
+        {"action": "proof", "flat": "Center", "message": ""}, st, "", "Here is the chat", rows=mac_rows
+    )) is True
+    assert flatmates.proof_requests() == []
+    assert forwarded[-1][1]["kind"] == "proof"
+    assert forwarded[-1][1]["text"] == "Here is the chat"
+
+    # 4. viewing_time and reject -> written to local CHAT (for cluster sync) AND forwarded to Mac immediately
+    assert asyncio.run(aptclient._apply_flat_action(
+        {"action": "viewing_time", "flat": "1", "message": "Tomorrow at 17:00"}, st, "", "", rows=mac_rows
+    )) is True
+    assert asyncio.run(aptclient._apply_flat_action(
+        {"action": "reject", "flat": "1", "message": "Too far from center"}, st, "", "", rows=mac_rows
+    )) is True
+    chat_lines = flatmates._chat()
+    assert [c["text"] for c in chat_lines] == ["[viewing_time] Tomorrow at 17:00", "[reject] Too far from center"]
+    rem_calls = [args for op, args in forwarded if op == "apt_order" and args["kind"] == "remember"]
+    assert [c["text"] for c in rem_calls] == ["[viewing_time] Tomorrow at 17:00", "[reject] Too far from center"]
+
+    # 5. Transition fallback: if Mac returns "doesn't know the job" for apt_order, falls back to `run`
+    run_calls = []
+
+    async def fake_call_old(op, timeout=60, **args):
+        if op == "apt_order":
+            return {"ok": False, "error": "The Mac doesn't know the job 'apt_order' (older code there?)."}
+        if op == "run":
+            run_calls.append(args.get("script", ""))
+            return {"ok": True, "text": "exit 0"}
+        return {"ok": False}
+
+    monkeypatch.setattr(aptclient.maclink, "call", fake_call_old)
+    assert asyncio.run(aptclient._apply_flat_action(
+        {"action": "ask_owner", "flat": "1", "message": "Pets ok?"}, st, "", "", rows=mac_rows
+    )) is True
+    assert len(run_calls) == 1 and "__APT_ORD_EOF__" in run_calls[0]
+    assert flatmates.owner_asks() == []
+
+
+def test_macjobs_apt_view_and_apt_order_handlers(monkeypatch, tmp_path):
+    view_file = tmp_path / "group_view.json"
+    view_file.write_text(json.dumps([{"key": "k-mac", "place": "Mac flat", "status": "still open", "chat": True}]))
+    monkeypatch.setattr(config, "FLATMATES_VIEW", view_file)
+    monkeypatch.setattr(flatmates, "OWNER_ASKS", tmp_path / "owner_asks")
+    monkeypatch.setattr(flatmates, "PROOFS", tmp_path / "proofs")
+    monkeypatch.setattr(flatmates, "CHAT", tmp_path / "chat.jsonl")
+
+    handlers = macjobs.handlers(None, None)
+    v_res = asyncio.run(handlers["apt_view"]({}))
+    assert v_res["rows"][0]["key"] == "k-mac"
+
+    assert asyncio.run(handlers["apt_order"]({"kind": "ask_owner", "key": "k-mac", "text": "Gas?", "asker": "Abdumannon", "reply_to": 0})) == {"written": True}
+    assert asyncio.run(handlers["apt_order"]({"kind": "tell_owner", "key": "k-mac", "text": "Coming at 5", "asker": "Abdumannon"})) == {"written": True}
+    assert asyncio.run(handlers["apt_order"]({"kind": "proof", "key": "k-mac", "text": "Proof caption", "reply_to": 0})) == {"written": True}
+    assert asyncio.run(handlers["apt_order"]({"kind": "remember", "text": "[viewing_time] 17:00", "asker": "Abdumannon", "ts": 1234.5})) == {"written": True}
+
+    asks = [a for _, a in flatmates.owner_asks()]
+    assert len(asks) == 2
+    assert any(a.get("question") == "Gas?" and a.get("asker") == "Abdumannon" for a in asks)
+    assert any(a.get("say") == "Coming at 5" and a.get("asker") == "Abdumannon" for a in asks)
+    proofs = flatmates.proof_requests()
+    assert len(proofs) == 1 and proofs[0][1]["key"] == "k-mac"
+    chat = flatmates._chat()
+    assert len(chat) == 1 and chat[0]["text"] == "[viewing_time] 17:00" and chat[0]["ts"] == 1234.5
