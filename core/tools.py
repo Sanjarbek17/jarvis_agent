@@ -374,6 +374,12 @@ def make_server(source: str) -> MCPServer:
         stopped = await hooks.runner.stop_and_wait(name, f"the project is stopped ({why})") if hooks.runner.targets(name) else []
         closed = await runner_mod.close_project_tickets(name, why)
         stopped_svcs = await remote.stop_project_services(name)
+        if name == "Apartment Search":
+            from . import aptclient
+            if aptclient.STATE_FILE.exists():
+                aptclient.set_active(False)
+            if aptclient.APT_CONFIG.exists():
+                await aptclient.update_apt_config({"active": False})
         if IS_MAC:
             disabled_jobs = await asyncio.to_thread(macjobs.disable_project_backup_jobs, name)
         else:
@@ -398,6 +404,10 @@ def make_server(source: str) -> MCPServer:
         if not project_stopped(name):
             return f"{name} isn't stopped."
         set_project_stopped(name, None)
+        if name == "Apartment Search":
+            from . import aptclient
+            if aptclient.STATE_FILE.exists():
+                aptclient.set_active(True)
         return f"{name} is active again; queue the tickets he wants with queue_ticket."
 
     @server.tool()
