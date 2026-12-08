@@ -58,6 +58,9 @@ class Hooks:
     expenses: Callable[[], Awaitable[str]] = None   # the Flatmates expense topic, read with Jarvis's own Telegram
     post_expenses: Callable[[], Awaitable[str]] = None   # ...and posted there
     received: Callable[[str, int], Awaitable[str]] = None   # other people's chats with Jarvis's account
+    chat_files: Callable[..., Awaitable[str]] = None       # files/attachments in Sanjar & Jarvis's Telegram chat
+    resend_file: Callable[..., Awaitable[str]] = None      # re-send a file/attachment from Telegram chat history
+    download_chat_file: Callable[..., Awaitable[str]] = None   # download a file from Telegram chat history to inbox
     block_contact: Callable[[str], Awaitable[str]] = None   # block spam / users on Telegram (ticket fb74bc39)
     unblock_contact: Callable[[str], Awaitable[str]] = None # unblock users on Telegram
     runner: "Runner"                                                    # core.runner.Runner
@@ -582,6 +585,63 @@ def make_server(source: str) -> MCPServer:
         for a message or file someone sent "on Telegram", check here FIRST, before asking the Mac worker.
         who: part of their name or @username ("" = everyone). days: how far back."""
         return await hooks.received(who, days)
+
+    @server.tool()
+    async def telegram_chat_files(
+        query: str = "",
+        days: int = 0,
+        sender: str = "",
+        kind: str = "",
+        limit: int = 20,
+    ) -> str:
+        """Look up files and attachments (documents, photos, videos, voice notes, audio) previously sent
+        in YOUR OWN Telegram chat with Sanjar (either by him or by you). Returns matching items newest
+        first with message_id, time, sender, type, filename, size, and caption.
+        query: words from the filename or message text/caption ("" = all).
+        days: only look back this many days (0 = search recent media history without a day limit).
+        sender: "sanjar", "jarvis", or "" (both).
+        kind: "document", "photo", "video", "voice", "audio", or "" (any attachment).
+        limit: max results (default 20, max 50)."""
+        if hooks.chat_files is None:
+            return "Telegram chat history isn't connected right now."
+        return await hooks.chat_files(query, days, sender, kind, limit)
+
+    @server.tool()
+    async def telegram_resend_file(
+        message_id: int = 0,
+        file_path: str = "",
+        caption: str = "",
+        target: str = "auto",
+        as_document: bool = False,
+        ctx: Context = None,
+    ) -> str:
+        """Re-send a file or attachment to Sanjar from YOUR OWN Telegram chat history (found with
+        telegram_chat_files) or from a saved file inside var/state/inbox (e.g. from telegram_received).
+        message_id: Telegram message id from telegram_chat_files.
+        file_path: path inside var/state/inbox (used only if message_id is 0).
+        caption: optional short caption to send with it.
+        target: "auto" (this app chat if asked from the Jarvis app/website, else Telegram),
+                "telegram" (always re-send to Sanjar's Telegram chat), or "app".
+        as_document: True to send a photo/media as a downloadable file document."""
+        if hooks.resend_file is None:
+            return "Telegram isn't connected right now."
+        return await hooks.resend_file(
+            message_id=message_id,
+            file_path=file_path,
+            caption=caption,
+            target=target,
+            as_document=as_document,
+            origin_info=origin.from_ctx(ctx),
+        )
+
+    @server.tool()
+    async def telegram_download_file(message_id: int) -> str:
+        """Download a file/attachment from YOUR OWN Telegram chat with Sanjar (message_id from
+        telegram_chat_files) into var/state/inbox/history/ and return its local path so you can
+        inspect it with Read."""
+        if hooks.download_chat_file is None:
+            return "Telegram isn't connected right now."
+        return await hooks.download_chat_file(message_id)
 
     @server.tool()
     async def mac_task(task: str, sanjar_words: str, ctx: Context = None) -> str:
