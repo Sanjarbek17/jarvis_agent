@@ -157,9 +157,18 @@ def drop_pin(lat: float, long: float, key: str, link: str, head: str) -> None:
 
 async def apply_pins(tg) -> None:
     """Under the flat's post. If that post can't be found, the flat's name goes first so the pin still says what it is."""
+    from . import aptclient
     from telethon.tl.types import InputGeoPoint, InputMediaGeoPoint
+    client_target = aptclient.only_client()
     for f in sorted(PINS.glob("*.json")) if PINS.exists() else ():
         note = json.loads(f.read_text())
+        if client_target:
+            dest = await _resolve_client_entity(tg, client_target)
+            if dest is not None:
+                await tg.send_message(dest, f"📍 {note['head']}", link_preview=False)
+                await tg.send_file(dest, InputMediaGeoPoint(InputGeoPoint(note["lat"], note["long"])))
+            f.unlink(missing_ok=True)
+            continue
         where = await find_post(tg, note["key"], note["link"])
         if not where:
             where = await topic_id(tg)
@@ -168,6 +177,14 @@ async def apply_pins(tg) -> None:
         remember("Jarvis", f"📍 The owner's location on the map: {note['head']}", sent.id)
         f.unlink(missing_ok=True)
         log.info("posted a location pin in Flatmates: %s", note["head"][:80])
+
+
+async def _resolve_client_entity(tg, client_target: tuple[int, str]):
+    uid, uname = client_target
+    for target in [t for t in (uid, uname) if t]:
+        with contextlib.suppress(Exception):
+            return await tg.get_entity(target)
+    return uid or uname or None
 
 
 def drop_edit(message_id: int, text: str) -> None:
@@ -325,7 +342,20 @@ def drop_dm(flats: list[str], photos: list[str] = (), reprompt: bool = False,
     tmp.rename(QUEUE / f"{name}.json")
 
 
-def dm_text(first_name: str, flats: list[str], reprompt: bool = False) -> str:
+def dm_text(first_name: str, flats: list[str], reprompt: bool = False, client_only: bool = False) -> str:
+    if client_only:
+        if len(flats) == 1:
+            if reprompt:
+                return (f"Hi {first_name}! Still waiting on your thoughts about this flat 🙂 Is it worth seeing?\n{flats[0]}\n\n"
+                        "Tell me if you like it (or \"none\"), or tell me what to ask or say to the owner.\n"
+                        "(O'zbekcha javob bersangiz ham bo'ladi: yoqdimi yo'qmi?)")
+            return (f"Hi {first_name}! I found this apartment for your search — do you like it or not?\n{flats[0]}\n\n"
+                    "Tell me if you like it (or \"none\"), or tell me what to ask or say to the owner.\n"
+                    "(O'zbekcha javob bersangiz ham bo'ladi: yoqdimi yo'qmi?)")
+        listed = "\n".join(f"{i}. {f}" for i, f in enumerate(flats, 1))
+        return (f"Hi {first_name}! Here are some apartments I found for your search:\n{listed}\n\n"
+                "Reply with the numbers you like, or \"none\", or tell me what to ask/say to the owner.\n"
+                "(O'zbekcha javob bersangiz ham bo'ladi: qaysi biri yoqdi yoki yoqmadi?)")
     if len(flats) == 1:
         if reprompt:
             return (f"Hi {first_name}! Still no answer about this flat 🙂 What do you think, is it worth seeing?\n{flats[0]}\n\n"
@@ -635,21 +665,40 @@ def is_excluded_dm(u, extra_ids=(), extra_names=()) -> bool:
 async def dm_members(tg, flats: list[str], photos: list[str] = (), reprompt: bool = False,
                      exclude_ids: tuple[int, ...] = (), exclude_names: tuple[str, ...] = ()) -> int:
     """Each member (not Sanjar, not Jarvis, not bots, not Bahodir) gets the flats privately, with photos if available (tickets 1f5a835e, 8cf0bb59, 510f590a).
+    When single-client mode is active (ticket 7b41551a), only that client receives the flats.
     Returns how many were written to."""
+    from . import aptclient
     me, sent, dms = await tg.get_me(), 0, _dms()
     valid_photos = [p for p in photos if Path(p).is_file()]
     unique_flats = list(dict.fromkeys(flats))[:MAX_DM_BATCH]
     if not unique_flats:
         return 0
-    for u in await tg.get_participants(FLATMATES_GROUP_ID):
+    client_target = aptclient.only_client()
+    participants = await tg.get_participants(FLATMATES_GROUP_ID)
+    if client_target:
+        cid, cuser = client_target
+        cuser_low = cuser.strip().lstrip("@").lower()
+        targets = [
+            u for u in participants
+            if (cid and getattr(u, "id", None) == cid)
+            or (cuser_low and (getattr(u, "username", "") or "").strip().lstrip("@").lower() == cuser_low)
+        ]
+        if not targets:
+            with contextlib.suppress(Exception):
+                ent = await tg.get_entity(cid or cuser)
+                if ent is not None:
+                    targets = [ent]
+    else:
+        targets = participants
+    for u in targets:
         if (getattr(u, "bot", False) or getattr(u, "deleted", False)
-                or u.id in (me.id, OWNER_ID) or is_excluded_dm(u, exclude_ids, exclude_names)):
+                or u.id in (me.id, OWNER_ID) or (not client_target and is_excluded_dm(u, exclude_ids, exclude_names))):
             continue
         prev = dms.get(str(u.id), {})
         if not reprompt and prev and set(unique_flats).issubset(set(prev.get("flats", []))) and time.time() - prev.get("at", 0) < 86400:
             log.info("Flatmates: skipping duplicate DM to %s for %d flat(s) already sent", getattr(u, "first_name", "member"), len(unique_flats))
             continue
-        text = dm_text(u.first_name or "there", unique_flats, reprompt=reprompt)
+        text = dm_text(u.first_name or "there", unique_flats, reprompt=reprompt, client_only=bool(client_target))
         sent_ids = []
         try:
             if valid_photos:
@@ -728,6 +777,7 @@ async def delete_dms(tg, user_id: int = 0) -> int:
                 text = getattr(m, "raw_text", "") or ""
                 is_dm_msg = (
                     "Jarvis from the Flatmates group" in text
+                    or "found this apartment for your search" in text
                     or "Do you like" in text
                     or "Nobody has answered about these flats" in text
                     or "O'zbekcha javob bersangiz ham bo'ladi" in text
@@ -1025,6 +1075,7 @@ async def _send(tg, text: str, photos: list, where: int):
 
 async def post(tg, note: dict) -> None:
     global _topic
+    from . import aptclient
     if note.get("delete_dms"):                       # ticket 2b5af991: take back / delete DMs sent to flatmates
         await delete_dms(tg, user_id=note.get("user_id", 0))
         return
@@ -1035,6 +1086,17 @@ async def post(tg, note: dict) -> None:
                          exclude_names=tuple(note.get("exclude_names", ())))
         return
     photos = [p for p in note.get("photos", []) if Path(p).is_file()]
+    if client_target := aptclient.only_client():
+        if note.get("mention"):
+            return
+        dest = await _resolve_client_entity(tg, client_target)
+        if dest is None:
+            return
+        if photos:
+            await tg.send_file(dest, photos, caption=note["text"][:1000])
+        else:
+            await tg.send_message(dest, note["text"][:4000], link_preview=False)
+        return
     key = note.get("key", "")
     original = note.get("reply_to") or (0 if note.get("first") else await find_post(tg, key, note.get("link", "")))
     if note.get("mention"):                          # a nudge: tag everyone, as HTML so the name links work

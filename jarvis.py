@@ -45,7 +45,7 @@ from telethon.tl.functions.messages import GetFullChatRequest
 from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 
 from core.paths import VAR
-from core import accounts, answering, appserver, blocked, board, chatcmd, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
+from core import accounts, answering, appserver, aptclient, blocked, board, chatcmd, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
 from core.board import Ticket
 from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_ON, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
@@ -1171,6 +1171,11 @@ async def on_member_private(event):
     except Exception:
         log.exception("couldn't record a private message from %s", event.sender_id)
     try:
+        if await aptclient.handle_private(event, transcribe=transcribe_audio):
+            return
+    except Exception:
+        log.exception("Apartment client check of a private message failed")
+    try:
         if await flatmates.on_private(event):
             return
     except Exception:
@@ -1411,6 +1416,7 @@ async def main():
     asyncio.create_task(outbox.run(tg, OWNER_ID, appserver.push_file))   # scripts send Sanjar things through us
     asyncio.create_task(expenses.send_if_asked(tg, OWNER_ID, app_push))
     asyncio.create_task(flatmates.run(tg, OWNER_ID))                     # found apartments, into the Flatmates group
+    asyncio.create_task(aptclient.ensure_asked_details(tg, OWNER_ID))    # ask @Clay0406 for family apartment details once
     if "--call" in sys.argv and CALL_SANJAR:
         try:
             await start_call(OWNER_ID)
