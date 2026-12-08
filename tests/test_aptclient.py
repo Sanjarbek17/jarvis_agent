@@ -142,6 +142,8 @@ def test_handle_private_updates_config_and_syncs_mac(monkeypatch):
             return {"ok": True, "text": "exit 0\n" + aptclient.APT_CONFIG.read_text()}
         return {"ok": True, "text": "exit 0"}
 
+    from core import board
+    monkeypatch.setattr(board, "project_host", lambda p: "mac")
     monkeypatch.setattr(aptclient, "IS_MAC", False)
     monkeypatch.setattr(aptclient.maclink, "available", fake_avail)
     monkeypatch.setattr(aptclient.maclink, "call", fake_call)
@@ -277,6 +279,8 @@ def test_flatmates_dm_and_post_only_target_clay_when_active(monkeypatch, tmp_pat
 
 
 def test_mac_group_view_read_cached_and_fallback(monkeypatch, tmp_path):
+    from core import board
+    monkeypatch.setattr(board, "project_host", lambda p: "mac")
     monkeypatch.setattr(aptclient, "IS_MAC", False)
     monkeypatch.setattr(flatmates, "FLATMATES_VIEW", tmp_path / "missing_local_view.json")
     monkeypatch.setattr(flatmates, "DMS", tmp_path / "dms.json")
@@ -348,6 +352,8 @@ def test_mac_group_view_read_cached_and_fallback(monkeypatch, tmp_path):
 
 
 def test_apply_flat_action_forwards_to_mac_and_avoids_local_queues(monkeypatch, tmp_path):
+    from core import board
+    monkeypatch.setattr(board, "project_host", lambda p: "mac")
     monkeypatch.setattr(aptclient, "IS_MAC", False)
     monkeypatch.setattr(flatmates, "FLATMATES_VIEW", tmp_path / "missing_view.json")
     monkeypatch.setattr(flatmates, "OWNER_ASKS", tmp_path / "owner_asks")
@@ -457,3 +463,51 @@ def test_macjobs_apt_view_and_apt_order_handlers(monkeypatch, tmp_path):
     assert len(proofs) == 1 and proofs[0][1]["key"] == "k-mac"
     chat = flatmates._chat()
     assert len(chat) == 1 and chat[0]["text"] == "[viewing_time] 17:00" and chat[0]["ts"] == 1234.5
+
+
+def test_aptclient_uses_local_view_and_orders_when_hosted_on_server(monkeypatch, tmp_path):
+    from core import board
+
+    aptclient.APT_CONFIG.write_text(json.dumps({"active": False, "city": "Samarkand", "max_usd": 350}))
+    aptclient.APT_VIEW.write_text(json.dumps([
+        {"key": "srv-1", "link": "https://t.me/sam_kv/901", "place": "🏠 2 rooms, Center, $320", "status": "still open", "chat": True}
+    ]))
+    monkeypatch.setattr(flatmates, "OWNER_ASKS", tmp_path / "owner_asks")
+    monkeypatch.setattr(flatmates, "PROOFS", tmp_path / "proofs")
+    monkeypatch.setattr(flatmates, "CHAT", tmp_path / "chat.jsonl")
+    monkeypatch.setattr(board, "project_host", lambda p: "namangan")
+    monkeypatch.setattr(aptclient, "IS_MAC", False)
+
+    mac_calls = []
+
+    async def fake_avail():
+        return True
+
+    async def fake_call(op, timeout=60, **args):
+        mac_calls.append((op, args))
+        return {"ok": True}
+
+    monkeypatch.setattr(aptclient.maclink, "available", fake_avail)
+    monkeypatch.setattr(aptclient.maclink, "call", fake_call)
+
+    cfg = asyncio.run(aptclient.update_apt_config({"active": True, "min_rooms": 2}))
+    assert cfg["city"] == "Samarkand" and cfg["max_usd"] == 350 and cfg["min_rooms"] == 2 and cfg["active"] is True
+
+    txt, rows = asyncio.run(aptclient._recent_flats_text(5002225283))
+    assert "Center" in txt and rows[0]["key"] == "srv-1"
+
+    st = aptclient.ensure_initialized()
+    assert asyncio.run(aptclient._apply_flat_action(
+        {"action": "ask_owner", "flat": "1", "message": "Gas ok?"}, st, "", "", rows=rows
+    )) is True
+    assert asyncio.run(aptclient._apply_flat_action(
+        {"action": "proof", "flat": "1", "message": ""}, st, "", "Proof", rows=rows
+    )) is True
+    assert asyncio.run(aptclient._apply_flat_action(
+        {"action": "approve", "flat": "1", "message": "Looks good"}, st, "", "", rows=rows
+    )) is True
+
+    assert len(flatmates.owner_asks()) == 1
+    assert len(flatmates.proof_requests()) == 1
+    assert len(flatmates._chat()) == 1
+    assert mac_calls == []

@@ -327,9 +327,18 @@ async def _write_mac_apt_config(cfg: dict) -> bool:
     return bool(res and res.get("ok"))
 
 
+def _hosted_on_mac() -> bool:
+    from . import board
+
+    return not IS_MAC and board.project_host("Apartment Search") == "mac"
+
+
 async def update_apt_config(updates: dict, st: dict | None = None) -> dict:
-    """Merge updates into apartment_search/config.json locally and on the Mac if connected."""
-    base = (await _read_mac_apt_config()) or load_apt_config()
+    """Merge updates into apartment_search/config.json on its host (locally, and on the Mac only when hosted there)."""
+    on_mac = _hosted_on_mac()
+    base = (await _read_mac_apt_config()) if on_mac else None
+    if base is None:
+        base = load_apt_config()
     cfg = dict(base)
     if st:
         cfg.setdefault("client_only", True)
@@ -353,8 +362,9 @@ async def update_apt_config(updates: dict, st: dict | None = None) -> dict:
         tmp = APT_CONFIG.with_suffix(".tmp")
         tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
         tmp.replace(APT_CONFIG)
-    with contextlib.suppress(Exception):
-        await _write_mac_apt_config(cfg)
+    if on_mac:
+        with contextlib.suppress(Exception):
+            await _write_mac_apt_config(cfg)
     return cfg
 
 
@@ -427,8 +437,8 @@ async def _read_mac_apt_view() -> list[dict] | None:
 
 
 async def _load_apt_view(force: bool = False) -> list[dict]:
-    """Read group_view.json from the Mac via maclink (short cache + local/stale fallback)."""
-    if IS_MAC:
+    """Read group_view.json locally, or from the Mac via maclink when Apartment Search is hosted there."""
+    if not _hosted_on_mac():
         return _read_local_apt_view()
     if not force and _view_cache["rows"] is not None and time.monotonic() - _view_cache["at"] < VIEW_CACHE_TTL:
         return list(_view_cache["rows"])
@@ -562,23 +572,21 @@ async def _send_mac_order(payload: dict) -> bool:
 
 async def _dispatch_flat_order(kind: str, *, key: str = "", text: str = "", asker: str = "",
                                reply_to: int = 0, ts: float = 0.0) -> None:
-    """Send an apartment order directly to the Mac (where aptsearch.py runs), falling back locally if offline.
-
-    One-shot queues (ask_owner, tell_owner, proof) are NOT written locally on Namangan once forwarded to the Mac,
-    so cluster standby pulls cannot re-create them on the Mac after aptsearch.py deletes them.
-    Chat lines (remember) are written locally too so cluster state sync does not overwrite them on the Mac.
-    """
+    """Write an apartment order locally, or forward it to the Mac when Apartment Search is hosted there."""
     payload = {"kind": kind, "key": key, "text": text, "asker": asker, "reply_to": reply_to, "ts": ts or time.time()}
+    on_mac = _hosted_on_mac()
     if kind == "remember":
         flatmates.remember(asker, text[:500], reply_to, ts=payload["ts"])
+        if on_mac:
+            with contextlib.suppress(Exception):
+                await _send_mac_order(payload)
+        return
+    if on_mac:
+        sent = False
         with contextlib.suppress(Exception):
-            await _send_mac_order(payload)
-        return
-    sent = False
-    with contextlib.suppress(Exception):
-        sent = await _send_mac_order(payload)
-    if sent:
-        return
+            sent = await _send_mac_order(payload)
+        if sent:
+            return
     if kind == "ask_owner":
         flatmates.ask_owner(key, text[:400], asker=asker, reply_to=reply_to)
     elif kind == "tell_owner":
