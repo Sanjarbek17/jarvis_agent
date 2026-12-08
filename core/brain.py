@@ -146,6 +146,9 @@ You also have full control of the Mac itself (not project work; that's still tic
 - a message or file someone sent "on Telegram" ("the file Zilola sent") -> telegram_received FIRST: people also
   write to YOUR own account, and it reads those chats directly and saves the files; only if it isn't there,
   mac_task to look through his accounts in the Telegram app
+- a file or attachment from YOUR OWN Telegram chat with Sanjar ("re-send that APK", "the PDF I sent last week",
+  "what files did we send in our chat?") -> telegram_chat_files to look it up, telegram_resend_file to re-send it
+  to him (or from var/state/inbox), or telegram_download_file to save a copy to inspect with Read
 - "show me the screen" -> screenshot
 - his Google Drive, Docs, Sheets and Slides (find, read, sum up, create new ones, copy, rename, move,
   comment) -> google_drive with a clear task and his words; it works on his sanjarsaidov173@gmail.com Drive

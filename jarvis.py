@@ -45,7 +45,7 @@ from telethon.tl.functions.messages import GetFullChatRequest
 from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 
 from core.paths import VAR
-from core import accounts, answering, appserver, aptclient, blocked, board, chatcmd, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
+from core import accounts, answering, appserver, aptclient, blocked, board, chatcmd, chatfiles, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
 from core.board import Ticket
 from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_ON, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
@@ -1358,6 +1358,13 @@ async def main():
     tools.hooks.mac_late = mac_late
     tools.hooks.expenses = lambda: expenses.text(tg)
     tools.hooks.received = lambda who, days: received.listing(tg, OWNER_ID, who, days)
+    tools.hooks.chat_files = lambda query="", days=0, sender="", kind="", limit=20: chatfiles.listing(
+        tg, OWNER_ID, query=query, days=days, sender=sender, kind=kind, limit=limit
+    )
+    tools.hooks.resend_file = lambda **kw: chatfiles.resend(
+        tg, OWNER_ID, push_to_app=appserver.push_file, **kw
+    )
+    tools.hooks.download_chat_file = lambda message_id: chatfiles.download(tg, OWNER_ID, message_id)
     tools.hooks.post_expenses = lambda: expenses.post(tg)
     if IS_MAC:
         tools.hooks.guard = guard.Guard(guard_alert, guard_photos, tools.take_screenshot,
