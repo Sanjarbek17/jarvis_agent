@@ -238,7 +238,43 @@ def handlers(mac, guard) -> dict[str, Handler]:
         return {"active_email": res.get("active_email", ""),
                 "os_email": str((cred or {}).get("id_token_email") or "").strip().lower()}
 
-    return {"ping": ping, "accounts_sync": accounts_sync, "run": run, "lock": lock, "screenshot": screenshot, "open_editor": open_editor,
+    async def apt_view(a):
+        import json
+        from . import config
+
+        def _read():
+            try:
+                data = json.loads(config.FLATMATES_VIEW.read_text())
+                return data if isinstance(data, list) else []
+            except (OSError, ValueError):
+                return []
+
+        return {"rows": await asyncio.to_thread(_read)}
+
+    async def apt_order(a):
+        from . import flatmates
+        kind = str(a.get("kind") or "").strip().lower()
+        key = str(a.get("key") or "")
+        asker = str(a.get("asker") or "")
+        text = str(a.get("text") or "")
+        reply_to = int(a.get("reply_to") or 0)
+        ts = float(a.get("ts") or 0)
+        if kind == "ask_owner" and key and text:
+            await asyncio.to_thread(flatmates.ask_owner, key, text[:400], asker, reply_to)
+            return {"written": True}
+        if kind == "tell_owner" and key and text:
+            await asyncio.to_thread(flatmates.tell_owner, key, text[:600], asker)
+            return {"written": True}
+        if kind == "proof" and key:
+            await asyncio.to_thread(flatmates.ask_proof, key, reply_to, text)
+            return {"written": True}
+        if kind == "remember" and text:
+            await asyncio.to_thread(flatmates.remember, asker, text[:500], reply_to, ts=ts)
+            return {"written": True}
+        return {"written": False}
+
+    return {"ping": ping, "accounts_sync": accounts_sync, "apt_view": apt_view, "apt_order": apt_order, "run": run, "lock": lock,
+            "screenshot": screenshot, "open_editor": open_editor,
             "mac_task": mac_task, "mac_progress": mac_progress, "mac_stop": mac_stop, "guard": guard_job,
             "rpc": rpc, "screen": screen, "frame": frame, "input": mac_input, "wake": wake, "release": release, "windows": windows,
             "spaces": spaces,

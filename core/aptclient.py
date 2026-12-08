@@ -38,6 +38,8 @@ TIMEOUT = 90
 DEBOUNCE_SECONDS = 2.5
 MAX_HISTORY = 30
 MAX_ORDERS = 50
+VIEW_CACHE_TTL = 30.0
+_view_cache: dict = {"at": 0.0, "rows": None}
 
 INITIAL_ASK_TEXT = (
     "Assalomu alaykum! Sanjar menga siz va oilangiz uchun kvartira qidirishni boshlashni "
@@ -376,12 +378,75 @@ def _record_order(st: dict, kind: str, payload: dict) -> None:
     st["orders"] = orders[-MAX_ORDERS:]
 
 
-def _recent_flats_text(uid: int) -> tuple[str, list[dict]]:
-    rows = []
+def _read_local_apt_view() -> list[dict]:
     with contextlib.suppress(OSError, ValueError):
         data = json.loads(APT_VIEW.read_text())
         if isinstance(data, list):
-            rows = data
+            return data
+    return []
+
+
+async def _read_mac_apt_view() -> list[dict] | None:
+    if IS_MAC or not await maclink.available():
+        return None
+    res = await maclink.call("apt_view", timeout=15)
+    if res and res.get("ok") and isinstance(res.get("rows"), list):
+        return res["rows"]
+    if "doesn't know the job" not in str((res or {}).get("error") or ""):
+        return None
+    # Fallback for older Mac standby code before it restarts: keep output under run_quick's 3000-byte cap
+    script = (
+        "python3 -c "
+        + shlex.quote(
+            "import json, pathlib\n"
+            "p = pathlib.Path.home() / 'dev/side_project/projects/apartment_search/data/group_view.json'\n"
+            "rows = json.loads(p.read_text()) if p.is_file() else []\n"
+            "out = []\n"
+            "for r in rows[:15]:\n"
+            "    item = {'key': r.get('key', ''), 'link': r.get('link', ''), 'status': r.get('status', ''), "
+            "'chat': bool(r.get('chat')), 'place': (r.get('place') or '')[:140], "
+            "'owner_said': (r.get('owner_said') or '')[:100]}\n"
+            "    if len(json.dumps(out + [item], ensure_ascii=False)) > 2700:\n"
+            "        break\n"
+            "    out.append(item)\n"
+            "print(json.dumps(out, ensure_ascii=False))\n"
+        )
+    )
+    res2 = await maclink.call("run", timeout=15, script=script, language="shell")
+    if not res2 or not res2.get("ok"):
+        return None
+    lines = str(res2.get("text") or "").splitlines()
+    if lines and lines[0].startswith("exit "):
+        if not lines[0].startswith("exit 0"):
+            return None
+        lines = lines[1:]
+    with contextlib.suppress(json.JSONDecodeError):
+        data = json.loads("\n".join(lines))
+        return data if isinstance(data, list) else None
+    return None
+
+
+async def _load_apt_view(force: bool = False) -> list[dict]:
+    """Read group_view.json from the Mac via maclink (short cache + local/stale fallback)."""
+    if IS_MAC:
+        return _read_local_apt_view()
+    if not force and _view_cache["rows"] is not None and time.monotonic() - _view_cache["at"] < VIEW_CACHE_TTL:
+        return list(_view_cache["rows"])
+    remote = await _read_mac_apt_view()
+    if remote is not None:
+        _view_cache["at"] = time.monotonic()
+        _view_cache["rows"] = list(remote)
+        return list(remote)
+    local = _read_local_apt_view()
+    if local:
+        return local
+    if _view_cache["rows"] is not None:
+        return list(_view_cache["rows"])
+    return []
+
+
+async def _recent_flats_text(uid: int) -> tuple[str, list[dict]]:
+    rows = await _load_apt_view()
     if rows:
         txt = "\n\n".join(
             f"Flat {i}, {r.get('status', '')}:\n{r.get('place', '')}\n"
@@ -396,42 +461,134 @@ def _recent_flats_text(uid: int) -> tuple[str, list[dict]]:
     return "none yet", []
 
 
-def _match_flat(query: str, replied: str, uid: int) -> tuple[dict, list[str]]:
+def _find_flat_in_rows(candidate: str, rows: list[dict]) -> dict:
+    low = (candidate or "").strip().lower()
+    if not low:
+        return {}
+    exact = [r for r in rows if r.get("key") and (
+        low == r["key"].lower()
+        or (r.get("link") and (r["link"].lower() in low or low in r["link"].lower()))
+    )]
+    if exact:
+        hits = exact
+    else:
+        hits = []
+        for r in rows:
+            if not r.get("key"):
+                continue
+            place_low = (r.get("place") or "").lower()
+            first_line = place_low.splitlines()[0].strip() if place_low else ""
+            if low in place_low or (len(first_line) >= 10 and first_line in low):
+                hits.append(r)
+    with_chat = [r for r in hits if r.get("chat")] or hits
+    return with_chat[0] if len(with_chat) == 1 else {}
+
+
+async def _match_flat(query: str, replied: str, uid: int, rows: list[dict] | None = None) -> tuple[dict, list[str]]:
     """Find the flat @Clay0406 refers to by number, link, words, or replied message."""
-    rows = []
-    with contextlib.suppress(OSError, ValueError):
-        data = json.loads(APT_VIEW.read_text())
-        if isinstance(data, list):
-            rows = data
+    view_rows = rows if rows is not None else await _load_apt_view()
     q = (query or "").strip()
-    if q.isdigit():
-        idx = int(q)
-        if 1 <= idx <= len(rows):
-            return rows[idx - 1], []
+    m_num = re.fullmatch(r"(?:flat\s*#?)?(\d+)", q, re.I)
+    if m_num:
+        idx = int(m_num.group(1))
+        if 1 <= idx <= len(view_rows):
+            return view_rows[idx - 1], []
     for candidate in (q, replied):
         if not candidate:
             continue
+        if row := _find_flat_in_rows(candidate, view_rows):
+            return row, []
         row, _ = flatmates.find_flat(candidate)
         if row:
             return row, []
-        # also match against APT_VIEW directly if flatmates.FLATMATES_VIEW differs in tests
-        low = candidate.lower()
-        hits = [r for r in rows if r.get("key") and (
-            low == r["key"].lower()
-            or (r.get("link") and (r["link"].lower() in low or low in r["link"].lower()))
-            or low in (r.get("place") or "").lower()
-        )]
-        if len(hits) == 1:
-            return hits[0], []
     asked = flatmates._dms().get(str(uid), {}).get("flats", [])
     if len(asked) == 1:
+        if row := _find_flat_in_rows(asked[0], view_rows):
+            return row, []
         row, _ = flatmates.find_flat(asked[0])
         if row:
             return row, []
     return {}, []
 
 
-def _apply_flat_action(action_data: dict, st: dict, replied: str, reply_text: str) -> bool:
+async def _send_mac_order_via_run(payload: dict) -> bool:
+    raw = json.dumps(payload, ensure_ascii=False)
+    py = (
+        "import json, pathlib, re, sys, time, uuid\n"
+        "d = json.loads(sys.stdin.read())\n"
+        "var = pathlib.Path.home() / 'dev/side_project/projects/jarvis/var'\n"
+        "k = d['kind']\n"
+        "ts = float(d.get('ts') or time.time())\n"
+        "def write_atomic(p, text):\n"
+        "    p.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    t = p.with_suffix('.tmp')\n"
+        "    t.write_text(text)\n"
+        "    t.replace(p)\n"
+        "if k == 'ask_owner':\n"
+        "    rto = int(d.get('reply_to') or 0)\n"
+        "    name = f'{int(time.time() * 1000)}-{rto}'\n"
+        "    write_atomic(var / 'flatmates_owner_asks' / f'{name}.json', json.dumps({'key': d['key'], 'question': d['text'][:400], 'asker': d['asker'], 'reply_to': rto, 'at': ts}, ensure_ascii=False))\n"
+        "elif k == 'tell_owner':\n"
+        "    slug = re.sub(r'[^a-zA-Z0-9]', '', d.get('asker') or '').lower() or 'sanjar'\n"
+        "    name = f'{time.time():.6f}-{uuid.uuid4().hex[:6]}-{slug}'\n"
+        "    write_atomic(var / 'flatmates_owner_asks' / f'{name}.json', json.dumps({'key': d['key'], 'say': d['text'][:600], 'asker': d['asker'], 'reply_to': 0, 'at': ts}, ensure_ascii=False))\n"
+        "elif k == 'proof':\n"
+        "    rto = int(d.get('reply_to') or 0)\n"
+        "    write_atomic(var / 'flatmates_proofs' / f'{rto}.json', json.dumps({'key': d['key'], 'reply_to': rto, 'caption': d['text']}, ensure_ascii=False))\n"
+        "elif k == 'remember':\n"
+        "    p = var / 'state' / 'flatmates_chat.jsonl'\n"
+        "    p.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    with p.open('a') as f:\n"
+        "        f.write(json.dumps({'ts': ts, 'name': d['asker'], 'text': d['text'][:500], 'id': int(d.get('reply_to') or 0), 'replied': '', 'forwarded': False}, ensure_ascii=False) + '\\n')\n"
+    )
+    script = f"python3 -c {shlex.quote(py)} <<'__APT_ORD_EOF__'\n{raw}\n__APT_ORD_EOF__"
+    res = await maclink.call("run", timeout=20, script=script, language="shell")
+    if not res or not res.get("ok"):
+        return False
+    lines = str(res.get("text") or "").splitlines()
+    return not lines or lines[0].startswith("exit 0")
+
+
+async def _send_mac_order(payload: dict) -> bool:
+    if IS_MAC or not await maclink.available():
+        return False
+    res = await maclink.call("apt_order", timeout=20, **payload)
+    if res and res.get("ok"):
+        return bool(res.get("written"))
+    if "doesn't know the job" in str((res or {}).get("error") or ""):
+        return await _send_mac_order_via_run(payload)
+    return False
+
+
+async def _dispatch_flat_order(kind: str, *, key: str = "", text: str = "", asker: str = "",
+                               reply_to: int = 0, ts: float = 0.0) -> None:
+    """Send an apartment order directly to the Mac (where aptsearch.py runs), falling back locally if offline.
+
+    One-shot queues (ask_owner, tell_owner, proof) are NOT written locally on Namangan once forwarded to the Mac,
+    so cluster standby pulls cannot re-create them on the Mac after aptsearch.py deletes them.
+    Chat lines (remember) are written locally too so cluster state sync does not overwrite them on the Mac.
+    """
+    payload = {"kind": kind, "key": key, "text": text, "asker": asker, "reply_to": reply_to, "ts": ts or time.time()}
+    if kind == "remember":
+        flatmates.remember(asker, text[:500], reply_to, ts=payload["ts"])
+        with contextlib.suppress(Exception):
+            await _send_mac_order(payload)
+        return
+    sent = False
+    with contextlib.suppress(Exception):
+        sent = await _send_mac_order(payload)
+    if sent:
+        return
+    if kind == "ask_owner":
+        flatmates.ask_owner(key, text[:400], asker=asker, reply_to=reply_to)
+    elif kind == "tell_owner":
+        flatmates.tell_owner(key, text[:600], asker=asker)
+    elif kind == "proof":
+        flatmates.ask_proof(key, reply_to=reply_to, caption=text)
+
+
+async def _apply_flat_action(action_data: dict, st: dict, replied: str, reply_text: str,
+                             rows: list[dict] | None = None) -> bool:
     if not isinstance(action_data, dict):
         return False
     action = str(action_data.get("action") or "").strip().lower()
@@ -441,45 +598,47 @@ def _apply_flat_action(action_data: dict, st: dict, replied: str, reply_text: st
     name = st.get("name") or CLIENT_NAME
     flat_ref = str(action_data.get("flat") or "").strip()
     msg = str(action_data.get("message") or "").strip()
-    row, _ = _match_flat(flat_ref, replied, uid)
+    row, _ = await _match_flat(flat_ref, replied, uid, rows=rows)
     key = row.get("key", "") if row else ""
     if action == "ask_owner" and key and msg:
-        flatmates.ask_owner(key, msg[:400], asker=name, reply_to=0)
+        await _dispatch_flat_order("ask_owner", key=key, text=msg[:400], asker=name, reply_to=0)
         _record_order(st, "ask_owner", {"key": key, "question": msg[:400]})
         return True
     if action == "tell_owner" and key and msg:
-        flatmates.tell_owner(key, msg[:600], asker=name)
+        await _dispatch_flat_order("tell_owner", key=key, text=msg[:600], asker=name)
         _record_order(st, "tell_owner", {"key": key, "say": msg[:600]})
         return True
     if action == "proof" and key and row.get("chat"):
-        flatmates.ask_proof(key, reply_to=0, caption=reply_text or "Chat with owner")
+        await _dispatch_flat_order("proof", key=key, text=reply_text or "Chat with owner", reply_to=0)
         _record_order(st, "proof", {"key": key})
         return True
     if action in ("approve", "reject", "viewing_time"):
         note = msg or flat_ref or replied[:200]
-        flatmates.remember(name, f"[{action}] {note}"[:500], 0, ts=time.time())
+        await _dispatch_flat_order("remember", text=f"[{action}] {note}"[:500], asker=name, reply_to=0, ts=time.time())
         _record_order(st, action, {"key": key, "flat": flat_ref, "note": note[:400]})
         return True
     return False
 
 
-def _fallback_reply(text: str, uid: int, st: dict) -> str:
+async def _fallback_reply(text: str, uid: int, st: dict, rows: list[dict] | None = None) -> str:
     asked = flatmates._dms().get(str(uid), {}).get("flats", [])
     if asked:
+        view_rows = rows if rows is not None else await _load_apt_view()
         parsed = flatmates.parse_private_answer(text, asked)
         if parsed.get("order"):
             idx = parsed.get("order_flat", 1) or 1
             flat_str = asked[idx - 1] if 0 < idx <= len(asked) else asked[0]
-            row, _ = flatmates.find_flat(flat_str)
+            row = _find_flat_in_rows(flat_str, view_rows) or flatmates.find_flat(flat_str)[0]
             if row and row.get("key"):
-                flatmates.tell_owner(row["key"], parsed["order"], asker=st.get("name") or CLIENT_NAME)
+                await _dispatch_flat_order("tell_owner", key=row["key"], text=parsed["order"][:600],
+                                           asker=st.get("name") or CLIENT_NAME)
                 return "Rahmat! Xabaringizni uy egasiga yuborish uchun navbatga qo'ydim 👍"
         if flatmates.is_question_text(text) or flatmates.PROOF_PAT.search(text):
-            row, _ = flatmates.find_flat(asked[0])
+            row = _find_flat_in_rows(asked[0], view_rows) or flatmates.find_flat(asked[0])[0]
             if row:
                 ans, proof = flatmates.answer_flat_question(text, row)
                 if proof and row.get("key") and row.get("chat"):
-                    flatmates.ask_proof(row["key"], 0, ans)
+                    await _dispatch_flat_order("proof", key=row["key"], text=ans, reply_to=0)
                 if ans:
                     return ans
     if re.search(r"[а-яё]", text, re.I):
@@ -495,7 +654,7 @@ async def _process_turn(event, text: str, replied: str) -> None:
         return
     uid = int(st.get("user_id") or getattr(event, "sender_id", 0) or CLIENT_USER_ID)
     cfg = load_apt_config()
-    flats_txt, _ = _recent_flats_text(uid)
+    flats_txt, rows = await _recent_flats_text(uid)
     hist_txt = "\n".join(
         f"{'Jarvis' if h.get('role') == 'jarvis' else st.get('name', CLIENT_NAME)}: {h.get('text', '')[:400]}"
         for h in (st.get("history") or [])[-20:]
@@ -557,11 +716,11 @@ async def _process_turn(event, text: str, replied: str) -> None:
                     notify_sanjar = f"Apartment Search active={new_cfg.get('active')} (by @{st['username']})."
                 elif not was_collected and st["details_collected"] and not ans.get("notify_sanjar"):
                     notify_sanjar = f"@{st['username']} gave his family apartment search details: {json.dumps(clean_updates, ensure_ascii=False)}"
-        _apply_flat_action(ans.get("flat_action"), st, replied, reply)
+        await _apply_flat_action(ans.get("flat_action"), st, replied, reply, rows=rows)
         if not notify_sanjar and ans.get("notify_sanjar"):
             notify_sanjar = str(ans["notify_sanjar"]).strip()[:400]
     else:
-        reply = _fallback_reply(text, uid, st)
+        reply = await _fallback_reply(text, uid, st, rows=rows)
 
     _append_history(st, "client", text)
     if reply:

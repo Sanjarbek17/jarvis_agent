@@ -68,6 +68,7 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(aptclient, "DEBOUNCE_SECONDS", 0)
     monkeypatch.setattr(aptclient, "_pending", [])
     monkeypatch.setattr(aptclient, "_running", False)
+    monkeypatch.setattr(aptclient, "_view_cache", {"at": 0.0, "rows": None})
     monkeypatch.setattr(macjobs, "LAUNCH_AGENTS_DIR", tmp_path / "LaunchAgents")
     monkeypatch.setattr(origin, "FILE", tmp_path / "ticket_origin.json")
     monkeypatch.setattr(accounts, "ACCOUNTS_FILE", tmp_path / "agy_accounts.json")
