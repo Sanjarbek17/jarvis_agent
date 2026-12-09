@@ -293,3 +293,13 @@ vm.runInContext(fs.readFileSync({json.dumps(str(app_js))}, 'utf8'), ctx);
 """
     res = subprocess.run([node, "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr + res.stdout
+
+
+def test_web_chat_view_reports_read_to_server():
+    """Ticket 13b96639: opening a chat on the website must POST /read, or the phone and Updates badge never clear."""
+    import pathlib
+    app_js = pathlib.Path(appserver.__file__).resolve().parent.parent / "web" / "app.js"
+    src = app_js.read_text()
+    body = src.split("function reportRead(", 1)[1].split("async function loadMessages", 1)[0]
+    assert "/read`" in body and 'method: "POST"' in body
+    assert "reportRead(chat, msgs);" in src.split("async function loadMessages", 1)[1]
