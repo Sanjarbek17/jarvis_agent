@@ -302,20 +302,55 @@ def load_reads() -> dict[str, float]:
         return {}
 
 
+def _write_reads(reads: dict[str, float]) -> None:
+    READS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = READS.with_suffix(".tmp")
+    tmp.write_text(json.dumps(reads, ensure_ascii=False))
+    os.replace(tmp, READS)
+
+
 def save_read(chat_id: str, ts: float) -> dict[str, float]:
     """Records that chat_id was read up to ts. Prevents notification spam across all of Sanjar's devices."""
     reads = load_reads()
     cur = float(reads.get(chat_id, 0.0))
+    changed = False
     if ts > cur:
         reads[chat_id] = ts
-        READS.parent.mkdir(parents=True, exist_ok=True)
-        tmp = READS.with_suffix(".tmp")
-        tmp.write_text(json.dumps(reads, ensure_ascii=False))
-        os.replace(tmp, READS)
+        changed = True
         chat = load_chat(chat_id)
         if chat and ts > float(chat.get("last_read", 0.0)):
             chat["last_read"] = ts
             save_chat(chat)
+    if chat_id == UPDATES:
+        updates_chat = load_chat(UPDATES)
+        updates_ts = max(float(reads.get(UPDATES, 0.0)), float(updates_chat.get("last_read", 0.0)) if updates_chat else 0.0)
+        if updates_chat and updates_ts > 0.0:
+            latest_by_chat: dict[str, float] = {}
+            for m in updates_chat.get("messages", []):
+                cid = m.get("chat")
+                mts = float(m.get("ts") or 0.0)
+                if m.get("pushed") and cid and cid != UPDATES and mts <= updates_ts:
+                    if mts > latest_by_chat.get(cid, 0.0):
+                        latest_by_chat[cid] = mts
+            for cid, pushed_ts in latest_by_chat.items():
+                target = load_chat(cid)
+                if not target:
+                    continue
+                cur_c = max(float(reads.get(cid, 0.0)), float(target.get("last_read", 0.0)))
+                if pushed_ts <= cur_c:
+                    continue
+                has_unseen_reply = any(
+                    m2.get("role") == "jarvis" and not m2.get("pushed") and cur_c < float(m2.get("ts") or 0.0) <= pushed_ts
+                    for m2 in target.get("messages", [])
+                )
+                if not has_unseen_reply:
+                    reads[cid] = pushed_ts
+                    changed = True
+                    if pushed_ts > float(target.get("last_read", 0.0)):
+                        target["last_read"] = pushed_ts
+                        save_chat(target)
+    if changed:
+        _write_reads(reads)
     return reads
 
 
@@ -749,17 +784,18 @@ def push(text: str, chat_id: str = "", photos=(), files=(), report: dict | None 
         extra["files"] = list(files)
     if report:
         extra["report"] = report
+    now = time.time()
     target = load_chat(chat_id) if chat_id and chat_id != UPDATES else None
     if target:
-        msg = {"role": "jarvis", "text": text[:4000], "ts": time.time(), "pushed": True, **extra}
+        msg = {"role": "jarvis", "text": text[:4000], "ts": now, "pushed": True, **extra}
         target["messages"].append(msg)
-        target["updated"] = msg["ts"]
+        target["updated"] = now
         save_chat(target)
     chat = _updates_chat()
-    msg = {"role": "jarvis", "text": text[:4000], "ts": time.time(), "pushed": True, **extra,
+    msg = {"role": "jarvis", "text": text[:4000], "ts": now, "pushed": True, **extra,
            **({"chat": target["id"], "chat_title": target["title"]} if target else {})}
     chat["messages"] = (chat["messages"] + [msg])[-KEEP_UPDATES:]
-    chat["updated"] = msg["ts"]
+    chat["updated"] = now
     save_chat(chat)
     return msg
 
@@ -831,11 +867,22 @@ def preview(text: str) -> str:
     return "New message. Open the chat to read it." if _SECRETISH.search(text) else text[:300]
 
 
+def _is_update_read(m: dict, updates_read: float, reads: dict[str, float]) -> bool:
+    ts = float(m.get("ts") or 0.0)
+    if ts <= updates_read:
+        return True
+    cid = m.get("chat")
+    return bool(cid and ts <= float(reads.get(cid, 0.0)))
+
+
 def updates_since(after: float, limit: int = 20) -> list[dict]:
     chat = load_chat(UPDATES)
+    if not chat:
+        return []
     reads = load_reads()
-    read_ts = max(float(reads.get(UPDATES, 0.0)), float(chat.get("last_read", 0.0)) if chat else 0.0)
-    items = [m for m in chat["messages"] if m.get("pushed") and m["ts"] > after and m["ts"] > read_ts] if chat else []
+    read_ts = max(float(reads.get(UPDATES, 0.0)), float(chat.get("last_read", 0.0)))
+    items = [m for m in chat["messages"]
+             if m.get("pushed") and m["ts"] > after and not _is_update_read(m, read_ts, reads)]
     return _with_project(items[-limit:])
 
 
@@ -906,7 +953,7 @@ async def messages(req: Request):
         return JSONResponse(await ask(chat, text, images=images, reply_to=body.get("reply_to"),
                                       signed_in=_session_of(req) is not None))
     recent = mark_stale(_for_reader(chat["messages"][-200:], _session_of(req) is not None))
-    if chat["messages"]:
+    if chat["messages"] and req.query_params.get("peek") != "1":
         save_read(chat["id"], chat["messages"][-1]["ts"])
     body = _with_project(recent) if chat["id"] == UPDATES else recent
     resp = JSONResponse(body)
@@ -993,7 +1040,7 @@ async def chat_read(req: Request):
     body = await _json(req)
     ts = float(body.get("ts") or (chat["messages"][-1]["ts"] if chat["messages"] else time.time()))
     reads = save_read(chat["id"], ts)
-    return JSONResponse({"ok": True, "chat": chat["id"], "last_read": reads.get(chat["id"], ts)})
+    return JSONResponse({"ok": True, "chat": chat["id"], "last_read": reads.get(chat["id"], ts), "reads": reads})
 
 
 async def voice(req: Request):
@@ -1112,7 +1159,14 @@ async def notifications(req: Request):
     items = [{**m, "text": preview(m.get("text", ""))} for m in updates_since(after)]
     replies = [{**n, "text": preview(n.get("text", ""))} for n in replies_since(after)]
     reads = load_reads()
-    return JSONResponse({"chat": UPDATES, "title": "Updates from Jarvis", "items": items, "replies": replies, "reads": reads})
+    chat = load_chat(UPDATES)
+    updates_read = max(float(reads.get(UPDATES, 0.0)), float(chat.get("last_read", 0.0)) if chat else 0.0)
+    unseen_updates = sum(
+        1 for m in (chat["messages"] if chat else [])
+        if m.get("pushed") and not _is_update_read(m, updates_read, reads)
+    )
+    return JSONResponse({"chat": UPDATES, "title": "Updates from Jarvis", "items": items, "replies": replies,
+                         "reads": reads, "unseen_updates": unseen_updates})
 
 
 async def _mac_session(req: Request) -> dict | None:
