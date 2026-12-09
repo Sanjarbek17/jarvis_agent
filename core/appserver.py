@@ -436,13 +436,16 @@ def move_chat(chat_id: str, project: str, when_created: bool = False) -> dict | 
 
 def project_chat(project: str, prefer: str = "") -> str:
     """The app chat where news about `project` goes (ticket f4f11c38: asked about Code Learning in General, its
-    ticket messages stayed in General): `prefer` (the chat he asked in) if it's that project's, else the
-    project's latest chat, else a new "<project> updates" chat. General stays with `prefer`."""
+    ticket messages stayed in General): `prefer` (the chat he asked in) unless that's a General chat, else the
+    project's latest chat, else a new "<project> updates" chat. General stays with `prefer`.
+    Only General is redirected: a chat of another project is a conversation of its own (ticket b37349c8: a
+    "Jarvis" ticket asked in a "Jarvis App" chat reported into an unrelated "Jarvis" chat, mid-talk about
+    something else, while the chat he was waiting in never got it)."""
     name = find_project(project)
     if not name or name == GENERAL:
         return prefer
-    asked = load_chat(prefer) if prefer else None
-    if asked and asked["project"] == name:
+    asked = load_chat(prefer) if prefer and prefer != UPDATES else None
+    if asked and asked["project"] != GENERAL:
         return prefer
     latest = chats_of(name)
     return latest[0]["id"] if latest else new_chat(name, f"{name} updates")["id"]

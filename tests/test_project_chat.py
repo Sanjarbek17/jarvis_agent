@@ -124,6 +124,16 @@ def test_asked_in_the_projects_own_chat_stays_there(chats, monkeypatch):
     assert app == [asked["id"]] and telegram == []
 
 
+def test_asked_in_another_projects_chat_stays_there(chats, monkeypatch):
+    """Ticket b37349c8: a Code Learning ticket asked from a Theater chat reported into Code Learning's newest
+    chat, an unrelated conversation, instead of the chat he asked in."""
+    asked = appserver.new_chat("Theater", "where he asked")
+    appserver.new_chat("Code Learning", "unrelated talk")
+    assert appserver.project_chat("Code Learning", asked["id"]) == asked["id"]
+    telegram, app = run_notify(monkeypatch, asked["id"])
+    assert app == [asked["id"]] and telegram == []
+
+
 def test_jarvis_answering_the_ticket_itself_keeps_the_asking_chat(chats, monkeypatch):
     """Ticket 484828da (aet-54): asked in one AI English Teacher chat, Jarvis answered its question itself
     (answer_task with no app header), and the result went to the project's other, newer chat."""
