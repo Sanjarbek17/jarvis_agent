@@ -17,6 +17,7 @@ const ICONS = {
   move: "M3 6a2 2 0 0 1 2-2h4.6a2 2 0 0 1 1.4.6L12.4 6H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm9.3 4.3a1 1 0 0 0 0 1.4l.3.3H8a1 1 0 1 0 0 2h4.6l-.3.3a1 1 0 0 0 1.4 1.4l2-2a1 1 0 0 0 0-1.4l-2-2a1 1 0 0 0-1.4 0z",
   close: "M18.3 5.7a1 1 0 0 0-1.4 0L12 10.6 7.1 5.7a1 1 0 0 0-1.4 1.4l4.9 4.9-4.9 4.9a1 1 0 1 0 1.4 1.4l4.9-4.9 4.9 4.9a1 1 0 0 0 1.4-1.4L13.4 12l4.9-4.9a1 1 0 0 0 0-1.4Z",
   stop: "M6 6h12v12H6z",
+  trash: "M6 7h12v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V7Zm3-4h6l1 1h4v2H4V4h4l1-1Zm1 6v9h2V9h-2Zm4 0v9h2V9h-2Z",
 };
 
 const store = {
@@ -391,9 +392,11 @@ function drawChats(project) {
   const title = document.getElementById("chat-title");
   const named = chats.find(c => c.id === open?.id);
   if (title && named) title.textContent = named.title;
-  const rows = chats.map(c => h("a", { class: `row ${c.id === open?.id ? "on" : ""}`, href: chatLink(project, c.id) },
-    h("span", { class: "grow" }, h("div", { class: "name", text: c.title }), h("div", { class: "about", text: c.last.replace(/\*\*|`/g, "") || "No messages yet" })),
-    h("span", { class: "when", text: ago(c.updated) })));
+  const rows = chats.map(c => h("div", { class: `chat-row ${c.id === open?.id ? "on" : ""}` },
+    h("a", { class: "row", href: chatLink(project, c.id) },
+      h("span", { class: "grow" }, h("div", { class: "name", text: c.title }), h("div", { class: "about", text: c.last.replace(/\*\*|`/g, "") || "No messages yet" })),
+      h("span", { class: "when", text: ago(c.updated) })),
+    h("button", { class: "row-del", type: "button", title: `Delete ${c.title}`, "aria-label": `Delete ${c.title}`, onclick: () => deleteSheet({ id: c.id, project, title: c.title }) }, icon("trash"))));
   const boardRow = project === GENERAL ? null : h("a", { class: `row ${location.hash.startsWith(boardLink(project)) ? "on" : ""}`, href: boardLink(project) },
     h("span", { class: "grow" }, h("div", { class: "name", text: "Board" }), h("div", { class: "about", text: "Tickets for this project" })));
   document.getElementById("chats").replaceChildren(chatsTop(project), h("nav", { class: "list", "aria-label": `Chats in ${project}` }, boardRow,
@@ -422,6 +425,7 @@ function showChat(project, id) {
       h("button", { class: "back", "aria-label": "Back to chats", text: "‹", onclick: () => { location.hash = projectLink(project); } }),
       h("div", { class: "grow" }, h("h2", { id: "chat-title", text: title }), h("div", { class: "sub", text: project })),
       id === UPDATES ? null : h("button", { class: "round", title: "Move to another project", "aria-label": "Move to another project", onclick: () => moveSheet(chat) }, icon("move")),
+      id === UPDATES ? null : h("button", { class: "round", title: "Delete chat", "aria-label": "Delete chat", onclick: () => deleteSheet(chat) }, icon("trash")),
       h("button", { class: "round", title: "Call Jarvis", "aria-label": "Call Jarvis", onclick: () => startCall(chat) }, icon("phone"))),
     h("div", { class: "messages", id: "messages", role: "log", "aria-label": "Messages" },
       h("div", { class: "notice first", text: "Loading…" })),
@@ -460,6 +464,45 @@ function moveSheet(chat) {
   document.addEventListener("keydown", onKey);
   document.body.append(sheet);
   sheet.querySelector(".row")?.focus();
+}
+
+function deleteSheet(chat) {
+  if (!chat || chat.id === UPDATES) return;
+  const title = chat.title || chats.find(c => c.id === chat.id)?.title || document.getElementById("chat-title")?.textContent || "this chat";
+  const close = () => { sheet.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  const confirmBtn = h("button", { class: "btn danger", text: "Delete", onclick: async () => {
+    confirmBtn.disabled = true;
+    try {
+      await api(`/api/chats/${encodeURIComponent(chat.id)}`, { method: "DELETE" });
+      close();
+      waiting.delete(chat.id);
+      thinking.delete(chat.id);
+      drafts.delete(chat.id);
+      if (unreadItems) setUnreadItems(unreadItems.filter(item => item.chat !== chat.id));
+      chats = chats.filter(c => c.id !== chat.id);
+      if (open?.id === chat.id) {
+        open = null;
+        location.hash = projectLink(chat.project);
+      }
+      if (chatsOf === chat.project) drawChats(chat.project);
+      pollProjects();
+      toast("Chat deleted.");
+    } catch (e) {
+      confirmBtn.disabled = false;
+      if (e.status !== 401) toast(e.message);
+    }
+  } });
+  const sheet = h("div", { class: "sheet", role: "dialog", "aria-label": "Delete chat", onclick: e => { if (e.target === sheet) close(); } },
+    h("div", { class: "sheet-box" },
+      h("h2", { text: "Delete chat?" }),
+      h("p", { class: "muted", text: `Delete "${title}" and its messages? This can't be undone.` }),
+      h("div", { class: "actions" },
+        confirmBtn,
+        h("button", { class: "btn", text: "Cancel", onclick: close }))));
+  document.addEventListener("keydown", onKey);
+  document.body.append(sheet);
+  confirmBtn.focus();
 }
 
 /** Jarvis moved the chat while answering: follow it. */

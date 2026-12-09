@@ -355,3 +355,86 @@ def test_website_files_contain_thinking_and_stop_button(tmp_path, monkeypatch):
     assert ".thinking-step" in css
     assert ".thinking-toggle" in css
 
+
+def test_delete_chat_removes_chat_and_cleans_state(tmp_path, monkeypatch):
+    import time
+    from core.brain import Brain
+    from core import answering
+
+    client, auth = _move_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(appserver, "READS", tmp_path / "reads.json")
+    monkeypatch.setattr(appserver, "REPLIES", tmp_path / "replies.json")
+    monkeypatch.setattr(answering, "DIR", tmp_path / "answering")
+    answering.clear()
+
+    c1 = appserver.new_chat("Jarvis", "Delete me")
+    c2 = appserver.new_chat("Jarvis", "Keep me")
+    appserver.save_read(c1["id"], 100.0)
+    appserver.note_reply(c1, {"text": "answer 1", "ts": 101.0})
+    appserver.note_reply(c2, {"text": "answer 2", "ts": 102.0})
+
+    mock_brain = Brain("chat")
+    mock_brain.was_stopped = False
+    appserver._brains[c1["id"]] = (mock_brain, time.monotonic())
+    appserver._thinking[c1["id"]] = {"started": time.time(), "step": "working", "steps": []}
+
+    assert client.delete(f"/api/chats/{c1['id']}").status_code == 401
+    res = client.delete(f"/api/chats/{c1['id']}", headers=auth)
+    assert res.status_code == 200 and res.json() == {"ok": True, "id": c1["id"]}
+    assert appserver.load_chat(c1["id"]) is None
+    assert [c["id"] for c in appserver.chats_of("Jarvis")] == [c2["id"]]
+    assert mock_brain.was_stopped is True
+    assert c1["id"] not in appserver._brains
+    assert c1["id"] not in appserver._thinking
+    assert c1["id"] not in appserver.load_reads()
+    assert [n["chat"] for n in json.loads(appserver.REPLIES.read_text())] == [c2["id"]]
+
+    assert client.delete(f"/api/chats/{c1['id']}", headers=auth).status_code == 404
+    assert client.delete("/api/chats/missing", headers=auth).status_code == 404
+    appserver.push("news")
+    assert client.delete(f"/api/chats/{appserver.UPDATES}", headers=auth).status_code == 400
+    assert appserver.load_chat(appserver.UPDATES) is not None
+
+
+def test_delete_chat_preserves_covered_updates_read_and_does_not_resurrect(tmp_path, monkeypatch):
+    client, auth = _move_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(appserver, "READS", tmp_path / "reads.json")
+    monkeypatch.setattr(appserver, "REPLIES", tmp_path / "replies.json")
+
+    chat = appserver.new_chat("Jarvis", "Pushed chat")
+    pushed = appserver.push("Ticket finished", chat["id"])
+    appserver.save_read(chat["id"], pushed["ts"])
+
+    assert client.delete(f"/api/chats/{chat['id']}", headers=auth).status_code == 200
+    assert appserver.updates_since(0) == []
+    assert chat["id"] in appserver.load_reads()
+
+    # If a brain finishes replying after the chat was deleted, ask() does not recreate the file
+    chat2 = appserver.new_chat("Jarvis", "In flight")
+
+    class DeletingBrain:
+        session_id = "s1"
+
+        async def reply(self, prompt, on_step=None):
+            appserver.delete_chat(chat2["id"])
+            return "late reply"
+
+    monkeypatch.setattr(appserver, "_brains", {})
+    monkeypatch.setattr(appserver, "_brain", lambda c: DeletingBrain())
+    out = asyncio.run(appserver.ask(chat2, "hello"))
+    assert out["text"] == "(deleted)"
+    assert appserver.load_chat(chat2["id"]) is None
+    assert chat2["id"] not in appserver._brains
+
+
+def test_website_files_contain_delete_chat_ui(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    js = client.get("/app.js").text
+    assert "deleteSheet" in js
+    assert 'method: "DELETE"' in js
+    assert "Delete chat" in js
+
+    css = client.get("/style.css").text
+    assert ".chat-row" in css
+    assert ".row-del" in css
+
