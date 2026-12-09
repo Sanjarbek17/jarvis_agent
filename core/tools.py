@@ -225,7 +225,8 @@ def make_server(source: str) -> MCPServer:
         Sanjar actually said. on_mac=True: only the Mac can do it (an APK signed with the key that
         stays on the Mac, Xcode, the real Mac, his Chrome logins) though the project's tickets run on a
         server; it then waits for the Mac instead of running elsewhere. For a ticket that already
-        exists on the board, use queue_ticket."""
+        exists on the board, use queue_ticket. If he's saying more about a ticket already filed
+        (a clarification, correction, "no, I mean..."), use add_to_ticket instead."""
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
         if why := project_stopped(project):
@@ -261,6 +262,41 @@ def make_server(source: str) -> MCPServer:
         await board.update(t, jarvis="Queued", note=f"queued from {origin.label(o, source)}")
         origin.set(t.ref, o)
         return f"Queued {t.ref}" + (" for the Mac" if on_mac else "") + f": {t.title}" + _followed(o, project)
+
+    @server.tool()
+    async def add_to_ticket(project: str, ticket: str, my_words: str, context: str = "", ctx: Context = None) -> str:
+        """Add what Sanjar says about a ticket that's already filed (a clarification, correction, more
+        detail, "no, I mean...") to that ticket instead of filing a second one for the same thing.
+        ticket: its ref (e.g. the one add_task gave you) or words from its title. my_words: what he said.
+        context: your short note on what it changes, if his words alone aren't clear. Works in any state:
+        Queued -> the worker reads it when it starts; Working -> the running worker gets it as soon as its
+        current turn ends and carries on with it; Needs me / Done / Failed -> it's queued again with his words."""
+        from . import runner as r
+        if project not in board.boards():
+            return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
+        found = await board.find_open(project, ticket)
+        if not found and (t := await board.find_any(ticket.strip().lower())) and t.project == project:
+            found = [t]
+        if len(found) != 1:
+            return (f"{len(found)} tickets match {ticket!r}" +
+                    ("".join(f"\n- {t.ref} {t.title}" for t in found[:10]) if found else ". Try other words or its ref."))
+        t = found[0]
+        o = origin.from_ctx(ctx)
+        text = f"Sanjar added ({origin.label(o, source)}): {my_words}" + (f" (Context: {context})" if context else "")
+        await board.append_log(t.page_id, [text])
+        origin.set(t.ref, o)
+        if t.ref in hooks.runner.current or t.jarvis == "Working":   # Working: maybe a worker being adopted
+            r.add_to_ticket(t.ref, text)
+            return f"Added to {t.ref} ({t.title}); its worker is running and gets it when its current turn ends."
+        if t.jarvis == "Queued":
+            return f"Added to {t.ref} ({t.title}); it's queued and its worker will read it when it starts."
+        if t.jarvis in ("Needs me", "Done", "Failed"):
+            if why := project_stopped(t.project):
+                return f"Added to {t.ref}, but {t.project} is stopped ({why}), so it isn't queued again."
+            await board.update(t, jarvis="Queued", note=f"queued again with Sanjar's addition: {my_words}"[:1900])
+            return f"Added to {t.ref} ({t.title}) and queued it again with his words" + _followed(o, t.project)
+        return (f"Added to {t.ref} ({t.title}). It isn't with Jarvis (Status {t.status or '?'}); "
+                "queue_ticket it if he wants it worked on.")
 
     @server.tool()
     async def move_chat(project: str, when_created: bool = False, ctx: Context = None) -> str:
