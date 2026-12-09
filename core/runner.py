@@ -115,6 +115,9 @@ HEARTBEAT = STATE / "runner_heartbeat"        # touched every runner loop; scrip
 RESTART_PENDING = VAR / "restart_pending"   # restart_when_idle.sh is waiting: start no new workers
 REQUEUE_AFTER = STATE / "requeue_after.json"   # {"ref": [refs]}: queue those again once "ref" has started
 AUTO_ANSWERS = STATE / "auto_answers.json"   # ticket ref -> how many questions Jarvis answered itself
+# Sanjar's clarifications to a ticket whose worker is already running (ticket 17b03909): its prompt was built
+# before them, so the runner hands them over when the worker's turn ends, in the same session.
+ADDED = STATE / "added_to_tickets.json"     # ref -> [his added words, oldest first]
 STUCK_TOLD = STATE / "stuck_told.json"   # ticket ref -> when Sanjar was last told it's stuck
 # A failure whose cause passes by itself (ticket 01bca363: a failed ticket sat on the board for hours because
 # only the chat brain could re-queue it, and it may just say nothing): queued again by the runner itself,
@@ -201,6 +204,30 @@ def _load_json(path: Path) -> dict:
 def from_sanjar(ref: str) -> bool:
     """Did Sanjar ask for this ticket himself? Then its failures are never kept from him."""
     return ref in _load_json(FROM_SANJAR)
+
+
+def add_to_ticket(ref: str, text: str) -> None:
+    """Keep his addition for the running worker of `ref` (see ADDED)."""
+    added = _load_json(ADDED)
+    added.setdefault(ref, []).append(text)
+    ADDED.write_text(json.dumps(added))
+
+
+def take_added(ref: str) -> list[str]:
+    """His additions for `ref` not yet given to its worker; they count as given from now on."""
+    added = _load_json(ADDED)
+    got = added.pop(ref, [])
+    if got:
+        ADDED.write_text(json.dumps(added))
+    return got
+
+
+def added_prompt(added: list[str]) -> str:
+    return ("While you were working on this ticket, Sanjar added to it (it's also at the bottom of the ticket's "
+            "log):\n" + "\n".join(f"- {a}" for a in added) +
+            "\n\nThis is more about the same ticket, not a new one. Check your work against it and change what "
+            "it needs (merging into dev again as the rules say), then give a new final summary covering the "
+            "whole ticket.")
 
 
 def _mark_from_sanjar(card: Ticket) -> None:
@@ -1344,6 +1371,8 @@ class Runner:
             return cmd
 
         result, is_error, last_push, pending = "", False, 0.0, []
+        if not adopt:
+            take_added(card.ref)        # a fresh start reads the whole ticket, his additions in its log too
         prompt = _worker_prompt(card, shots)
         if is_remote:
             prompt += _mac_worker_note(card) if host == "mac" else _remote_worker_note(card, host)
@@ -1569,6 +1598,14 @@ class Runner:
                         continue
                     if sw.earliest_reset:
                         paused = sw.earliest_reset
+                if (result and not is_error and not paused and rc >= 0 and card.ref not in self.stop_reasons
+                        and (added := take_added(card.ref))):
+                    # he added to the ticket while it ran: carry on in the same session with his words
+                    attempt += 1
+                    log.info("%s: %d addition(s) from Sanjar arrived while it worked, continuing", card.ref, len(added))
+                    await self._push_steps(card, ["continuing with what Sanjar added while it worked"])
+                    prompt, result = added_prompt(added), ""
+                    continue
                 if handle.ended_late and result:   # it had finished: don't resume it for its leftover watcher
                     log.info("%s: finished, but background work was still running %d min later: stopped it (%s)",
                              card.ref, BG_AFTER_RESULT // 60, "; ".join(unfinished[:6]))

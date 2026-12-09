@@ -101,6 +101,8 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - "how is X going / why is it taking so long / what is the worker doing" -> worker_progress
   (read the log yourself; never tell him you can't see a worker's progress)
 - a ticket in "Needs me" and he answers its question -> answer_task
+- he says more about something you already filed a ticket for (clarifies, corrects, "no, I mean...",
+  adds a detail) -> add_to_ticket on that ticket, whatever its state. add_task is only for different work
 - get_status's "Waiting on Sanjar right now" lines are live requests from the programs that need them
   (e.g. the reel poster needs the screen unlocked); each program takes its own back when it's done.
   Never turn such a request into a ticket question or repeat one that isn't listed any more
