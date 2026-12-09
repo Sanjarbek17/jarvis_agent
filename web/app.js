@@ -30,7 +30,19 @@ let projects = [];
 let chats = [];            // the chats of the project on screen
 let chatsOf = null;
 let open = null;           // the chat on screen: {id, project, msgs, key, found}
-let unread = Number(store.get("jarvis.unread")) || 0;
+function loadUnreadItems() {
+  try {
+    const raw = store.get("jarvis.unread_items");
+    if (raw != null) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return arr.filter(x => x && typeof x.ts === "number");
+    }
+  } catch { /* ignore broken storage */ }
+  return null;
+}
+
+let unreadItems = loadUnreadItems();
+let unread = unreadItems ? unreadItems.length : (Number(store.get("jarvis.unread")) || 0);
 let workers = null;
 let ticks = 0;
 let timer = null;
@@ -421,6 +433,7 @@ function showChat(project, id) {
   });
   document.getElementById("composer-text")?.focus();
   if (id === UPDATES) clearUnread();
+  else pruneUnread();
   drawChatsIfOpen();
   loadMessages(chat);
 }
@@ -465,10 +478,35 @@ function drawChatsIfOpen() {
   if (chats.length) drawChats(chatsOf);
 }
 
+function setUnreadItems(next) {
+  unreadItems = next;
+  unread = unreadItems.length;
+  store.set("jarvis.unread_items", JSON.stringify(unreadItems));
+  store.set("jarvis.unread", String(unread));
+  renderSideKeepingScroll();
+}
+
 function clearUnread() {
-  unread = 0;
-  store.set("jarvis.unread", "0");
-  renderSide();
+  setUnreadItems([]);
+}
+
+function pruneUnread(reads = {}) {
+  if (!unreadItems) return false;
+  const updatesRead = Number(reads[UPDATES] || 0);
+  const next = unreadItems.filter(item => {
+    if (open?.id === UPDATES) return false;
+    if (item.ts <= updatesRead) return false;
+    if (item.chat) {
+      if (open?.id === item.chat) return false;
+      if (item.ts <= Number(reads[item.chat] || 0)) return false;
+    }
+    return true;
+  });
+  if (next.length !== unreadItems.length || unread !== next.length) {
+    setUnreadItems(next);
+    return true;
+  }
+  return false;
 }
 
 async function loadMessages(chat) {
@@ -480,6 +518,12 @@ async function loadMessages(chat) {
     chat.msgs = msgs;
     chat.found = true;
     offline(false);
+    if (chat.id === UPDATES) {
+      if (unread) clearUnread();
+    } else if (msgs.length) {
+      pruneUnread({ [chat.id]: msgs[msgs.length - 1].ts });
+      if (unreadItems === null && unread > 0) pollNews();
+    }
 
     const isAnswering = res.headers.get("X-Jarvis-Answering") === "true";
     const headerStep = res.headers.get("X-Jarvis-Step");
@@ -1722,7 +1766,22 @@ async function pollNews() {
   let after = Number(store.get("jarvis.after"));
   try {
     const res = await api(`/api/notifications?after=${after || 0}`);
-    const items = res.items;
+    const items = res.items || [];
+    const reads = res.reads || {};
+    const replies = res.replies || [];
+    if (unreadItems === null) {
+      const serverUnseen = typeof res.unseen_updates === "number" ? res.unseen_updates : unread;
+      if (!unread || serverUnseen === 0 || (after && Number(reads[UPDATES] || 0) >= after)) {
+        setUnreadItems([]);
+      } else if (serverUnseen < unread) {
+        unread = serverUnseen;
+        store.set("jarvis.unread", String(unread));
+        renderSideKeepingScroll();
+      }
+    } else {
+      pruneUnread(reads);
+    }
+    if (open && replies.some(r => r.chat === open.id)) loadMessages(open);
     if (!items.length) {
       if (!after) store.set("jarvis.after", String(Date.now() / 1000));
       return;
@@ -1732,10 +1791,18 @@ async function pollNews() {
     if (open && (open.id === UPDATES || items.some(i => i.chat === open.id))) loadMessages(open);
     if (items.some(i => i.chat_project === chatsOf)) renderChats(chatsOf);
     if (open?.id === UPDATES) return;
-    const fresh = items.filter(i => i.chat !== open?.id);
-    unread += fresh.length;
-    store.set("jarvis.unread", String(unread));
-    renderSideKeepingScroll();
+    const fresh = items.filter(i => {
+      if (i.chat === open?.id) return false;
+      if (i.ts <= Number(reads[UPDATES] || 0)) return false;
+      if (i.chat && i.ts <= Number(reads[i.chat] || 0)) return false;
+      return true;
+    });
+    if (!fresh.length) return;
+    const existing = new Set((unreadItems || []).map(x => x.ts));
+    const added = fresh.filter(i => !existing.has(i.ts)).map(i => ({ ts: i.ts, chat: i.chat || "" }));
+    if (added.length) {
+      setUnreadItems([...(unreadItems || []), ...added]);
+    }
     fresh.slice(-3).forEach(newsToast);
   } catch { /* the next check tries again */ }
 }
@@ -1746,11 +1813,6 @@ function newsToast(item) {
   const text = (item.text || "Jarvis sent an image").replace(/\*\*|`/g, "").slice(0, 140);
   toast(inChat ? `${item.chat_title}: ${text}` : text, () => {
     location.hash = inChat ? chatLink(item.chat_project, item.chat) : chatLink(GENERAL, UPDATES);
-    if (inChat) {
-      unread = Math.max(0, unread - 1);
-      store.set("jarvis.unread", String(unread));
-      renderSideKeepingScroll();
-    }
   });
 }
 
@@ -1771,5 +1833,11 @@ function tick() {
 }
 
 window.addEventListener("hashchange", () => { if (session) route(); });
+document.addEventListener("visibilitychange", () => {
+  if (session && !document.hidden) {
+    pollNews();
+    if (open) loadMessages(open);
+  }
+});
 if (session) showApp();
 else showLogin();
