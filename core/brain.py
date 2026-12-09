@@ -314,6 +314,7 @@ BRAIN_MODEL = CLAUDE_BRAIN_MODEL     # Opus: Sanjar wants Jarvis itself on the s
 PORTS = {"call": TOOLS_PORT, "chat": TOOLS_PORT + 1, "guest": TOOLS_PORT + 2, "group": TOOLS_PORT + 3}
 MAX_BRAIN_CONTEXT_TOKENS = int(os.environ.get("JARVIS_MAX_BRAIN_TOKENS", "60000"))
 MAX_BRAIN_TURNS = int(os.environ.get("JARVIS_MAX_BRAIN_TURNS", "24"))
+CARRYOVER_TURNS = 6   # turns carried into a fresh session
 MAX_BRAIN_AGE = float(os.environ.get("JARVIS_MAX_BRAIN_AGE", str(6 * 3600)))
 # .env files were blocked until 2026-11-04; Sanjar's standing rule now lets Jarvis read them to find
 # ids/tokens/configs before asking him (never repeating the values). The pattern is kept for reference:
@@ -369,8 +370,55 @@ def _step_text(block: dict) -> str:
     return name.removeprefix("mcp__jarvis__").removeprefix("mcp__").replace("__", " ")
 
 
+def _call_context_tokens(event: dict) -> int:
+    """How big the conversation is, from one Claude API call's usage: the prompt it read
+    (input + cache writes + cache reads) plus what it wrote, which is what the next call reads.
+    Only per-call events count ("assistant" messages and the stream's message_start). The
+    "result" event's usage is the SUM over every API call of the turn (each tool round-trip
+    re-reads the whole prompt), so a 30k conversation with five tool calls reported ~150k there
+    and rotated the session after a single turn (ticket 9a6e919a)."""
+    usage = None
+    if event.get("type") == "assistant" and isinstance(event.get("message"), dict):
+        usage = event["message"].get("usage")
+    elif event.get("type") == "stream_event" and isinstance(event.get("event"), dict):
+        ev = event["event"]
+        if ev.get("type") == "message_start" and isinstance(ev.get("message"), dict):
+            usage = ev["message"].get("usage")
+    if not isinstance(usage, dict):
+        return 0
+    return (
+        int(usage.get("input_tokens") or 0)
+        + int(usage.get("cache_creation_input_tokens") or 0)
+        + int(usage.get("cache_read_input_tokens") or 0)
+        + int(usage.get("output_tokens") or 0)
+    )
+
+
+READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "view_file", "read_file", "grep_search", "find_by_name",
+                   "TodoWrite", "search_web", "WebSearch"}
+
+
+def _action_text(block: dict) -> str:
+    """One short line for a tool call that did something (filed a ticket, sent a message...),
+    kept so a fresh session knows it was already done. Lookups return ""."""
+    info = block.get("tool_info") or {}
+    name = block.get("name", "") or block.get("tool_name", "") or info.get("name", "")
+    args = block.get("input") or block.get("tool_args") or info.get("parameters") or info.get("args") or {}
+    if not name or name in READ_ONLY_TOOLS:
+        return ""
+    short = name.removeprefix("mcp__jarvis__").removeprefix("mcp__")
+    if short.startswith(("recall", "list_", "get_", "show_", "search", "find_", "read_")):
+        return ""
+    try:
+        arg_txt = json.dumps(args, ensure_ascii=False) if args else ""
+    except (TypeError, ValueError):
+        arg_txt = str(args)
+    arg_txt = " ".join(arg_txt.split())
+    return f"{short}({arg_txt[:240]}{'…' if len(arg_txt) > 240 else ''})"
+
+
 def _extract_usage_tokens(event: dict) -> int:
-    """Return latest reported context/token count from a Claude or Antigravity stream event."""
+    """Return latest reported context/token count from an Antigravity stream event."""
     msg = event.get("message")
     msg_dict = msg if isinstance(msg, dict) else {}
     res = event.get("result")
@@ -423,7 +471,8 @@ class Brain:
         self.session_turns = 0
         self.session_context_tokens = 0
         self.session_started_at = 0.0
-        self.recent_turns: list[tuple[str, str]] = []
+        self.recent_turns: list[tuple[str, str, list[str]]] = []   # (his message, reply, actions taken)
+        self.turn_actions: list[str] = []
         self.injected_memory_ids: set[str] = set()
 
     def _engine(self) -> str:
@@ -444,14 +493,22 @@ class Brain:
     def _rotation_carryover(self) -> str:
         if not self.recent_turns:
             return ""
-        rows = [
-            f"- Sanjar: {' '.join(s.split())[:180]}\n  Jarvis: {' '.join(r.split())[:220]}"
-            for s, r in self.recent_turns[-3:]
-        ]
+        def clip(t: str, n: int) -> str:
+            t = " ".join(t.split())
+            return t if len(t) <= n else t[:n] + "…"
+
+        rows = []
+        for s, r, acts in self.recent_turns[-CARRYOVER_TURNS:]:
+            row = f"- Sanjar: {clip(s, 500)}\n  Jarvis: {clip(r, 700)}"
+            if acts:
+                row += "\n  Already done in that turn: " + "; ".join(acts[:6])
+            rows.append(row)
         return (
-            "[RECENT CONTEXT — rotated to a fresh session to keep token usage lean; latest turns:]\n"
+            "[RECENT CONTEXT — this conversation continues in a fresh session (the old one got long). "
+            "Latest turns, oldest first. Anything listed as already done (tickets filed, messages sent) "
+            "IS done: don't do it again, refer to it.]\n"
             + "\n".join(rows)
-            + "\n\n"
+            + "\n[END RECENT CONTEXT]\n\n"
         )
 
     def _reset_session_metrics(self) -> None:
@@ -534,12 +591,14 @@ class Brain:
                     text = await memory.context_for(said, seen_ids=self.injected_memory_ids) + text
                 except TypeError:
                     text = await memory.context_for(said) + text
+        self.turn_actions = []
         async for chunk in self._ask(text, on_step=on_step):
             out.append(chunk)
             yield chunk
         reply_text = "".join(out)
         if self.mode == "chat" and said.strip() and reply_text.strip():
-            self.recent_turns = [*self.recent_turns[-2:], (said, reply_text)]
+            self.recent_turns = [*self.recent_turns[-(CARRYOVER_TURNS - 1):],
+                                 (said, reply_text, list(self.turn_actions))]
         if remembers and not said.startswith(("[DAILY SUMMARY]", "[WORKER REPORT", "[SELF-CHECK]")):
             asyncio.create_task(memory.log_exchange(self.mode, said, reply_text))
 
@@ -596,6 +655,7 @@ class Brain:
                     await self.start()
                 had_session = bool(self.session_id)
                 got_output = False
+                counted = False
                 missing_session = False
                 limit_hit_err = ""
                 with origin.active(self.origin):
@@ -637,6 +697,8 @@ class Brain:
                                     yield delta
                                 elif step.get("step_type") in ("tool", "tool_call"):
                                     got_output = True
+                                    if act := _action_text(step):
+                                        self.turn_actions.append(act)
                                     yield "\n"
                                     if on_step:
                                         txt = _step_text(step)
@@ -671,8 +733,9 @@ class Brain:
                         self.session_id = event.get("session_id") or self.session_id
                         if self.session_id:
                             self.engine_sessions[self.running_engine] = self.session_id
-                        if tok := _extract_usage_tokens(event):
-                            self.session_context_tokens = max(self.session_context_tokens, tok)
+                        if tok := _call_context_tokens(event):
+                            self.session_context_tokens = tok
+                            counted = True
                         kind = event.get("type")
                         if kind == "stream_event":
                             delta = event["event"].get("delta", {})
@@ -683,6 +746,7 @@ class Brain:
                             tools = [b for b in event["message"].get("content", []) if b.get("type") == "tool_use"]
                             if tools:
                                 got_output = True
+                                self.turn_actions.extend(a for b in tools if (a := _action_text(b)))
                                 yield "\n"
                                 if on_step:
                                     for b in tools:
@@ -699,7 +763,7 @@ class Brain:
                             if event.get("is_error"):
                                 log.error("brain error: %s", err_txt)
                             self.session_turns += 1
-                            if _extract_usage_tokens(event) == 0:
+                            if not counted:   # no per-call usage seen: estimate this turn's growth
                                 self.session_context_tokens += max(200, len(text) // 4 + 400)
                             return
                 if limit_hit_err:
@@ -742,6 +806,8 @@ class Brain:
                     self.session_id = ""
                     self.engine_sessions.pop(self.running_engine, None)
                     self._reset_session_metrics()
+                    if self.mode == "chat":
+                        text = self._rotation_carryover() + text
                     attempt += 1
                     continue
                 if self.was_stopped:
