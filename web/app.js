@@ -555,6 +555,15 @@ function pruneUnread(reads = {}, unseenTs = null) {
   return false;
 }
 
+/** Tell the server this chat was read up to its newest message, so the phone and the Updates badge clear too. */
+function reportRead(chat, msgs) {
+  const ts = msgs.length ? Number(msgs[msgs.length - 1].ts) : 0;
+  if (!ts || ts <= (chat.reportedRead || 0)) return;
+  chat.reportedRead = ts;
+  api(`/api/chats/${encodeURIComponent(chat.id)}/read`, { method: "POST", json: { ts } })
+    .catch(() => { if (chat.reportedRead === ts) chat.reportedRead = 0; });
+}
+
 async function loadMessages(chat) {
   try {
     const res = await request(`/api/chats/${encodeURIComponent(chat.id)}/messages`);
@@ -564,6 +573,7 @@ async function loadMessages(chat) {
     chat.msgs = msgs;
     chat.found = true;
     offline(false);
+    reportRead(chat, msgs);
     if (chat.id === UPDATES) {
       if (unread) clearUnread();
     } else if (msgs.length) {
