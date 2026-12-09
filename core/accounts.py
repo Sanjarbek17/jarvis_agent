@@ -39,6 +39,7 @@ LINUX_TOKEN_PATHS: list[Path] = [
 ]
 
 DEFAULT_COOLDOWN = 30 * 60
+FIVE_HOURS = 5 * 3600
 PROBE_TIMEOUT = 20.0
 
 LIMIT_TEXT = re.compile(
@@ -705,8 +706,23 @@ def _record_quota(store: dict, email: str, quota: dict, now: float | None = None
     acct["quota_checked_at"] = now
 
 
-def _quota_exhausted(quota: dict | None, now: float | None = None) -> tuple[bool, float, str]:
-    """Return (exhausted, resets_at, reason) from parsed `usagewatch` Gemini quota dict."""
+def _hit_this_window(acct: dict | None, quota: dict | None, now: float) -> bool:
+    """`acct` was refused for its limit in the 5-hour window `quota` still reports (it hasn't reset since)."""
+    set_at = float((acct or {}).get("limit_set_at") or 0.0)
+    r5 = float(((quota or {}).get("gemini_5h") or {}).get("resets_at") or 0.0)
+    return bool(set_at) and r5 > now and set_at > r5 - FIVE_HOURS
+
+
+def _quota_exhausted(
+    quota: dict | None, now: float | None = None, after_hit: bool = False,
+) -> tuple[bool, float, str]:
+    """Return (exhausted, resets_at, reason) from parsed `usagewatch` Gemini quota dict.
+
+    after_hit: the account was already refused in this window. Its 5-hour bucket then refills a
+    trickle (~1%) well before the reset time, which the next request uses up again, so it only
+    counts as available again once it's back to GEMINI_RESUME_AT (ticket afbdc95d)."""
+    from .usagewatch import GEMINI_RESUME_AT
+
     if not quota:
         return False, 0.0, ""
     now = time.time() if now is None else now
@@ -719,6 +735,10 @@ def _quota_exhausted(quota: dict | None, now: float | None = None) -> tuple[bool
     if g5 and (g5.get("status") == "rejected" or (g5.get("remaining") is not None and float(g5["remaining"]) <= 0.0)):
         r5 = float(g5.get("resets_at") or 0.0)
         return True, r5 or (now + DEFAULT_COOLDOWN), "5h"
+    if after_hit and g5 and g5.get("remaining") is not None and float(g5["remaining"]) < GEMINI_RESUME_AT:
+        r5 = float(g5.get("resets_at") or 0.0)
+        if r5 > now:
+            return True, r5, "5h"
     return False, 0.0, ""
 
 
@@ -932,6 +952,33 @@ def _reset_usagewatch(email: str, quota: dict | None) -> None:
         usagewatch.reset_for_account_switch(email, quota)
 
 
+async def _real_reset(store: dict, email: str, cur: str, now: float) -> float:
+    """When `email`'s quota really comes back, for a limit hit reported without a reset time
+    (chat, auto-answer, memory...). 0.0 if unknown.
+
+    Without it the account only got DEFAULT_COOLDOWN (30 min): then it looked free again, the
+    trickle its bucket had refilled let Jarvis switch back to it, the next request was refused,
+    and engine/account flipped every ~30 min until the real reset (ticket 1dbdf53e)."""
+    acct = store.get("accounts", {}).get(email) or {}
+    if email == cur:                     # its credential is the one in use: ask agy for the live quota
+        quota = await probe_current_quota()
+        if quota:
+            _record_quota(store, email, quota, now=now)
+            exhausted, q_reset, _ = _quota_exhausted(quota, now=now, after_hit=True)
+            if exhausted and q_reset > now:
+                return q_reset
+    r5 = float(acct.get("quota_5h_resets_at") or 0.0)
+    rem = acct.get("quota_5h_remaining")
+    if r5 > now and (rem is None or float(rem) < _resume_at()):
+        return r5                        # its last reading: this window is still used up
+    return 0.0
+
+
+def _resume_at() -> float:
+    from .usagewatch import GEMINI_RESUME_AT
+    return GEMINI_RESUME_AT
+
+
 async def handle_usage_limit(
     failed_email: str = "",
     resets_at: float = 0.0,
@@ -953,6 +1000,8 @@ async def handle_usage_limit(
         cur = _norm_email(store.get("active_email"))
         target = _norm_email(failed_email) or cur
         cooldown_until = float(resets_at or 0.0)
+        if cooldown_until <= now and target and target in accounts:
+            cooldown_until = await _real_reset(store, target, cur, now)
         if cooldown_until <= now:
             cooldown_until = now + DEFAULT_COOLDOWN
 
@@ -985,7 +1034,7 @@ async def handle_usage_limit(
             quota = await probe_current_quota()
             if quota:
                 _record_quota(store, c_email, quota, now=now)
-                exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now)
+                exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now, after_hit=_hit_this_window(cand, quota, now))
                 if exhausted:
                     cand["limited_until"] = q_reset
                     cand["limit_set_at"] = now
@@ -1113,7 +1162,7 @@ async def check_available_after_limit(probe_early: bool = False) -> SwitchResult
                 quota = await probe_current_quota()
                 if quota:
                     _record_quota(store, c_email, quota, now=now)
-                    exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now)
+                    exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now, after_hit=_hit_this_window(cand, quota, now))
                     if exhausted:
                         cand["limited_until"] = q_reset
                         cand["limit_set_at"] = now
@@ -1151,7 +1200,7 @@ async def check_available_after_limit(probe_early: bool = False) -> SwitchResult
                     quota = await probe_current_quota()
                     if quota:
                         _record_quota(store, cur, quota, now=now)
-                        exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now)
+                        exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now, after_hit=_hit_this_window(cur_acct, quota, now))
                         if not exhausted:
                             sw_ts = time.time()
                             cur_acct["limited_until"] = 0.0
@@ -1283,7 +1332,7 @@ async def switch_engine(target: str = "") -> EngineSwitchResult:
                     quota = await probe_current_quota()
                     if quota:
                         _record_quota(store, cur_email, quota, now=now)
-                        exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now)
+                        exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now, after_hit=_hit_this_window(cur_acct, quota, now))
                         if not exhausted:
                             cur_acct["limited_until"] = 0.0
                             cur_acct["limit_reason"] = ""
@@ -1311,7 +1360,7 @@ async def switch_engine(target: str = "") -> EngineSwitchResult:
                         cq = await probe_current_quota()
                         if cq:
                             _record_quota(store, cand["email"], cq, now=now)
-                            exh, qr, qrs = _quota_exhausted(cq, now=now)
+                            exh, qr, qrs = _quota_exhausted(cq, now=now, after_hit=_hit_this_window(cand, cq, now))
                             if exh:
                                 cand["limited_until"] = qr
                                 cand["limit_set_at"] = now
@@ -1395,7 +1444,7 @@ async def switch_to_account(email: str = "") -> SwitchResult:
         exhausted = False
         if quota:
             _record_quota(store, target, quota, now=sw_ts)
-            exhausted, q_reset, q_reason = _quota_exhausted(quota, now=sw_ts)
+            exhausted, q_reset, q_reason = _quota_exhausted(quota, now=sw_ts, after_hit=_hit_this_window(acct, quota, sw_ts))
             if exhausted:
                 acct["limited_until"] = q_reset
                 acct["limit_set_at"] = sw_ts

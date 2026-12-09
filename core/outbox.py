@@ -128,7 +128,7 @@ def _is_backup_or_alert(note: dict) -> bool:
 
 def suppressed_for_stopped_project(note: dict, projects_file: Path | None = None) -> tuple[str, str] | None:
     """Return (project_name, reason) if this outbox note belongs to a stopped project and must not be sent."""
-    if note.get("delete_key") and not note.get("text") and not note.get("file"):
+    if note.get("delete_key") and not note.get("text") and not note.get("file") and not note.get("files"):
         return None
     proj = str(note.get("project") or "").strip()
     if proj:
@@ -154,7 +154,7 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
          delete_key: str = "", document: bool = False, whoami: bool = False, accept_login: bytes = b"",
          wait: float = 120, app: bool = False, chat: str = "", announce: dict | None = None,
          spambot: bool = False, to: int | str = 0, project: str = "", kind: str = "",
-         flat: dict | None = None) -> dict:
+         flat: dict | None = None, files: list[str | Path] | tuple[str | Path, ...] = ()) -> dict:
     """Queue a message for Jarvis to send to Sanjar (or another recipient) and wait for the result.
     to: recipient (user ID, chat ID, or username); defaults to 0 (sends to Sanjar/owner_id).
     key: name this message; a later message with the same key replaces it (old one deleted).
@@ -165,11 +165,18 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
     announce: {"chat", "text", "file"} - one post in an approved group (core/announce.py); spambot: ask @SpamBot.
     project/kind: optional project and job kind (e.g. "backup", "backup_alert"); stopped projects are suppressed.
     flat: optional flat metadata dict (key, link, place) for client media reply tracking.
+    files: optional sequence of file paths to send together as one grouped album.
     Returns {"ok": bool, ...}."""
-    note = {"text": text, "file": str(Path(file).resolve()) if file else "", "caption": caption,
+    file_list = [str(Path(f).resolve()) for f in (files or ()) if f]
+    resolved_file = str(Path(file).resolve()) if file else ""
+    if resolved_file and file_list and resolved_file not in file_list:
+        file_list = [resolved_file, *file_list]
+    note = {"text": text, "file": "" if file_list else resolved_file, "caption": caption,
             "key": key, "delete_key": delete_key, "document": document, "whoami": whoami,
             "accept_login": base64.b64encode(accept_login).decode(), "app": app, "chat": chat,
             "announce": announce, "spambot": spambot, "to": to}
+    if file_list:
+        note["files"] = file_list
     if project:
         note["project"] = project
     if kind:
@@ -223,14 +230,20 @@ def _send_there(url: str, note: dict, wait: float) -> dict:
     from . import relay
     body: dict = {"note": dict(note), "files": {}}
     paths = {"file": note.get("file") or "", "announce": (note.get("announce") or {}).get("file") or ""}
+    for i, path in enumerate(note.get("files") or ()):
+        if path:
+            paths[f"files:{i}"] = path
+    total_bytes = 0
     for slot, path in paths.items():
         if not path:
             continue
         p = Path(path)
         if not p.is_file():
             return {"ok": False, "error": f"No such file: {p}"}
-        if p.stat().st_size > RELAY_MAX:
-            return {"ok": False, "error": f"{p.name} is {p.stat().st_size // 2**20} MB: too big to pass to the "
+        size = p.stat().st_size
+        total_bytes += size
+        if size > RELAY_MAX or total_bytes > RELAY_MAX:
+            return {"ok": False, "error": f"{p.name} is {size // 2**20} MB: too big to pass to the "
                                          "node running Jarvis (95 MB at most)"}
         body["files"][slot] = {"name": p.name, "b64": base64.b64encode(p.read_bytes()).decode()}
     res = relay.post(url, "/relay/outbox", body, timeout=max(60.0, wait))
@@ -254,15 +267,26 @@ def accept_relayed(body: dict) -> dict:
             for f in old.glob("*"):
                 f.unlink(missing_ok=True)
             old.rmdir()
+    relayed_files: dict[int, str] = {}
     for slot, f in (body.get("files") or {}).items():
         name = Path(str(f.get("name") or "file")).name or "file"
         folder.mkdir(parents=True, exist_ok=True)
+        if slot.startswith("files:"):
+            idx = int(slot.split(":", 1)[1])
+            sub = folder / str(idx)
+            sub.mkdir(parents=True, exist_ok=True)
+            dst = sub / name
+            dst.write_bytes(base64.b64decode(f.get("b64") or ""))
+            relayed_files[idx] = str(dst)
+            continue
         dst = folder / name
         dst.write_bytes(base64.b64decode(f.get("b64") or ""))
         if slot == "file":
             note["file"] = str(dst)
         elif slot == "announce" and isinstance(note.get("announce"), dict):
             note["announce"] = {**note["announce"], "file": str(dst)}
+    if relayed_files:
+        note["files"] = [relayed_files[i] for i in sorted(relayed_files)]
     return {"ok": True, "name": drop(note)}
 
 
@@ -312,14 +336,33 @@ async def run(tg, owner_id: int, on_file=None) -> None:
                     dest = int(raw_to) if str(raw_to).lstrip("-").isdigit() else raw_to
                 else:
                     dest = owner_id
-                if note.get("file"):
-                    msg = await tg.send_file(dest, note["file"], caption=(note.get("caption") or "")[:1000],
-                                             force_document=bool(note.get("document")))
-                    if note.get("app") and on_file:
+                media_files = [str(p) for p in (note.get("files") or []) if p]
+                if not media_files and note.get("file"):
+                    media_files = [str(note["file"])]
+                if media_files:
+                    cap = (note.get("caption") or "")[:1000]
+                    as_doc = bool(note.get("document"))
+                    if len(media_files) == 1:
+                        msg = await tg.send_file(dest, media_files[0], caption=cap, force_document=as_doc)
+                    else:
                         try:
-                            await on_file(note["file"], note.get("caption") or "", note.get("chat") or "")
-                        except Exception:
-                            log.exception("showing %s in the app failed", note["file"])
+                            msg = await tg.send_file(dest, media_files, caption=cap, force_document=as_doc)
+                        except Exception as album_err:
+                            log.warning("outbox album send failed (%r), retrying individual files", album_err)
+                            sent_msgs = []
+                            for idx, mf in enumerate(media_files):
+                                m = await tg.send_file(dest, mf, caption=cap if idx == 0 else "", force_document=as_doc)
+                                if isinstance(m, list):
+                                    sent_msgs.extend(m)
+                                elif m is not None:
+                                    sent_msgs.append(m)
+                            msg = sent_msgs or None
+                    if note.get("app") and on_file:
+                        for mf in media_files:
+                            try:
+                                await on_file(mf, note.get("caption") or "", note.get("chat") or "")
+                            except Exception:
+                                log.exception("showing %s in the app failed", mf)
                 elif note.get("text"):
                     msg = await tg.send_message(dest, note["text"][:4000], link_preview=False)
                 else:

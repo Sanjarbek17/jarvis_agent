@@ -15,10 +15,15 @@ On the Mac (launchd):
     nohup scripts/restart_when_idle.sh >/dev/null 2>&1 &            # waits for active calls or chat answers
     nohup scripts/restart_when_idle.sh --now-ish >/dev/null 2>&1 &  # drops active calls too
 
-On Namangan (systemd user services; launch in its own transient unit so `KillMode=control-group` doesn't kill it):
+On Namangan (systemd user services):
 
-    systemd-run --user --unit=jarvis-safe-restart.service \
-        .venv/bin/python scripts/restart_namangan.py <ticket_ref> <worker_pid>
+    scripts/safe_restart_namangan.sh <ticket_ref> <worker_pid>
+
+It starts `scripts/restart_namangan.py` in its own transient unit (so `KillMode=control-group` doesn't
+kill it) and exits non-zero if no restart is waiting. Don't call `systemd-run` by hand with relative
+paths: `systemd-run --user` starts in $HOME, the script isn't found, and the restart silently never
+happens (ticket afbdc95d's fix stayed offline that way, ticket 21aaab29). Only report "restart queued"
+if the wrapper printed "safe restart scheduled".
 
 It restarts Jarvis safely without waiting for running ticket workers on the Mac (they run detached and
 are adopted by the new instance); on Namangan it waits for active local workers in `jarvis.service`'s

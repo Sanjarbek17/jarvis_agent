@@ -728,3 +728,46 @@ def test_flatmates_dm_album_tracks_media_ids_for_clay(monkeypatch, tmp_path):
     count = asyncio.run(flatmates.dm_members(tg, ["🏠 2 rooms, Sogdiana, $300 a month"], photos=[str(p1), str(p2)]))
     assert count == 1
     assert "Sogdiana" in aptclient._lookup_message_flat(702)["place"]
+
+
+def test_outbox_album_tracks_media_ids_and_grouped_id(monkeypatch, tmp_path):
+    from core import outbox
+
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "out")
+    outbox.OUTBOX.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(flatmates, "FLATMATES_VIEW", aptclient.APT_VIEW)
+    aptclient.APT_VIEW.write_text(json.dumps([
+        {
+            "key": "@xolboyev_dilmurod01",
+            "link": "https://t.me/ijara_arenda_samarqant/109015",
+            "place": "🏠 1 room, Gagaren, Aziz bozor, Festival, $200 a month\nhttps://t.me/ijara_arenda_samarqant/109015",
+            "status": "still open",
+            "chat": True,
+        }
+    ]))
+    aptclient.ensure_initialized()
+
+    class AlbumOutboxTG(FakeTG):
+        async def send_file(self, dest, file_path, caption="", force_document=False):
+            return [
+                NS(id=801, out=True, raw_text=caption, message=caption, grouped_id=999),
+                NS(id=802, out=True, raw_text="", message="", grouped_id=999),
+            ]
+
+    (outbox.OUTBOX / "album.json").write_text(json.dumps({
+        "files": ["/tmp/1.jpg", "/tmp/2.jpg"],
+        "caption": "📷 Photos\n🏠 1 room, Gagaren, Aziz bozor, Festival, $200 a month\nhttps://t.me/ijara_arenda_samarqant/109015",
+        "to": 5002225283,
+        "project": "Apartment Search",
+    }))
+
+    async def run_outbox():
+        task = asyncio.create_task(outbox.run(AlbumOutboxTG(), owner_id=999))
+        await asyncio.sleep(0.1)
+        task.cancel()
+
+    asyncio.run(run_outbox())
+    assert aptclient._lookup_message_flat(801)["key"] == "@xolboyev_dilmurod01"
+    assert aptclient._lookup_message_flat(802)["key"] == "@xolboyev_dilmurod01"
+    assert aptclient._lookup_message_flat(802)["media_kind"] == "photo"
+    assert aptclient._lookup_message_flat(grouped_id=999)["link"] == "https://t.me/ijara_arenda_samarqant/109015"

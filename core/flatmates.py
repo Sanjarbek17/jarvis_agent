@@ -504,7 +504,7 @@ def answer_flat_question(text: str, row: dict) -> tuple[str, bool]:
 
     # 5. Rooms / Xona
     if re.search(r"\b(necha\s*xona|nechta\s*xona|комнат|rooms)\b", t, re.I):
-        m_rooms = re.search(r"(\d+\s*(?:rooms|xona|комнат\w*))", place, re.I)
+        m_rooms = re.search(r"(\d+\s*(?:rooms?|xona|комнат\w*))", place, re.I)
         rooms_val = m_rooms.group(1) if m_rooms else place.splitlines()[0]
         msg = f"Apartment rooms: {rooms_val}." if is_en else (
             f"В квартире: {rooms_val}." if is_ru else f"Kvartira {rooms_val}.")
