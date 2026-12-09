@@ -952,6 +952,33 @@ def _reset_usagewatch(email: str, quota: dict | None) -> None:
         usagewatch.reset_for_account_switch(email, quota)
 
 
+async def _real_reset(store: dict, email: str, cur: str, now: float) -> float:
+    """When `email`'s quota really comes back, for a limit hit reported without a reset time
+    (chat, auto-answer, memory...). 0.0 if unknown.
+
+    Without it the account only got DEFAULT_COOLDOWN (30 min): then it looked free again, the
+    trickle its bucket had refilled let Jarvis switch back to it, the next request was refused,
+    and engine/account flipped every ~30 min until the real reset (ticket 1dbdf53e)."""
+    acct = store.get("accounts", {}).get(email) or {}
+    if email == cur:                     # its credential is the one in use: ask agy for the live quota
+        quota = await probe_current_quota()
+        if quota:
+            _record_quota(store, email, quota, now=now)
+            exhausted, q_reset, _ = _quota_exhausted(quota, now=now, after_hit=True)
+            if exhausted and q_reset > now:
+                return q_reset
+    r5 = float(acct.get("quota_5h_resets_at") or 0.0)
+    rem = acct.get("quota_5h_remaining")
+    if r5 > now and (rem is None or float(rem) < _resume_at()):
+        return r5                        # its last reading: this window is still used up
+    return 0.0
+
+
+def _resume_at() -> float:
+    from .usagewatch import GEMINI_RESUME_AT
+    return GEMINI_RESUME_AT
+
+
 async def handle_usage_limit(
     failed_email: str = "",
     resets_at: float = 0.0,
@@ -973,6 +1000,8 @@ async def handle_usage_limit(
         cur = _norm_email(store.get("active_email"))
         target = _norm_email(failed_email) or cur
         cooldown_until = float(resets_at or 0.0)
+        if cooldown_until <= now and target and target in accounts:
+            cooldown_until = await _real_reset(store, target, cur, now)
         if cooldown_until <= now:
             cooldown_until = now + DEFAULT_COOLDOWN
 
