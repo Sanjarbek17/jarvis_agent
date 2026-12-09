@@ -125,17 +125,27 @@ def test_brain_rotates_on_token_and_turn_limits_with_carryover(monkeypatch):
                     if not proc._lines:
                         if proc.returncode is not None:
                             return b""
-                        proc._lines = [
-                            json.dumps({"type": "system", "subtype": "init", "session_id": proc.sid}).encode() + b"\n",
-                            json.dumps({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": f"Ans-{proc.sid}"}}}).encode() + b"\n",
-                            json.dumps({
+                        # Two API calls in the turn (a tool call, then the answer), like the real CLI:
+                        # each "assistant" event carries that call's usage; "result" carries their SUM.
+                        call1 = {"input_tokens": 50, "cache_read_input_tokens": proc.tok - 30, "output_tokens": 10}
+                        call2 = {"input_tokens": 100, "cache_read_input_tokens": proc.tok, "output_tokens": 20}
+                        proc._lines = [json.dumps(e).encode() + b"\n" for e in [
+                            {"type": "system", "subtype": "init", "session_id": proc.sid},
+                            {"type": "assistant", "message": {"usage": call1, "content": [
+                                {"type": "tool_use", "name": "mcp__jarvis__add_task",
+                                 "input": {"project": "Jarvis", "title": f"Fix {proc.sid}"}},
+                                {"type": "tool_use", "name": "mcp__jarvis__recall", "input": {"q": "x"}},
+                            ]}},
+                            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": f"Ans-{proc.sid}"}}},
+                            {"type": "assistant", "message": {"usage": call2, "content": [{"type": "text", "text": "x"}]}},
+                            {
                                 "type": "result",
                                 "result": f"Reply {proc.sid}",
                                 "is_error": False,
                                 "session_id": proc.sid,
-                                "usage": {"input_tokens": 100, "cache_read_input_tokens": proc.tok, "output_tokens": 20},
-                            }).encode() + b"\n",
-                        ]
+                                "usage": {k: call1[k] + call2[k] for k in call1},
+                            },
+                        ]]
                     return proc._lines.pop(0) if proc._lines else b""
             return Out()
 
@@ -161,7 +171,7 @@ def test_brain_rotates_on_token_and_turn_limits_with_carryover(monkeypatch):
         r1 = await b.reply("First question")
         assert r1 == "Ans-sess-1"
         assert "--resume" not in started_cmds[0]
-        assert b.session_context_tokens == 520
+        assert b.session_context_tokens == 520   # the last call's size, not the turn's sum (950)
 
         # Turn 2 stays in same session (520 < 1000), deduped memory
         r2 = await b.reply("Second question")
@@ -178,6 +188,9 @@ def test_brain_rotates_on_token_and_turn_limits_with_carryover(monkeypatch):
         assert b.session_turns == 1
         assert "[RECENT CONTEXT" in sent_payloads[-1]["message"]["content"]
         assert "First question" in sent_payloads[-1]["message"]["content"]
+        # The fresh session is told which tickets were already filed, so it won't file them again
+        assert 'add_task({"project": "Jarvis", "title": "Fix sess-1"})' in sent_payloads[-1]["message"]["content"]
+        assert "recall(" not in sent_payloads[-1]["message"]["content"]
         # Memory was allowed to re-inject after session reset
         assert len(mem_calls[2][1]) == 0
 
