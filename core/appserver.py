@@ -1221,12 +1221,10 @@ async def notifications(req: Request):
     reads = load_reads()
     chat = load_chat(UPDATES)
     updates_read = max(float(reads.get(UPDATES, 0.0)), float(chat.get("last_read", 0.0)) if chat else 0.0)
-    unseen_updates = sum(
-        1 for m in (chat["messages"] if chat else [])
-        if m.get("pushed") and not _is_update_read(m, updates_read, reads)
-    )
+    unseen = [m["ts"] for m in (chat["messages"] if chat else [])
+              if m.get("pushed") and not _is_update_read(m, updates_read, reads)]
     return JSONResponse({"chat": UPDATES, "title": "Updates from Jarvis", "items": items, "replies": replies,
-                         "reads": reads, "unseen_updates": unseen_updates})
+                         "reads": reads, "unseen_updates": len(unseen), "unseen_ts": unseen})
 
 
 async def _mac_session(req: Request) -> dict | None:

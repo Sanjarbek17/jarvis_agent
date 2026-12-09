@@ -533,10 +533,13 @@ function clearUnread() {
   setUnreadItems([]);
 }
 
-function pruneUnread(reads = {}) {
+function pruneUnread(reads = {}, unseenTs = null) {
   if (!unreadItems) return false;
   const updatesRead = Number(reads[UPDATES] || 0);
+  const stillUnseen = unseenTs ? new Set(unseenTs) : null;
   const next = unreadItems.filter(item => {
+    // the server decides what is still unseen (any device may have read it): never keep what it says is seen
+    if (stillUnseen && !stillUnseen.has(item.ts)) return false;
     if (open?.id === UPDATES) return false;
     if (item.ts <= updatesRead) return false;
     if (item.chat) {
@@ -1822,7 +1825,7 @@ async function pollNews() {
         renderSideKeepingScroll();
       }
     } else {
-      pruneUnread(reads);
+      pruneUnread(reads, Array.isArray(res.unseen_ts) ? res.unseen_ts : null);
     }
     if (open && replies.some(r => r.chat === open.id)) loadMessages(open);
     if (!items.length) {
