@@ -39,6 +39,10 @@ from .config import (
 log = logging.getLogger("jarvis.usagewatch")
 FILE = STATE / "usage_watch.json"     # {"window", "util", "warned", "hit", "reset_due", "gemini": {...}}
 WARN_AT = 0.8
+# After a 5-hour hit, Antigravity's bucket refills a trickle (0% -> ~1% within minutes) long before its
+# reset time; the next request uses it up again. So a hit window only counts as reset once its reset
+# time has passed or the bucket is back to at least this much (a real early reset), ticket afbdc95d.
+GEMINI_RESUME_AT = float(os.environ.get("GEMINI_RESUME_AT", 0.25))
 GEMINI_CACHE_TTL = int(os.environ.get("GEMINI_CACHE_TTL", 30))  # seconds to cache live Gemini quota
 DAEMON_DIRS = [
     Path.home() / ".gemini" / "antigravity" / "daemon",
@@ -337,6 +341,8 @@ def observe_gemini(data: dict) -> list[str]:
 
     s = _load()
     gem = s.get("gemini") or {}
+    if not rejected and window > now and gem.get("hit") == window and rem < GEMINI_RESUME_AT:
+        rejected = True     # the trickle refill after a hit in this same window, not a reset (ticket afbdc95d)
     gem.update(window=window, util=util, remaining=rem, seen_at=now, allowed=not rejected)
     if "gemini_weekly" in data:
         gem.update(weekly_remaining=gwk.get("remaining"), weekly_resets_at=gwk.get("resets_at"))
@@ -364,11 +370,9 @@ def observe_gemini(data: dict) -> list[str]:
 
     s["gemini"] = gem
     if not in_fallback or not s.get("window"):
+        # top-level reset_due stays Claude's own: Gemini's lives in gem only, so a Claude reading
+        # never mistakes Gemini's pending reset for its own ("Claude limit has reset", ticket afbdc95d)
         s.update(engine="antigravity", window=window, util=util, remaining=rem, seen_at=now, allowed=not rejected)
-        if "reset_due" in gem:
-            s["reset_due"] = gem["reset_due"]
-        elif "reset_due" in s:
-            s.pop("reset_due", None)
         if "hit" in gem:
             s["hit"] = gem["hit"]
         if "warned" in gem:
@@ -383,7 +387,7 @@ def observe_gemini(data: dict) -> list[str]:
 def reset_for_account_switch(email: str = "", quota: dict | None = None) -> None:
     """Clear old hit/warn state after switching to a different account, optionally seeding new quota."""
     s = _load()
-    for key in ("hit", "warned", "reset_due", "window", "util", "remaining"):
+    for key in ("hit", "warned", "window", "util", "remaining"):
         s.pop(key, None)
     s["engine"] = "antigravity"
     s["allowed"] = True
@@ -436,12 +440,10 @@ def check_reset(now: float | None = None) -> list[str]:
     notes = []
 
     # Check top-level / Claude reset
-    due = s.get("reset_due")
+    due = s.get("reset_due")         # only ever set by a Claude hit (observe)
     if due and now >= due:
         s.pop("reset_due", None)
-        engine = s.get("engine", "claude")
-        model = "Gemini" if engine == "antigravity" else "Claude"
-        notes.append(f"✅ The {model} 5-hour limit has reset. Workers are running again.")
+        notes.append("✅ The Claude 5-hour limit has reset. Workers are running again.")
 
     # Check Gemini-specific reset
     gem = s.get("gemini") or {}
