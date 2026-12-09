@@ -168,3 +168,103 @@ def test_outbox_send_forwards_optional_flat_metadata(tmp_path, monkeypatch):
     data = json.loads(notes[0].read_text())
     assert data["flat"]["key"] == "@daminovyt"
     assert data["flat"]["link"] == "https://t.me/ijara_kvartiraaa/166282"
+
+
+def test_outbox_send_and_run_album_with_one_caption(tmp_path, monkeypatch):
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "out")
+    monkeypatch.setattr(outbox.time, "sleep", lambda s: None)
+    p1 = tmp_path / "1.jpg"
+    p2 = tmp_path / "2.jpg"
+    p1.write_bytes(b"img1")
+    p2.write_bytes(b"img2")
+
+    outbox.send(files=[p1, p2], caption="🏠 1 room, Gagaren, $200 a month", to=5002225283, wait=0.01)
+    notes = list((tmp_path / "out").glob("*.json"))
+    assert len(notes) == 1
+    data = json.loads(notes[0].read_text())
+    assert data["file"] == ""
+    assert data["files"] == [str(p1.resolve()), str(p2.resolve())]
+
+    sent_calls = []
+
+    class MockTg:
+        async def send_file(self, dest, file_path, caption="", force_document=False):
+            sent_calls.append((dest, file_path, caption, force_document))
+            return [NS(id=201, grouped_id=777), NS(id=202, grouped_id=777)]
+
+    async def run_test():
+        task = asyncio.create_task(outbox.run(MockTg(), owner_id=99))
+        await asyncio.sleep(0.1)
+        task.cancel()
+
+    asyncio.run(run_test())
+    assert sent_calls == [
+        (5002225283, [str(p1.resolve()), str(p2.resolve())], "🏠 1 room, Gagaren, $200 a month", False),
+    ]
+    done = json.loads(notes[0].with_suffix(".done").read_text())
+    assert done["ok"] is True and done["message_id"] == 201
+
+
+def test_outbox_album_fallback_only_captions_first_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "out")
+    outbox.OUTBOX.mkdir(parents=True, exist_ok=True)
+    (outbox.OUTBOX / "album.json").write_text(json.dumps({
+        "files": ["/tmp/a.jpg", "/tmp/b.jpg"],
+        "caption": "🏠 2 rooms, Atlas, $250 a month",
+        "to": 5002225283,
+    }))
+
+    calls = []
+
+    class FallbackTg:
+        async def send_file(self, dest, file_path, caption="", force_document=False):
+            calls.append((dest, file_path, caption))
+            if isinstance(file_path, list):
+                raise RuntimeError("album rejected")
+            return NS(id=300 + len(calls), grouped_id=None)
+
+    async def run_test():
+        task = asyncio.create_task(outbox.run(FallbackTg(), owner_id=99))
+        await asyncio.sleep(0.1)
+        task.cancel()
+
+    asyncio.run(run_test())
+    assert calls == [
+        (5002225283, ["/tmp/a.jpg", "/tmp/b.jpg"], "🏠 2 rooms, Atlas, $250 a month"),
+        (5002225283, "/tmp/a.jpg", "🏠 2 rooms, Atlas, $250 a month"),
+        (5002225283, "/tmp/b.jpg", ""),
+    ]
+
+
+def test_outbox_relay_preserves_multi_file_album_order(tmp_path, monkeypatch):
+    from core import relay
+    d1, d2 = tmp_path / "a", tmp_path / "b"
+    d1.mkdir()
+    d2.mkdir()
+    p1 = d1 / "same.jpg"
+    p2 = d2 / "same.jpg"
+    p1.write_bytes(b"first")
+    p2.write_bytes(b"second")
+
+    monkeypatch.setattr(outbox, "VAR", tmp_path / "var")
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "var" / "outbox")
+    monkeypatch.setattr(relay, "target", lambda: "https://node-namangan.example")
+    monkeypatch.setattr(outbox.time, "sleep", lambda s: None)
+
+    captured = {}
+
+    def fake_post(url, path, data, timeout=60):
+        if path == "/relay/outbox":
+            captured["accepted"] = outbox.accept_relayed(data)
+            return captured["accepted"]
+        return {"done": True, "result": {"ok": True}}
+
+    monkeypatch.setattr(relay, "post", fake_post)
+    res = outbox.send(files=[p1, p2], caption="Album", to=5002225283, wait=5)
+    assert res == {"ok": True}
+    queued = list(outbox.OUTBOX.glob("*.json"))
+    assert len(queued) == 1
+    relayed_note = json.loads(queued[0].read_text())
+    assert len(relayed_note["files"]) == 2
+    assert Path(relayed_note["files"][0]).read_bytes() == b"first"
+    assert Path(relayed_note["files"][1]).read_bytes() == b"second"
