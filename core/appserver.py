@@ -17,6 +17,7 @@ WebSocket. Two kinds (ticket 31ed52a7):
     GET  /api/projects                       [{name, about}] ("General" first)
     GET  /api/chats?project=X                that project's chats, newest first
     POST /api/chats {project, title?}        a new chat
+    DELETE /api/chats/{id}                   deletes a chat and its messages (never "updates")
     POST /api/chats/{id}/move {project}      moves it to another project; messages and conversation stay
     GET  /api/chats/{id}/messages            [{role: "me"|"jarvis", text, ts, voice?}]
     POST /api/chats/{id}/messages {text, images?, reply_to?}  Jarvis's reply (waits for it); images: names from
@@ -290,6 +291,38 @@ def save_chat(chat: dict) -> None:
     tmp = _path(chat["id"]).with_suffix(".tmp")
     tmp.write_text(json.dumps(chat, ensure_ascii=False))
     os.replace(tmp, _path(chat["id"]))
+
+
+def delete_chat(chat_id: str) -> bool:
+    """Delete a chat from disk and prune its pending reply notes and read state."""
+    if not chat_id or chat_id == UPDATES or not chat_id.replace("-", "").isalnum():
+        return False
+    path = _path(chat_id)
+    if not path.is_file():
+        return False
+    path.unlink(missing_ok=True)
+    path.with_suffix(".tmp").unlink(missing_ok=True)
+    if REPLIES.is_file():
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            notes = json.loads(REPLIES.read_text())
+            kept = [n for n in notes if n.get("chat") != chat_id]
+            if len(kept) != len(notes):
+                tmp = REPLIES.with_suffix(".tmp")
+                tmp.write_text(json.dumps(kept, ensure_ascii=False))
+                os.replace(tmp, REPLIES)
+    reads = load_reads()
+    if chat_id in reads:
+        updates = load_chat(UPDATES)
+        updates_read = max(float(reads.get(UPDATES, 0.0)), float(updates.get("last_read", 0.0)) if updates else 0.0)
+        chat_read_ts = float(reads.get(chat_id, 0.0))
+        has_covered_update = bool(updates and any(
+            m.get("pushed") and m.get("chat") == chat_id and updates_read < float(m.get("ts") or 0.0) <= chat_read_ts
+            for m in updates.get("messages", [])
+        ))
+        if not has_covered_update:
+            reads.pop(chat_id, None)
+            _write_reads(reads)
+    return True
 
 
 READS = STATE / "app_reads.json"       # latest read timestamp per chat across all devices (ticket 9a3d81f1)
@@ -590,7 +623,10 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         reply = await chatcmd.execute(text)
         if accounts.generation() != gen_before:
             await stop_idle_chat_brains()
-        chat = load_chat(chat["id"]) or chat
+        latest = load_chat(chat["id"])
+        if latest is None and chat["id"] != UPDATES:
+            return {"role": "jarvis", "text": _kept(reply), "ts": time.time(), "chat_project": chat["project"], "command": True}
+        chat = latest or chat
         msg = {"role": "jarvis", "text": _kept(reply), "ts": time.time()}
         chat["messages"].append(msg)
         chat["updated"] = time.time()
@@ -632,7 +668,13 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         reply = "(stopped)"
     if is_silent(reply) or not reply.strip():
         reply = "(no reply)"
-    chat = load_chat(chat["id"]) or chat               # another request may have added messages meanwhile
+    latest = load_chat(chat["id"])
+    if latest is None and chat["id"] != UPDATES:     # chat was deleted while Jarvis was answering
+        answering.clear_chat(chat["id"])
+        _thinking.pop(chat["id"], None)
+        _brains.pop(chat["id"], None)
+        return {"role": "jarvis", "text": "(deleted)", "ts": time.time(), "chat_project": chat["project"]}
+    chat = latest or chat               # another request may have added messages meanwhile
     shown = reply if signed_in else _kept(reply)     # not signed in: no secret leaves, whatever the brain said
     msg = {"role": "jarvis", "text": _kept(reply), "ts": time.time(), **({"report": report} if report else {})}
     if signed_in and msg["text"] != reply:
@@ -1019,6 +1061,24 @@ async def upload(req: Request):
     return JSONResponse({"name": name})
 
 
+async def chat_delete(req: Request):
+    """DELETE /api/chats/{chat}: delete a chat and stop any active brain for it."""
+    if not _authorized(req):
+        return _deny()
+    cid = req.path_params["chat"]
+    if cid == UPDATES:
+        return JSONResponse({"error": "Updates from Jarvis can't be deleted."}, status_code=400)
+    if not load_chat(cid):
+        return JSONResponse({"error": "no such chat"}, status_code=404)
+    hit = _brains.pop(cid, None)
+    if hit:
+        await hit[0].stop()
+    answering.clear_chat(cid)
+    _thinking.pop(cid, None)
+    delete_chat(cid)
+    return JSONResponse({"ok": True, "id": cid})
+
+
 async def move(req: Request):
     if not _authorized(req):
         return _deny()
@@ -1373,6 +1433,7 @@ app = Starlette(routes=[
     Route("/api/logout", logout, methods=["POST"]),
     Route("/api/projects", projects),
     Route("/api/chats", chats, methods=["GET", "POST"]),
+    Route("/api/chats/{chat}", chat_delete, methods=["DELETE"]),
     Route("/api/chats/{chat}/messages", messages, methods=["GET", "POST"]),
     Route("/api/chats/{chat}/thinking", chat_thinking),
     Route("/api/chats/{chat}/stop", chat_stop, methods=["POST"]),
