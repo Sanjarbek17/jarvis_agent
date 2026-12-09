@@ -640,7 +640,8 @@ def _media_kind_of(message) -> str:
 
 
 def _media_kind_from_note(note: dict) -> str:
-    file_path = str(note.get("file") or "").strip().lower()
+    files = [str(p).strip().lower() for p in (note.get("files") or []) if p]
+    file_path = str(note.get("file") or "").strip().lower() or (files[0] if files else "")
     cap = str(note.get("caption") or "").strip().lower()
     if not file_path:
         return "text" if note.get("text") else ""
@@ -710,7 +711,7 @@ def record_outbox_sent(note: dict, dest, sent_msgs) -> None:
         return
     text = str(note.get("caption") or note.get("text") or "").strip()
     media_kind = _media_kind_from_note(note)
-    allow_last = bool(note.get("file")) or _is_generic_media_caption(text)
+    allow_last = bool(note.get("file") or note.get("files")) or _is_generic_media_caption(text)
     record_sent_messages(
         sent_msgs,
         text=text,
