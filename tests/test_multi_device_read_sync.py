@@ -277,6 +277,17 @@ vm.runInContext(fs.readFileSync({json.dumps(str(app_js))}, 'utf8'), ctx);
   mockFeed = {{ items: [], replies: [], reads: {{ c1: 200, c2: 210, updates: 220 }}, unseen_updates: 0 }};
   await ctx.pollNews();
   assert.strictEqual(ls.get('jarvis.unread'), '0');
+
+  // 5. An item the page can't tie to a read (no chat/reads match) is dropped once the server says it's seen
+  mockFeed = {{
+    items: [{{ ts: 230, chat: '', text: 'Odd one' }}],
+    replies: [], reads: {{ c1: 200, c2: 210, updates: 220 }}, unseen_updates: 1, unseen_ts: [230],
+  }};
+  await ctx.pollNews();
+  assert.strictEqual(ls.get('jarvis.unread'), '1');
+  mockFeed = {{ items: [], replies: [], reads: {{ c1: 200, c2: 210, updates: 220 }}, unseen_updates: 0, unseen_ts: [] }};
+  await ctx.pollNews();
+  assert.strictEqual(ls.get('jarvis.unread'), '0');
   process.exit(0);
 }})().catch(err => {{ console.error(err); process.exit(1); }});
 """
