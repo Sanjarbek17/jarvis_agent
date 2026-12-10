@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import os
+import signal
 import time
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -25,6 +26,7 @@ WORKDIR.mkdir(exist_ok=True)
 PY = HERE / ".venv/bin/python"
 MAC_SESSION_MAX_USES = 10
 MAC_SESSION_MAX_AGE = 6 * 3600
+MAC_STALL_SECONDS = 25 * 60
 
 # notify(task, text, photos, question) — a job that finished after mac_task stopped waiting
 Notify = Callable[[str, str, list[Path], bool], Awaitable[None]]
@@ -152,8 +154,34 @@ class MacWorker:
                         self.proc = await asyncio.create_subprocess_exec(
                             *cmd, cwd=WORKDIR, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                             stderr=asyncio.subprocess.STDOUT, limit=50_000_000,
-                            env={**os.environ, "JARVIS_APP_CHAT": app_chat, "JARVIS_OWNER": "mac"})
-                        while line := await self.proc.stdout.readline():
+                            env={**os.environ, "JARVIS_APP_CHAT": app_chat, "JARVIS_OWNER": "mac"},
+                            start_new_session=True)
+                        timed_out = False
+                        while True:
+                            try:
+                                line = await asyncio.wait_for(self.proc.stdout.readline(), timeout=MAC_STALL_SECONDS)
+                            except asyncio.TimeoutError:
+                                timed_out = True
+                                mins = max(1, int(round(MAC_STALL_SECONDS / 60)))
+                                log.warning("mac task stalled (%s) after %d min; terminating", task, mins)
+                                pid = getattr(self.proc, "pid", 0)
+                                if pid:
+                                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                                        os.killpg(pid, signal.SIGTERM)
+                                else:
+                                    with contextlib.suppress(Exception):
+                                        self.proc.terminate()
+                                try:
+                                    await asyncio.wait_for(self.proc.wait(), timeout=5.0)
+                                except asyncio.TimeoutError:
+                                    if pid:
+                                        with contextlib.suppress(ProcessLookupError, PermissionError):
+                                            os.killpg(pid, signal.SIGKILL)
+                                is_error = True
+                                result = f"Mac task stalled (no output for {mins} min); stopped it."
+                                break
+                            if not line:
+                                break
                             text = line.decode(errors="replace")
                             logfile.write(text)
                             logfile.flush()
@@ -186,10 +214,11 @@ class MacWorker:
                                 await usagewatch.report(event.get("rate_limit_info") or {})
                             if event.get("type") == "result":
                                 result, is_error = event.get("result") or "", bool(event.get("is_error"))
-                        await self.proc.wait()
-                        self._bump_session_use(run_engine)
-                        if self.proc.returncode and not result:
-                            is_error, result = True, f"The Mac worker stopped (exit code {self.proc.returncode})."
+                        if not timed_out:
+                            await self.proc.wait()
+                            self._bump_session_use(run_engine)
+                            if self.proc.returncode and not result:
+                                is_error, result = True, f"The Mac worker stopped (exit code {self.proc.returncode})."
                 except Exception as e:
                     log.exception("mac worker crashed")
                     is_error, result = True, f"The Mac worker crashed: {e}"

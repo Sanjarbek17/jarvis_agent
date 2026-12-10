@@ -95,8 +95,16 @@ BG_AFTER_RESULT = 10 * 60    # the claude CLI keeps a worker alive after its fin
                              # runs (and wakes it when that ends); past this, the ticket is over: stop it (ac668ebe)
 SWEEP_EVERY = 30 * 60        # how often to look for tickets stuck In Progress
 STUCK_AFTER = 2 * 3600       # In Progress this long with no live worker = stuck
+WORKER_STALL_SECONDS = 25 * 60   # zero worker log output this long = stalled; terminate & recover
+STALL_KILL_GRACE = 5.0           # seconds after SIGTERM before escalating to SIGKILL
+MAX_STALL_RECOVERIES = 2         # auto-requeue stalled workers this many times before failing
+STALL_RETRY_GAP = 30             # seconds before re-picking an auto-recovered stalled ticket
+TRACK_EVERY = 30                 # how often runner_status.json refreshes live worker health
+ORPHAN_CHECK_EVERY = 5 * 60      # how often to sweep for Working tickets whose worker vanished
+ORPHAN_WORKING_AFTER = 3 * 60    # grace period before an unowned Working ticket is recovered
 START_GAP = 30                # seconds between starting workers: let the last one grow before measuring
 RUNNER_STATUS = STATE / "runner_status.json"
+STALL_RECOVERIES = STATE / "stall_recoveries.json"   # ref -> {count, step, at, idle_s}
 # Workers push to GitHub over HTTPS with gh's login: after a restart the launchd-started Jarvis has no
 # ssh key in its agent, so `git push` to git@github.com failed (2026-11-04). Only workers get this, via
 # the environment; Sanjar's own git config is untouched.
@@ -252,6 +260,17 @@ def online(timeout: float = 3) -> bool:
 def _pid_alive(pid: int, check_cmd: bool = True) -> bool:
     if pid <= 0:
         return False
+    with contextlib.suppress(ChildProcessError):
+        waited, _ = os.waitpid(pid, os.WNOHANG)
+        if waited == pid:
+            return False
+    stat_file = Path(f"/proc/{pid}/stat")
+    if stat_file.exists():
+        with contextlib.suppress(OSError):
+            txt = stat_file.read_text()
+            rparen = txt.rfind(")")
+            if rparen != -1 and txt[rparen + 2 : rparen + 3] == "Z":
+                return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -261,9 +280,14 @@ def _pid_alive(pid: int, check_cmd: bool = True) -> bool:
     if not check_cmd:
         return True
     try:              # a reused pid isn't our worker: it must still be a claude or agy process
-        cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "stat=,command="], capture_output=True, text=True, timeout=5).stdout.strip()
     except Exception:
         return True
+    if not out:
+        return False
+    stat, _, cmd = out.partition(" ")
+    if "Z" in stat:
+        return False
     return "claude" in cmd or "agy" in cmd
 
 
@@ -271,11 +295,19 @@ class WorkerProc:
     """A worker running detached from Jarvis (its own session, output straight into its log file), so a Jarvis
     restart no longer kills it (ticket 2475b845). Either our child (proc) or one adopted after a restart (pid)."""
 
-    def __init__(self, pid: int, proc: asyncio.subprocess.Process | None = None):
+    def __init__(self, pid: int, proc: asyncio.subprocess.Process | None = None, initial_idle: float = 0.0):
         self.pid, self.proc = pid, proc
         self.host = NODE_NAME
         self.end_by = 0.0          # it gave its final answer with background work still running: stop it at this time
         self.ended_late = False    # ...and that happened
+        now = time.monotonic()
+        self.last_activity = now - max(0.0, initial_idle)
+        self.current_step = "starting"
+        self.step_started_at = self.last_activity
+        self.stalled = False
+        self.stall_idle_s = 0.0
+        self.terminate_at = 0.0
+        self.force_killed = False
 
     @property
     def returncode(self) -> int | None:
@@ -283,16 +315,60 @@ class WorkerProc:
             return self.proc.returncode
         return None if _pid_alive(self.pid, check_cmd=False) else 0
 
+    def touch(self, step: str = "") -> None:
+        self.last_activity = time.monotonic()
+        if step:
+            self.set_step(step)
+
+    def set_step(self, step: str) -> None:
+        if step and step != self.current_step:
+            self.current_step = step
+            self.step_started_at = self.last_activity
+
+    def kill_grace(self) -> float:
+        return STALL_KILL_GRACE
+
     def terminate(self) -> None:
+        if not self.terminate_at:
+            self.terminate_at = time.monotonic()
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(self.pid, signal.SIGTERM)     # the worker leads its own group: its tools stop too
+
+    def force_kill(self) -> None:
+        self.force_killed = True
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.pid, signal.SIGKILL)
+
+    def check_watchdog(self, now: float | None = None) -> str:
+        """Check post-result background deadline, inactivity stall, and termination escalation."""
+        now = time.monotonic() if now is None else now
+        if self.end_by and time.time() > self.end_by and not self.ended_late:
+            self.ended_late = True    # its answer is in; only leftover background work keeps it alive
+            self.terminate()
+            return "ended_late"
+        if (WORKER_STALL_SECONDS > 0 and not self.stalled and not self.ended_late
+                and not self.terminate_at and (now - self.last_activity) > WORKER_STALL_SECONDS):
+            self.stalled = True
+            self.stall_idle_s = now - self.last_activity
+            self.terminate()
+            return "stalled"
+        if self.terminate_at:
+            elapsed = now - self.terminate_at
+            grace = self.kill_grace()
+            if not self.force_killed and elapsed > grace:
+                self.force_kill()
+                return "force_killed"
+            if elapsed > grace * 3:
+                return "give_up"
+        return ""
 
 
 class RemoteWorkerProc(WorkerProc):
     """Detached worker running on a remote build server (andijon / namangan)."""
 
-    def __init__(self, host: str, ref: str, pid: int, log_path: Path, remote_offset: int = 0):
-        super().__init__(pid, proc=None)
+    def __init__(self, host: str, ref: str, pid: int, log_path: Path, remote_offset: int = 0,
+                 initial_idle: float = 0.0):
+        super().__init__(pid, proc=None, initial_idle=initial_idle)
         self.host = host
         self.ref = ref
         self.log_path = log_path
@@ -304,9 +380,19 @@ class RemoteWorkerProc(WorkerProc):
     def returncode(self) -> int | None:
         return self._rc
 
+    def kill_grace(self) -> float:
+        return STALL_KILL_GRACE * 3
+
     def terminate(self) -> None:
+        if not self.terminate_at:
+            self.terminate_at = time.monotonic()
         with contextlib.suppress(RuntimeError):
-            asyncio.create_task(remote.stop_remote_worker(self.host, self.ref))
+            asyncio.create_task(remote.stop_remote_worker(self.host, self.ref, remove_worktrees=False))
+
+    def force_kill(self) -> None:
+        self.force_killed = True
+        with contextlib.suppress(RuntimeError):
+            asyncio.create_task(remote.stop_remote_worker(self.host, self.ref, remove_worktrees=False))
 
 
 def _workers() -> dict:
@@ -388,6 +474,15 @@ async def _follow_remote(path: Path, handle: RemoteWorkerProc, replay_until: int
             st = await remote.poll_remote_worker(handle.host, handle.ref, handle.remote_offset)
         except Exception as e:
             log.warning("poll remote worker %s on %s failed: %s", handle.ref, handle.host, e)
+            action = handle.check_watchdog()
+            if action == "stalled":
+                log.warning("%s: remote worker on %s stalled for %.0fs (%s); terminating",
+                            handle.ref, handle.host, handle.stall_idle_s, handle.current_step)
+            elif action == "give_up":
+                log.warning("%s: remote worker on %s did not exit after stop; giving up follow",
+                            handle.ref, handle.host)
+                handle._rc = 1
+                return
             await asyncio.sleep(3.0)
             continue
 
@@ -400,6 +495,7 @@ async def _follow_remote(path: Path, handle: RemoteWorkerProc, replay_until: int
                 lf.write(raw)
             handle.remote_offset = new_off
             _update_worker_remote_offset(handle.ref, new_off)
+            handle.touch()
             buf += raw
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
@@ -407,9 +503,15 @@ async def _follow_remote(path: Path, handle: RemoteWorkerProc, replay_until: int
                     yield line, False
 
         if st.get("alive"):
-            if handle.end_by and time.time() > handle.end_by and not handle.ended_late:
-                handle.ended_late = True
-                handle.terminate()
+            action = handle.check_watchdog()
+            if action == "stalled":
+                log.warning("%s: remote worker on %s stalled for %.0fs (%s); terminating",
+                            handle.ref, handle.host, handle.stall_idle_s, handle.current_step)
+            elif action == "give_up":
+                log.warning("%s: remote worker on %s did not exit after stop; giving up follow",
+                            handle.ref, handle.host)
+                handle._rc = 1
+                return
             await asyncio.sleep(2.5)
             continue
 
@@ -432,9 +534,13 @@ async def _follow(path: Path, offset: int, handle: WorkerProc, replay_until: int
             chunk = f.read(1 << 16)
             if not chunk:
                 if handle.returncode is None:
-                    if handle.end_by and time.time() > handle.end_by and not handle.ended_late:
-                        handle.ended_late = True    # its answer is in; only leftover background work keeps it alive
-                        handle.terminate()
+                    action = handle.check_watchdog()
+                    if action == "stalled":
+                        log.warning("worker pid %s stalled for %.0fs (%s); terminating",
+                                    handle.pid, handle.stall_idle_s, handle.current_step)
+                    elif action == "give_up":
+                        log.warning("worker pid %s did not exit after stop; giving up follow", handle.pid)
+                        return
                     await asyncio.sleep(0.5)
                     continue
                 chunk = f.read()            # it exited: whatever it wrote last
@@ -443,10 +549,15 @@ async def _follow(path: Path, offset: int, handle: WorkerProc, replay_until: int
                         yield buf, False
                     return
             buf += chunk
+            if pos + len(buf) > replay_until:
+                handle.touch()
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
                 pos += len(line) + 1
-                yield line, pos <= replay_until
+                replayed = pos <= replay_until
+                if not replayed:
+                    handle.touch()
+                yield line, replayed
 
 
 def _load_sessions() -> dict[str, str]:
@@ -606,6 +717,8 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   afterwards (`./gradlew --stop`, close emulators). Don't start sub-agents that each build.
 - If you change something visible in a web app, start it (or use the running one) and save a
   screenshot of the result as a PNG in {shots}/ (e.g. with headless Chrome or Playwright).
+  Wrap headless browser/screenshot commands, network calls, or anything that could hang in a strict
+  timeout (e.g. `timeout 30 ...`) so you never block indefinitely.
 - Never open pages in Sanjar's own Chrome with `open` (it's blocked: they were never closed). Use a headless
   browser; only when a page needs his logins: {HERE / ".venv/bin/python"} {HERE / "scripts/real_chrome.py"} open <url>
   [--profile "Profile 4"], then `real_chrome.py close --window <id>` when done (closed anyway when this ticket ends).
@@ -825,6 +938,17 @@ def progress_text(path: Path, running: bool, steps: int = 12) -> str:
     return "\n".join(lines)
 
 
+def _adopt_idle(path: Path, adopt: dict) -> float:
+    mtimes = [float(adopt.get("remote_mtime") or 0.0)]
+    with contextlib.suppress(OSError):
+        if path.exists():
+            mtimes.append(path.stat().st_mtime)
+    latest = max(mtimes)
+    if latest <= 0:
+        latest = float(adopt.get("started") or 0.0)
+    return max(0.0, time.time() - latest) if latest > 0 else 0.0
+
+
 class Runner:
     from_sanjar = staticmethod(from_sanjar)    # jarvis.notify calls runner.from_sanjar (crashed at 03:59, 2475b845)
 
@@ -852,6 +976,9 @@ class Runner:
         self._projects_ver = projects_version()
         self._sync_task: asyncio.Task | None = None
         self.retry_at: dict[str, float] = {}           # ref -> not started again before this (monotonic)
+        self._last_track = 0.0
+        self._last_orphan_check = time.monotonic()
+        self._orphan_seen: dict[str, float] = {}
 
     async def run_forever(self, recover: bool = True):
         """recover: at Jarvis's start (workers of the old process are gone). False when the self-check
@@ -868,8 +995,15 @@ class Runner:
                 log.exception("runner tick failed")
             with contextlib.suppress(OSError):
                 HEARTBEAT.touch()            # scripts/watchdog.sh restarts Jarvis if this goes stale
-            if time.monotonic() - self.last_sweep > SWEEP_EVERY:
-                self.last_sweep = time.monotonic()
+            now_mono = time.monotonic()
+            if now_mono - self._last_orphan_check > ORPHAN_CHECK_EVERY:
+                self._last_orphan_check = now_mono
+                try:
+                    await self._recover_orphans()
+                except Exception:
+                    log.exception("orphan-worker sweep failed")
+            if now_mono - self.last_sweep > SWEEP_EVERY:
+                self.last_sweep = now_mono
                 try:
                     await self._close_stopped()
                     await self._retry_failed()
@@ -942,41 +1076,114 @@ class Runner:
         log.info("%s: failed because %s, queued again (%d/%d)", card.ref, cause, n, MAX_RETRIES)
         return True
 
+    async def _recover_ticket(self, t: Ticket, pending: dict, counts: dict, alive: dict,
+                              reason: str = "its worker stopped when Jarvis restarted") -> bool:
+        """Adopt a live worker for `t`, or re-queue/fail it if the worker is gone. Returns True if adopted."""
+        if t.ref in pending:
+            return False                  # its result is saved; _flush_pending writes it
+        w = alive.get(t.ref)
+        w_host = (w.get("host") or NODE_NAME) if w else NODE_NAME
+        adopted = False
+        if w and w_host == NODE_NAME:
+            if _pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", ""))):
+                adopted = True
+        elif w and w_host in (*REMOTE_HOSTS, "mac"):   # any primary follows its workers on the other nodes
+            with contextlib.suppress(Exception):
+                st = await _poll_for_recover(w_host, t.ref)
+                has_remote_tail = int(st.get("file_size") or 0) > int(w.get("remote_offset") or 0)
+                if st.get("known") and (st.get("alive") or has_remote_tail or _has_result(Path(w.get("log", "")))):
+                    w = {**w, "remote_mtime": float(st.get("log_mtime") or 0.0)}
+                    adopted = True
+        if adopted:
+            self._adopt(t, w)             # still running (or finished meanwhile): carry on with it
+            return True
+        if w is not None:
+            _set_worker(t.ref, None)
+        n = counts.get(t.ref, 0) + 1
+        if n <= MAX_REQUEUES:
+            counts[t.ref] = n
+            await self._write(t, jarvis="Queued", note=f"queued again: {reason}",
+                              log_lines=[f"Queued again: {reason} ({n}/{MAX_REQUEUES})"])
+            log.info("%s: re-queued (%s; %d/%d)", t.ref, reason, n, MAX_REQUEUES)
+        else:
+            await self._write(t, jarvis="Failed", note="worker stopped unexpectedly too often; queue it again to retry")
+            await self.notify(t, "failed", f"Its worker stopped unexpectedly several times ({reason}).", [])
+        return False
+
     async def _recover(self):
         """Tickets left Working when Jarvis starts: their worker is gone. A result that couldn't be
         written is applied from PENDING; otherwise the ticket goes back in the queue (it starts over),
         up to MAX_REQUEUES times, then Failed."""
         pending, counts, alive = _load_json(PENDING), _load_json(REQUEUED), _workers()
         for t in await board.with_jarvis("Working"):
-            if t.ref in pending:
-                continue                      # its result is saved; _flush_pending writes it
-            w = alive.get(t.ref)
-            w_host = (w.get("host") or NODE_NAME) if w else NODE_NAME
-            adopted = False
-            if w and w_host == NODE_NAME:
-                if _pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", ""))):
-                    adopted = True
-            elif w and w_host in (*REMOTE_HOSTS, "mac"):   # any primary follows its workers on the other nodes
-                with contextlib.suppress(Exception):
-                    st = await _poll_for_recover(w_host, t.ref)
-                    has_remote_tail = int(st.get("file_size") or 0) > int(w.get("remote_offset") or 0)
-                    if st.get("known") and (st.get("alive") or has_remote_tail or _has_result(Path(w.get("log", "")))):
-                        adopted = True
-            if adopted:
-                self._adopt(t, w)             # still running (or finished meanwhile): carry on with it
-                continue
-            n = counts.get(t.ref, 0) + 1
-            if n <= MAX_REQUEUES:
-                counts[t.ref] = n
-                await self._write(t, jarvis="Queued", note="queued again: its worker stopped when Jarvis restarted",
-                                  log_lines=[f"Queued again: the worker stopped when Jarvis restarted ({n}/{MAX_REQUEUES})"])
-                log.info("%s: re-queued after a restart (%d/%d)", t.ref, n, MAX_REQUEUES)
-            else:
-                await self._write(t, jarvis="Failed", note="stopped by Jarvis restarts too often; queue it again to retry")
-                await self.notify(t, "failed", "Its worker was cut off by Jarvis restarts several times.", [])
+            await self._recover_ticket(t, pending, counts, alive)
         REQUEUED.write_text(json.dumps(counts))
         for ref in set(alive) - {p_ref for p_ref in self._adopted}:
             _set_worker(ref, None)           # its ticket isn't Working any more
+
+    async def _recover_orphans(self):
+        """Periodically recover Working tickets across all projects whose worker vanished mid-run."""
+        pending, counts, alive = _load_json(PENDING), _load_json(REQUEUED), _workers()
+        now_mono, now_epoch = time.monotonic(), time.time()
+        working = await board.with_jarvis("Working")
+        seen_now = set()
+        changed = False
+        for t in working:
+            if (t.ref in self.running or t.ref in self.current or t.ref in pending
+                    or project_stopped(t.project)):
+                self._orphan_seen.pop(t.ref, None)
+                continue
+            seen_now.add(t.ref)
+            first_seen = self._orphan_seen.setdefault(t.ref, now_mono)
+            edited_age = 0.0
+            if getattr(t, "edited", ""):
+                with contextlib.suppress(ValueError):
+                    edited_age = now_epoch - datetime.fromisoformat(t.edited.replace("Z", "+00:00")).timestamp()
+            if (now_mono - first_seen) < ORPHAN_WORKING_AFTER and edited_age < ORPHAN_WORKING_AFTER:
+                continue
+            self._orphan_seen.pop(t.ref, None)
+            before = counts.get(t.ref, 0)
+            await self._recover_ticket(t, pending, counts, alive,
+                                       reason="its worker disappeared while Working")
+            if counts.get(t.ref, 0) != before:
+                changed = True
+        for ref in list(self._orphan_seen):
+            if ref not in seen_now:
+                self._orphan_seen.pop(ref, None)
+        if changed:
+            REQUEUED.write_text(json.dumps(counts))
+
+    async def _recover_stalled(self, card: Ticket, handle: WorkerProc) -> None:
+        """Re-queue (up to MAX_STALL_RECOVERIES) or fail a worker that stalled with zero output."""
+        counts = _load_json(STALL_RECOVERIES)
+        prev = counts.get(card.ref)
+        n = (int(prev.get("count", 0)) if isinstance(prev, dict) else int(prev or 0)) + 1
+        mins = max(1, int(round(handle.stall_idle_s / 60)))
+        step = handle.current_step or "unknown step"
+        counts[card.ref] = {"count": n, "step": step, "at": time.time(), "idle_s": round(handle.stall_idle_s, 1)}
+        with contextlib.suppress(OSError):
+            STALL_RECOVERIES.write_text(json.dumps(counts))
+        if n <= MAX_STALL_RECOVERIES:
+            self.retry_at[card.ref] = time.monotonic() + STALL_RETRY_GAP
+            await self._write(
+                card,
+                jarvis="Queued",
+                note=f"worker stalled ({mins} min on {step}); queued again to recover ({n}/{MAX_STALL_RECOVERIES})",
+                log_lines=[
+                    f"Stalled: no worker activity for {mins} min (step: {step}); Jarvis stopped the worker to recover.",
+                    f"Queued again automatically ({n}/{MAX_STALL_RECOVERIES}) — next run checks existing work and wraps hanging steps with a timeout.",
+                ],
+            )
+            log.warning("%s [%s]: stalled for %d min on %r; auto-requeued (%d/%d)",
+                        card.ref, card.project, mins, step, n, MAX_STALL_RECOVERIES)
+            return
+        msg = (f"Worker stalled {n} times (latest: {mins} min on {step}) and could not recover automatically. "
+               "Check the worker log and queue it again once the hanging step is fixed.")
+        await self._write(card, jarvis="Failed", note=msg[:1900], log_lines=[f"Jarvis Failed: {msg}"])
+        self.finished[card.ref] = time.monotonic()
+        log.warning("%s [%s]: stalled %d times (latest %d min on %r); marked Failed",
+                    card.ref, card.project, n, mins, step)
+        await self.notify(card, "failed", msg, [])
 
     def _adopt(self, t: Ticket, w: dict) -> None:
         """A worker that outlived the old Jarvis: follow its log to the end like any other (ticket 2475b845)."""
@@ -1043,9 +1250,43 @@ class Runner:
             log.info("%s: saved result written to the board", ref)
         PENDING.write_text(json.dumps(pending, ensure_ascii=False))
 
+    def _write_runner_status(self, now_mono: float | None = None) -> None:
+        now_mono = time.monotonic() if now_mono is None else now_mono
+        workers = []
+        for ref, c in sorted(self.current.items()):
+            proc = self.procs.get(ref)
+            workers.append({
+                "ref": ref,
+                "project": c.project,
+                "host": self.hosts.get(ref, NODE_NAME),
+                "step": proc.current_step if proc else "starting",
+                "idle_s": round(max(0.0, now_mono - proc.last_activity), 1) if proc else 0.0,
+                "stalled": bool(proc and proc.stalled),
+            })
+        with contextlib.suppress(OSError):
+            RUNNER_STATUS.write_text(json.dumps({
+                "at": time.time(),
+                "running": sorted(self.running),
+                "waiting": self.wait_reason,
+                "workers": workers,
+            }))
+
+    def _track_workers(self) -> None:
+        """Actively check running workers for stalls and keep runner_status.json fresh."""
+        now_mono = time.monotonic()
+        for ref, proc in list(self.procs.items()):
+            action = proc.check_watchdog(now_mono)
+            if action == "stalled":
+                log.warning("%s [%s]: worker stalled for %.0fs (%s); terminating to recover",
+                            ref, self.project_of.get(ref, "?"), proc.stall_idle_s, proc.current_step)
+        if now_mono - self._last_track >= TRACK_EVERY:
+            self._last_track = now_mono
+            self._write_runner_status(now_mono)
+
     async def _tick(self):
         cutoff = time.monotonic() - 120
         self.finished = {ref: ts for ref, ts in self.finished.items() if ts > cutoff}
+        self._track_workers()
         await self._requeue_after()
         await self._flush_pending()
         cur_ver = projects_version()
@@ -1125,10 +1366,10 @@ class Runner:
             log.info("holding %s", reason)
             self.held_logged = time.monotonic()
         if reason != self.wait_reason:
-            with contextlib.suppress(OSError):
-                RUNNER_STATUS.write_text(json.dumps({"at": time.time(), "running": sorted(self.running),
-                                                     "waiting": reason}))
-        self.wait_reason = reason
+            self.wait_reason = reason
+            self._write_runner_status()
+        else:
+            self.wait_reason = reason
 
     async def _requeue_after(self):
         """Tickets set aside so an urgent one could go first go back in the queue once it has started."""
@@ -1189,17 +1430,24 @@ class Runner:
     def snapshot(self) -> dict:
         """For the phone app (ticket 0815c76f): how many workers run and what each is doing right now."""
         workers = []
+        now_mono = time.monotonic()
         for ref, card in sorted(self.current.items(), key=lambda it: self.started.get(it[0], 0)):
             path = worker_log(card.project, ref)
             step, active = last_step(path) if path else ("starting", 0.0)
+            proc = self.procs.get(ref)
             info = self.worker_info.get(ref) or {}
+            idle_s = (max(0.0, now_mono - proc.last_activity) if proc
+                      else max(0.0, time.time() - active) if active
+                      else max(0.0, time.time() - self.started.get(ref, time.time())))
             workers.append({"project": card.project, "ref": ref, "title": card.title, "url": card.url,
                             "host": self.hosts.get(ref, NODE_NAME),
                             "engine": info.get("engine", ""),
                             "model": info.get("model", ""),
                             "model_label": info.get("model_label", ""),
                             "account": info.get("account", ""),
-                            "started": self.started.get(ref, 0.0), "step": step, "active": active})
+                            "started": self.started.get(ref, 0.0), "step": step, "active": active,
+                            "idle_seconds": round(idle_s, 1),
+                            "stalled": bool(proc and proc.stalled)})
         limits = usagewatch.current_status()
         eff = limits.get("engine") or accounts.active_engine(JARVIS_ENGINE)
         models = usagewatch.engine_models(eff)
@@ -1254,7 +1502,15 @@ class Runner:
         if not self.stop_project(target, reason):
             return []
         end = time.monotonic() + timeout
+        escalate_at = time.monotonic() + STALL_KILL_GRACE
+        escalated = False
         while any(r in self.current for r in refs) and time.monotonic() < end:
+            if not escalated and time.monotonic() >= escalate_at:
+                escalated = True
+                for r in refs:
+                    proc = self.procs.get(r)
+                    if proc and proc.returncode is None:
+                        proc.force_kill()
             await asyncio.sleep(0.5)
         return cards
 
@@ -1387,10 +1643,21 @@ class Runner:
                        "branch and what's already done first, and don't redo finished steps.")
             state["refs"] = [r for r in state["refs"] if r != card.ref]
             USAGE_LIMIT.write_text(json.dumps(state))
+        if not adopt and (stall_prev := _load_json(STALL_RECOVERIES).get(card.ref)):
+            prev_step = stall_prev.get("step") or "unknown step" if isinstance(stall_prev, dict) else "unknown step"
+            prev_mins = max(1, int(round(float(stall_prev.get("idle_s") or 0) / 60))) if isinstance(stall_prev, dict) else 1
+            prompt += (
+                f"\n\nNote: a previous worker run for this ticket stalled for {prev_mins} min on `{prev_step}` "
+                "and Jarvis stopped it automatically to recover. Check `git status`, your branch, any existing "
+                "worktree/changes, and what is already done first so you don't redo finished steps. If a command "
+                "could hang (headless Chromium/Playwright, network request, dev server, or interactive prompt), "
+                "wrap it in a strict `timeout 30` (or appropriate limit) and never leave hanging subprocesses."
+            )
         rejected_until, paused = 0.0, 0.0
         path = LOGS / f"{card.project}-{card.ref}.jsonl"
         cancelled = False
         remote_handle: RemoteWorkerProc | None = None
+        last_handle: WorkerProc | None = None
         await asyncio.to_thread(accounts.reconcile_local, True)
         run_engine = str((adopt or {}).get("engine") or accounts.active_engine(JARVIS_ENGINE))
         worker_email = accounts.active_email() if run_engine == "antigravity" else ""
@@ -1407,7 +1674,8 @@ class Runner:
                         remote_off = int(adopt.get("remote_offset", 0))
                         if not remote_off and replay_until:
                             remote_off = replay_until
-                        handle = RemoteWorkerProc(host, card.ref, int(adopt["pid"]), path, remote_off)
+                        handle = RemoteWorkerProc(host, card.ref, int(adopt["pid"]), path, remote_off,
+                                                  initial_idle=_adopt_idle(path, adopt))
                         adopt = None
                     else:
                         if not attempt:
@@ -1443,7 +1711,7 @@ class Runner:
                 else:
                     if adopt:                      # still running from before the restart: read its log from its start
                         offset, replay_until = int(adopt.get("offset", 0)), path.stat().st_size if path.exists() else 0
-                        handle = WorkerProc(int(adopt["pid"]))
+                        handle = WorkerProc(int(adopt["pid"]), initial_idle=_adopt_idle(path, adopt))
                         adopt = None
                     else:
                         # detached (own session) and writing straight into its log, so a Jarvis restart doesn't
@@ -1463,6 +1731,7 @@ class Runner:
                                                "host": NODE_NAME, "engine": run_engine,
                                                "worktrees": [[str(a), str(b)] for a, b in worktrees]})
                     stream = _follow(path, offset, handle, replay_until)
+                last_handle = handle
                 self.procs[card.ref] = handle
                 async for line, replayed in stream:
                     event = parse_log_line(line)
@@ -1483,11 +1752,16 @@ class Runner:
                             if stype in ("tool", "tool_call"):
                                 handle.end_by = 0.0
                                 txt = _step_text(step)
+                                handle.set_step(" ".join(txt.split()))
                                 state = step.get("state")
                                 if state == "ACTIVE" or (state is None and (not pending or pending[-1] != txt)):
                                     pending.append(txt)
                                 elif state == "DONE" and (not pending or pending[-1] != txt):
                                     pending.append(txt)
+                            elif stype in ("agent_response", "text"):
+                                delta = (step.get("text") or step.get("text_delta") or "").strip()
+                                if delta:
+                                    handle.set_step("writing: " + " ".join(delta.split())[:80])
                         elif event_type == "result":
                             res = event.get("result", {})
                             cid = res.get("conversation_id")
@@ -1495,6 +1769,7 @@ class Runner:
                                 _save_session(engine_session_key(run_engine), cid)
                             result = res.get("response", "") or res.get("error", "")
                             is_error = res.get("status") != "SUCCESS"
+                            handle.set_step("finishing up")
                             handle.end_by = time.time() + BG_AFTER_RESULT if bg else 0.0
                         if replayed:
                             pending = []
@@ -1510,10 +1785,14 @@ class Runner:
                         handle.end_by = 0.0    # woken again (a background task ended): it's working, no deadline
                         for block in event["message"].get("content", []):
                             if block.get("type") == "tool_use":
-                                pending.append(_step_text(block))
+                                txt = _step_text(block)
+                                handle.set_step(" ".join(txt.split()))
+                                pending.append(txt)
                                 if block.get("name") == "TaskStop":
                                     args = block.get("input", {})
                                     stopped_on_purpose.add(str(args.get("task_id") or args.get("shell_id") or ""))
+                            elif block.get("type") == "text" and block.get("text", "").strip():
+                                handle.set_step("writing: " + " ".join(block["text"].split())[:80])
                     elif kind == "system" and event.get("subtype") == "task_started":
                         bg[event.get("task_id", "")] = event.get("description", "")
                     elif kind == "system" and event.get("subtype") == "task_notification":
@@ -1530,6 +1809,7 @@ class Runner:
                             rejected_until = float(info.get("resetsAt") or 0) or time.time() + LIMIT_FALLBACK
                     elif kind == "result":
                         result, is_error = event.get("result") or "", bool(event.get("is_error"))
+                        handle.set_step("finishing up")
                         # still alive only for its background work: that may finish it off shortly, but never
                         # keeps the slot (or a waiting restart) for hours, like a watcher for an evening post
                         handle.end_by = time.time() + BG_AFTER_RESULT if bg else 0.0
@@ -1540,12 +1820,20 @@ class Runner:
                         await self._push_steps(card, pending)
                         pending, last_push = [], time.monotonic()
                 if handle.proc is not None:
-                    rc = await handle.proc.wait()
+                    try:
+                        rc = await asyncio.wait_for(handle.proc.wait(), timeout=STALL_KILL_GRACE * 2)
+                    except asyncio.TimeoutError:
+                        handle.force_kill()
+                        with contextlib.suppress(asyncio.TimeoutError):
+                            await asyncio.wait_for(handle.proc.wait(), timeout=STALL_KILL_GRACE)
+                        rc = handle.proc.returncode if handle.proc.returncode is not None else -signal.SIGKILL
                 else:                          # adopted: not our child, its exit code is unknown
                     rc = 0 if result else 1
                 if pending:
                     await self._push_steps(card, pending)
                     pending = []
+                if handle.stalled and not (result and not is_error) and card.ref not in self.stop_reasons and not handle.ended_late:
+                    break
                 if rc and not result:
                     is_error, result = True, f"Worker exited with code {rc}."
                 unfinished = [d for d in [*bg.values(), *cut.values()] if d]
@@ -1676,12 +1964,21 @@ class Runner:
                     result += "\n\nNote: " + "; ".join(kept)
             if stopped is not None:
                 _drop_ticket_sessions(card.ref)
+                counts = _load_json(STALL_RECOVERIES)
+                if counts.pop(card.ref, None) is not None:
+                    with contextlib.suppress(OSError):
+                        STALL_RECOVERIES.write_text(json.dumps(counts))
                 with contextlib.suppress(Exception):
                     await board.unqueue(card, f"stopped: {stopped}")
         if stopped is not None:
             log.info("%s stopped: %s", card.ref, stopped)
             await self.notify(card, "stopped", f"Stopped the worker ({stopped}). It's off the queue; "
                                                "queue it again to start over.", [])
+            return
+
+        if last_handle and last_handle.stalled and not (result and not is_error) and not last_handle.ended_late:
+            _drop_ticket_sessions(card.ref)
+            await self._recover_stalled(card, last_handle)
             return
 
         if paused:
@@ -1716,7 +2013,7 @@ class Runner:
         await self._write(card, jarvis=status, note=question or result[-1900:],
                           stage="done" if status == "Done" else None, log_lines=[f"Jarvis {status}: {result[-1800:]}"])
         self.finished[card.ref] = time.monotonic()   # don't re-pick it while the board catches up
-        for path in (REQUEUED, RETRIED) if status != "Failed" else (REQUEUED,):
+        for path in (REQUEUED, RETRIED, STALL_RECOVERIES) if status != "Failed" else (REQUEUED,):
             counts = _load_json(path)
             if counts.pop(card.ref, None) is not None:   # it finished: earlier restarts / retries don't count any more
                 path.write_text(json.dumps(counts))

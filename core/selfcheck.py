@@ -83,8 +83,22 @@ async def gather(runner, runner_alive: Callable[[], bool]) -> tuple[list[str], l
     age = time.time() - hb.stat().st_mtime if hb.exists() else None
     facts.append(f"runner: {'alive' if runner_alive() else 'STOPPED'}, last loop "
                  f"{'never' if age is None else f'{age:.0f} s ago'}")
-    live = {t.ref for t in runner.current.values()}
-    facts.append("working now: " + (", ".join(f"{t.ref} [{t.project}]" for t in runner.current.values()) or "none"))
+    live = {t.ref for t in runner.current.values()} | set(getattr(runner, "running", ()))
+    procs = getattr(runner, "procs", {}) or {}
+    now_mono = time.monotonic()
+    working_parts = []
+    for t in runner.current.values():
+        proc = procs.get(t.ref)
+        idle_note = ""
+        if proc and getattr(proc, "last_activity", 0.0):
+            idle_s = max(0.0, now_mono - proc.last_activity)
+            if idle_s >= 120:
+                idle_note = f" (idle {idle_s / 60:.0f}m on {getattr(proc, 'current_step', 'starting')})"
+            if idle_s > runner_mod.WORKER_STALL_SECONDS:
+                items.append((f"stalled:{t.ref}", f"Worker stalled ({idle_s / 60:.0f} min on {getattr(proc, 'current_step', '?')}): "
+                                                 f"{t.ref} [{t.project}] {t.title}"))
+        working_parts.append(f"{t.ref} [{t.project}]{idle_note}")
+    facts.append("working now: " + (", ".join(working_parts) or "none"))
     queued = await board.queued()
     nxt = runner.pick(queued)
     facts.append(f"queued: {len(queued)}" + (f" (next: {nxt[0].ref})" if nxt else ""))

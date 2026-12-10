@@ -29,6 +29,8 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "FROM_SANJAR", tmp_path / "from_sanjar.json")
     monkeypatch.setattr(runner, "USAGE_LIMIT", tmp_path / "usage_limit.json")
     monkeypatch.setattr(runner, "WORKERS", tmp_path / "workers.json")
+    monkeypatch.setattr(runner, "RUNNER_STATUS", tmp_path / "runner_status.json")
+    monkeypatch.setattr(runner, "STALL_RECOVERIES", tmp_path / "stall_recoveries.json")
     monkeypatch.setattr(usagewatch, "FILE", tmp_path / "usage_watch.json")   # never the real usage state
     monkeypatch.setattr(usagewatch, "DAEMON_DIRS", [tmp_path / "daemon"])
 
