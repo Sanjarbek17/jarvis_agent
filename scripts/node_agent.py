@@ -518,9 +518,14 @@ def _remote_pid_alive(pid: int) -> bool:
                 return False
     try:
         os.kill(pid, 0)
-        return True
     except (ProcessLookupError, PermissionError):
         return False
+    if not stat_file.exists():
+        with contextlib.suppress(Exception):
+            out = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True, timeout=5.0).stdout.strip()
+            if not out or "Z" in out:
+                return False
+    return True
 
 
 def worker_prepare(data: dict) -> dict:
@@ -715,8 +720,11 @@ def worker_status(ref: str, offset: int = 0) -> dict:
     chunk = ""
     next_offset = max(0, int(offset))
     file_size = 0
+    log_mtime = 0.0
     if log_path.is_file():
-        file_size = log_path.stat().st_size
+        st = log_path.stat()
+        file_size = st.st_size
+        log_mtime = st.st_mtime
         if file_size > next_offset:
             with log_path.open("rb") as f:
                 f.seek(next_offset)
@@ -733,6 +741,7 @@ def worker_status(ref: str, offset: int = 0) -> dict:
         "chunk": chunk,
         "next_offset": next_offset,
         "file_size": file_size,
+        "log_mtime": log_mtime,
         "shots": shots,
         "host": NODE_NAME,
     }
@@ -766,7 +775,7 @@ def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = Fa
                 if branch in merged:
                     _git_cmd(repo, "branch", "-D", branch)
 
-    if stop_proc or remove_worktrees:
+    if remove_worktrees:
         workers.pop(ref, None)
         _save_json_dict(REMOTE_WORKERS, workers)
     return {"ok": True, "stopped": stopped, "kept": kept, "host": NODE_NAME}
