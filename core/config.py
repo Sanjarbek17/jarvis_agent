@@ -158,16 +158,40 @@ def format_model_name(model_id: str) -> str:
 # runner
 POLL_SECONDS = 10
 # no fixed worker count: core/ramguard.py starts another worker whenever free RAM allows (Sanjar, 2026-11-04)
-NEVER_DO = """Never: delete files outside this project, run `rm -rf` on broad paths, force-push or
-rewrite git history on shared branches, push to main/master, deploy to production servers,
-touch anything involving money or payments, or change system settings."""
+def never_do(push_main: bool = False, deploy: bool = False, project: str = "") -> str:
+    """Build the worker safety rules, lifting `push to main/master` or `deploy to production servers`
+    only when explicitly granted for this ticket or project."""
+    rules = [
+        "delete files outside this project",
+        "run `rm -rf` on broad paths",
+        "force-push or rewrite git history on shared branches",
+    ]
+    if not push_main:
+        rules.append("push to main/master")
+    if not deploy:
+        rules.append("deploy to production servers")
+    rules.extend(["touch anything involving money or payments", "or change system settings."])
+    text = f"Never: {', '.join(rules)}"
+    extras = []
+    if push_main:
+        extras.append(
+            "- Sanjar explicitly allowed THIS ticket to push / merge to main (or master). Push or merge only\n"
+            "  the changes this ticket is about (e.g. the PRs it names), never force-push, and list exactly\n"
+            "  what you pushed or merged (branch, PR numbers, commits) in your summary."
+        )
+    if deploy:
+        scope = f"workers on {project} to deploy its releases" if project else "THIS ticket to deploy"
+        extras.append(
+            f"- Sanjar explicitly allowed {scope} to production servers. Follow the project's\n"
+            "  deploy skill/scripts (run dry-run/checks first where available), never deploy unrelated\n"
+            "  projects, and list the exact deployed tag/commit, servers, and health check in your summary."
+        )
+    return "\n".join([text, *extras])
+
+
+NEVER_DO = never_do()
 # the same rules for a ticket Sanjar allowed to push to main (see grants.py)
-NEVER_DO_MAIN_OK = """Never: delete files outside this project, run `rm -rf` on broad paths, force-push or
-rewrite git history on shared branches, deploy to production servers, touch anything involving
-money or payments, or change system settings.
-- Sanjar explicitly allowed THIS ticket to push / merge to main (or master). Push or merge only
-  the changes this ticket is about (e.g. the PRs it names), never force-push, and list exactly
-  what you pushed or merged (branch, PR numbers, commits) in your summary."""
+NEVER_DO_MAIN_OK = never_do(push_main=True)
 
 def rules_text() -> str:
     """Sanjar's standing rules (config/rules.md), read fresh each time so edits apply at once."""
@@ -232,6 +256,12 @@ def project_dirs(project: str, folder: str = "") -> list[Path]:
     return [d for d in dirs if d.is_dir()] or [DEV]
 
 
+def project_deploy_allowed(project: str) -> bool:
+    """Whether Sanjar allowed workers on this project to deploy releases to production servers."""
+    reload_projects()
+    return bool(PROJECTS.get(project, {}).get("deploy_allowed"))
+
+
 def project_stopped(project: str) -> str:
     """Why this project is stopped ("" = it's active). projects.json "stopped": true or "<date: reason>"
     (ticket 01bca363): Jarvis starts nothing for it and closes its open tickets, so its questions and
@@ -263,6 +293,7 @@ def projects_text(max_about: int = 160) -> str:
     for name, p in PROJECTS.items():
         board = "" if p.get("board") else ", no board"
         host = project_host(name)
+        deploy = ", deploy allowed" if project_deploy_allowed(name) else ""
         stopped_reason = project_stopped(name) if p.get("stopped") else ""
         stopped = f" [STOPPED: {stopped_reason[:60]}]" if p.get("stopped") else ""
         about = " ".join(str(p.get("about") or "").split())
@@ -272,5 +303,5 @@ def projects_text(max_about: int = 160) -> str:
             about = about[:max_about - 1].rstrip() + "…"
         folders = ", ".join(p.get("folders") or []) or "unknown"
         desc = f"{about} " if about else ""
-        lines.append(f"- {name} [{host}]{stopped}: {desc}(folders: {folders}{board})")
+        lines.append(f"- {name} [{host}{deploy}]{stopped}: {desc}(folders: {folders}{board})")
     return "\n".join(lines)

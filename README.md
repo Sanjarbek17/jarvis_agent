@@ -166,7 +166,7 @@ flowchart TD
   - Automatic resolution of blocking questions: `core/autoanswer.py` inspects project documentation, memories, and rules to answer worker questions without waking the user unless human judgment is truly required.
 - **Safe Git Workflow**:
   - Workers always branch from `dev`, run tests, and merge back into `dev` autonomously.
-  - Pushes to `main`/`master` are strictly protected and require explicit temporary grants (`core/grants.py`).
+  - Pushes to `main`/`master` and production deploys are strictly protected and require explicit temporary grants (`core/grants.py`) or `deploy_allowed` in `config/projects.json`.
 
 ### 3. Memory & Context Engine
 
