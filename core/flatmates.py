@@ -133,6 +133,23 @@ def is_flatmates(chat_id: int) -> bool:
     return chat_id == FLATMATES_GROUP_ID
 
 
+APT_CONFIG = FLATMATES_VIEW.parent.parent / "config.json"   # the apartment search's own settings
+
+
+def group_on() -> bool:
+    """The search's switch for this group, the same rule as its group_on(): "flatmates" on and not searching for one
+    client. Off (ticket a914abf7: "stop the group, we're only talking to Abdumannon"), Jarvis posts nothing here, answers
+    nobody and passes nothing to owners; only Sanjar's own orders are still carried out. No readable config: on, as before."""
+    try:
+        cfg = json.loads(APT_CONFIG.read_text())
+    except (OSError, ValueError):
+        return True
+    if not isinstance(cfg, dict):
+        return True
+    client = cfg.get("client") if isinstance(cfg.get("client"), dict) else {}
+    return bool(cfg.get("flatmates")) and not (cfg.get("client_only") or cfg.get("client_id") or client.get("id"))
+
+
 def drop(text: str, photos=(), viewing: bool = False, key: str = "", link: str = "", first: bool = False, reply_to: int = 0,
          mention: bool = False) -> None:
     """For the apartment search: queue a post for the topic. Doesn't wait. viewing: it's about a viewing.
@@ -173,6 +190,10 @@ async def apply_pins(tg) -> None:
                     flat={"key": note.get("key", ""), "link": note.get("link", ""), "place": note.get("head", "")},
                     media_kind="location",
                 )
+            f.unlink(missing_ok=True)
+            continue
+        if not group_on():
+            log.info("Flatmates is off: no pin posted there for %s", note.get("head", "")[:80])
             f.unlink(missing_ok=True)
             continue
         where = await find_post(tg, note["key"], note["link"])
@@ -999,6 +1020,8 @@ def history() -> list[str]:
 async def seed(tg) -> None:
     """At every start: put what's in the group and not in CHAT there, so nothing said while Jarvis was away, or before CHAT
     held its own posts, is forgotten."""
+    if not group_on():
+        return
     known = {r.get("id") for r in _chat()}
     by_id, messages = {}, []
     async for m in tg.iter_messages(FLATMATES_GROUP_ID, limit=SEED):
@@ -1114,6 +1137,9 @@ async def post(tg, note: dict) -> None:
             flat={"key": note.get("key", ""), "link": note.get("link", ""), "place": note["text"]},
             media_kind="photo" if photos else "text",
         )
+        return
+    if not group_on():
+        log.info("Flatmates is off: not posted there: %r", note.get("text", "")[:120])
         return
     key = note.get("key", "")
     original = note.get("reply_to") or (0 if note.get("first") else await find_post(tg, key, note.get("link", "")))
@@ -1291,6 +1317,8 @@ async def on_message(event, name: str) -> None:
     to_jarvis = bool(earlier and earlier.out and replied) or bool(NAMED.search(text))
     if getattr(event, "sender_id", None) == OWNER_ID and to_jarvis and not forwarded and sanjar_order and text:
         await carry_out(event, text, replied)        # his order, by his Telegram id (never a name: names can repeat)
+        return
+    if not group_on():                               # the group is off: nobody else gets an answer or reaches an owner
         return
     if not forwarded:
         _burst.append((event, name, text, replied, bool(earlier and earlier.out and replied)))

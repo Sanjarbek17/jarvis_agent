@@ -1298,3 +1298,50 @@ def test_flatmates_water_query_handling(monkeypatch):
     asyncio.run(f.on_message(ev, "Javohir Aka"))
     assert len(replies) == 1
     assert "470 000" in replies[0]
+
+
+# --- ticket a914abf7: "stop the group, we're only talking to Abdumannon" ------------------------------------------
+
+def group_off(monkeypatch, tmp_path, **cfg):
+    path = tmp_path / "apt_config.json"
+    path.write_text(json.dumps(cfg or {"flatmates": False, "client_only": True, "client_id": 5}))
+    monkeypatch.setattr(f, "APT_CONFIG", path)
+
+
+def test_the_group_is_on_only_with_flatmates_on_and_no_single_client(monkeypatch, tmp_path):
+    assert f.group_on()                                                    # no config: as before
+    group_off(monkeypatch, tmp_path, flatmates=True)
+    assert f.group_on()
+    for cfg in ({"flatmates": False}, {"flatmates": True, "client_only": True}, {"flatmates": True, "client_id": 5},
+                {"flatmates": True, "client": {"id": 5}}):
+        group_off(monkeypatch, tmp_path, **cfg)
+        assert not f.group_on(), cfg
+
+
+def test_with_the_group_off_nobody_gets_an_answer_or_reaches_an_owner(monkeypatch, tmp_path):
+    group_off(monkeypatch, tmp_path)
+    f.FLATMATES_VIEW.write_text(json.dumps([{"key": "@o", "place": "2 rooms, Qorasuv", "status": "still open", "chat": True}]))
+    seen = answered(monkeypatch, {"reply": "I'll ask the owner.", "flat": 1, "ask_owner": "Is it free?", "tell_owner": "Come at 5"})
+    tg, replies = Group(), []
+    asyncio.run(f.on_message(event("Jarvis, bo'shmi? so'rab ber", client=tg, replies=replies), "Ikrom"))
+    assert replies == [] and tg.sent == [] and f.owner_asks() == [] and "prompt" not in seen
+
+
+def test_with_the_group_off_sanjars_own_order_is_still_done(monkeypatch, tmp_path):
+    group_off(monkeypatch, tmp_path)
+    calls = _order_hook(monkeypatch)
+    replies = []
+    asyncio.run(f.on_message(_from(f.OWNER_ID, "Jarvis, #3 ni tashla", client=Group(), replies=replies), "Sanjar"))
+    assert calls and replies == ["Done, I'll stop asking about #3."]
+
+
+def test_with_the_group_off_no_pin_and_no_post_goes_there(tmp_path, monkeypatch):
+    from core import aptclient
+    monkeypatch.setattr(aptclient, "only_client", lambda: None)
+    pins_setup(tmp_path, monkeypatch, 263)
+    group_off(monkeypatch, tmp_path, flatmates=False)
+    tg = PinTg()
+    asyncio.run(f.apply_pins(tg))
+    assert tg.files == [] and tg.texts == [] and not list(f.PINS.glob("*.json"))
+    asyncio.run(f.post(tg, {"text": "🏠 2 rooms, Qorasuv", "photos": []}))
+    assert tg.files == [] and tg.texts == []

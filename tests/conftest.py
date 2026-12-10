@@ -11,7 +11,7 @@ os.environ["JARVIS_NO_RELAY"] = "1"
 
 import pytest
 
-from core import board, guard, localboard, macremote, runner, usagewatch
+from core import board, flatmates, guard, localboard, macremote, runner, usagewatch
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +33,7 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "STALL_RECOVERIES", tmp_path / "stall_recoveries.json")
     monkeypatch.setattr(usagewatch, "FILE", tmp_path / "usage_watch.json")   # never the real usage state
     monkeypatch.setattr(usagewatch, "DAEMON_DIRS", [tmp_path / "daemon"])
+    monkeypatch.setattr(flatmates, "APT_CONFIG", tmp_path / "apartment_config.json")   # never the live search's switch
 
     async def no_probe(*a, **kw):          # never a real Claude call from a test (ticket 59f4e775)
         return False
