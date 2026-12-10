@@ -115,6 +115,10 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
   Mac/iOS/Instagram -> mac) so Mac stays free
 - workers never push to main; when Sanjar clearly says a ticket may ("merge it", "push to main,
   I allow it"), repeat it back, then allow_push_to_main for that ticket and queue/answer it
+- workers never deploy to production servers unless the project allows it (marked "deploy allowed"
+  below, e.g. Theater) or Sanjar grants it for that ticket; when he clearly says a ticket on another
+  project may deploy ("deploy it", "release it, I allow it"), repeat it back, then allow_deploy for
+  that ticket and queue/answer it
 - a ticket queued by mistake -> unqueue_ticket; not needed at all -> drop_ticket; on the wrong
   project's board -> move_ticket (if you filed it wrong yourself, fix it right away and say so)
 - "move this chat to X / this belongs in X" in a Jarvis app or website chat -> move_chat yourself right

@@ -15,9 +15,10 @@ import json
 import logging
 import re
 
-from . import accounts, memory
+from . import accounts, grants, memory
 from .brain import BRAIN_MODEL
-from .config import AGY_BRAIN_MODEL, AGY_CLI, DEV, JARVIS_ENGINE, PROJECTS, reload_projects, rules_text
+from .config import (AGY_BRAIN_MODEL, AGY_CLI, DEV, JARVIS_ENGINE, PROJECTS,
+                     project_deploy_allowed, reload_projects, rules_text)
 
 log = logging.getLogger("jarvis.autoanswer")
 TIMEOUT = 15 * 60
@@ -56,8 +57,7 @@ How to answer:
   to do everything else, put that
   step in the issue as a clear checklist item for Sanjar, mark it as pending, and carry on; never
   tell it to wait for him.
-- Never allow spending money, deploying to production, pushing to main, deleting data, or
-  anything his rules forbid.
+- {deploy_rule}
 - Write 2-6 plain sentences addressed to the worker. No preamble.
 
 Does Sanjar really have to do something himself? Only if nothing useful can go on without his own
@@ -81,9 +81,18 @@ async def answer(card, question: str, result: str) -> dict | None:
     except Exception as e:
         log.warning("memory recall failed: %r", e)
         memories = ""
+    deploy_ok = project_deploy_allowed(card.project) or grants.allowed(card.ref, grants.DEPLOY)
+    deploy_rule = (
+        "Never allow spending money, pushing to main, deleting data, or anything his rules forbid "
+        "(deploying releases for this project is allowed by Sanjar)."
+        if deploy_ok
+        else "Never allow spending money, deploying to production, pushing to main, deleting data, "
+             "or anything his rules forbid."
+    )
     prompt = PROMPT.format(project=card.project, ref=card.ref, title=card.title, url=card.url,
                            question=question, result=result[-3000:], memories=memories or "(nothing found)",
-                           rules=rules_text() or "(none)", folders=", ".join(folders) or "(none)")
+                           rules=rules_text() or "(none)", folders=", ".join(folders) or "(none)",
+                           deploy_rule=deploy_rule)
     for attempt in (0, 1):
         run_engine = accounts.active_engine(JARVIS_ENGINE)
         if run_engine == "antigravity":

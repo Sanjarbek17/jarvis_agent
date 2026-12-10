@@ -11,6 +11,7 @@ from .config import STATE
 GRANTS = STATE / "grants.json"
 GRANT_DAYS = 7
 PUSH_MAIN = "push_main"
+DEPLOY = "deploy"
 
 
 def _load() -> dict[str, dict]:

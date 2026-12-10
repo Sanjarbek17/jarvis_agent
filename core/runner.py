@@ -24,8 +24,9 @@ from .paths import VAR
 from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, serverdocs, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
-from .config import (rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, NEVER_DO, NEVER_DO_MAIN_OK, NODE_NAME, POLL_SECONDS,
-                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_dirs, project_host, project_stopped, projects_version, reload_projects,
+from .config import (rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, never_do, NODE_NAME, POLL_SECONDS,
+                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_deploy_allowed, project_dirs,
+                     project_host, project_stopped, projects_version, reload_projects,
                      AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE, format_model_name)
 
 log = logging.getLogger("jarvis.runner")
@@ -707,9 +708,15 @@ Don't restart Jarvis on the Mac for this ticket: the Mac's Jarvis is only the st
 
 
 def _worker_prompt(t: Ticket, shots: Path) -> str:
+    proj_deploy = project_deploy_allowed(t.project)
+    rules_block = never_do(
+        push_main=grants.allowed(t.ref, grants.PUSH_MAIN),
+        deploy=proj_deploy or grants.allowed(t.ref, grants.DEPLOY),
+        project=t.project if proj_deploy else "",
+    )
     return f"""{_ticket_intro(t)}
 Sanjar is away from the computer and won't approve anything, so work on your own until it's done.
-{NEVER_DO_MAIN_OK if grants.allowed(t.ref, grants.PUSH_MAIN) else NEVER_DO}
+{rules_block}
 {GIT_FLOW}
 - The Mac has only 8 GB of RAM and other workers may be running. Wrap heavy commands (Gradle /
   Flutter / Xcode builds, emulators, Docker builds, video renders, big local models) in
