@@ -969,6 +969,7 @@ class Runner:
         self.hosts: dict[str, str] = {}                 # ref -> execution host ('mac', 'andijon', 'namangan')
         self.worker_info: dict[str, dict[str, str]] = {}  # ref -> {engine, model, model_label, account}
         self.stop_reasons: dict[str, str] = {}          # ref -> why its worker was stopped on purpose
+        self.limit_stops: dict[str, float] = {}         # ref -> until: stopped at Claude's 80% mark (ticket b9f896e7)
         self.in_main: dict[str, str] = {}               # project -> ref of the worker in its main checkout
         self.finished: dict[str, float] = {}            # ticket ref -> when it finished (monotonic)
         self.message: Callable[[str], Awaitable] | None = None   # plain Telegram text to Sanjar
@@ -1344,6 +1345,8 @@ class Runner:
             state.pop("until", None)
             USAGE_LIMIT.write_text(json.dumps(state))
             log.info("usage limit reset: resuming %s", ", ".join(state.get("refs", [])) or "the queue")
+        if await self._claude_pause_hold():
+            return
         for t in self.pick(await board.queued()):
             if self.running and time.monotonic() - max(self.last_start.values(), default=0) < START_GAP:
                 return                       # one start at a time; the next check measures it first
@@ -1365,6 +1368,45 @@ class Runner:
                     return
             self._waiting(None, "")
             self._launch(t)
+
+    async def _claude_pause_hold(self) -> bool:
+        """Sanjar (ticket b9f896e7): "stop the workers if the limit is 80% for the claude accounts". While a Claude
+        window is at usagewatch.PAUSE_AT or more and workers run on Claude, the ones running are stopped (back
+        to Queued, they continue in the same session) and none start; once a reading shows it below again (its
+        window reset) the queue goes on. True = hold new starts."""
+        engine = accounts.active_engine(JARVIS_ENGINE)
+        over = usagewatch.claude_over() if engine == "claude" else {}
+        if not over:
+            if note := usagewatch.end_claude_pause(engine):
+                log.info("claude 80%% pause over: the queue goes on")
+                await self._usage_note(note)
+            return False
+        stopped = []
+        for ref, proc in list(self.procs.items()):
+            if ((self.worker_info.get(ref) or {}).get("engine") != "claude" or ref in self.limit_stops
+                    or ref in self.stop_reasons or proc.returncode is not None):
+                continue
+            self.limit_stops[ref] = over["until"]
+            proc.terminate()
+            stopped.append(ref)
+        if stopped:
+            log.info("claude %s usage at %.0f%%: stopping %s until %s", over["kind"], over["util"] * 100,
+                     ", ".join(stopped), time.strftime("%a %H:%M", time.localtime(over["until"])))
+        if note := usagewatch.start_claude_pause(over, stopped):
+            await self._usage_note(note)
+        nxt = self.pick(await board.queued())
+        if nxt:
+            self._waiting(nxt[0], f"Claude's {over['kind']} usage is at {over['util']:.0%} (workers pause at "
+                          f"{usagewatch.PAUSE_AT:.0%}); it resets at {usagewatch._day(over['until'])}")
+        return True
+
+    @staticmethod
+    async def _usage_note(note: str) -> None:
+        if usagewatch.sender:
+            try:
+                await usagewatch.sender(note)
+            except Exception:
+                log.exception("couldn't send a usage note")
 
     def _waiting(self, t: Ticket | None, why: str):
         """Remember (and log, at most every 5 min) why the next ticket waits; Jarvis shows it in get_status."""
@@ -1660,7 +1702,7 @@ class Runner:
                 "could hang (headless Chromium/Playwright, network request, dev server, or interactive prompt), "
                 "wrap it in a strict `timeout 30` (or appropriate limit) and never leave hanging subprocesses."
             )
-        rejected_until, paused = 0.0, 0.0
+        rejected_until, paused, soft_pause = 0.0, 0.0, False
         path = LOGS / f"{card.project}-{card.ref}.jsonl"
         cancelled = False
         remote_handle: RemoteWorkerProc | None = None
@@ -1845,6 +1887,9 @@ class Runner:
                     is_error, result = True, f"Worker exited with code {rc}."
                 unfinished = [d for d in [*bg.values(), *cut.values()] if d]
                 paused = hit_limit(result, is_error, rejected_until, engine=run_engine)
+                soft_until = self.limit_stops.pop(card.ref, 0.0)
+                if soft_until and not paused and not (result and not is_error):
+                    paused, soft_pause = soft_until, True        # stopped at Claude's 80% mark (ticket b9f896e7)
                 if paused and run_engine == "antigravity" and account_switches < 3:
                     sw = await accounts.handle_usage_limit(worker_email, resets_at=paused, reason="worker_quota")
                     if sw.switched:
@@ -1942,6 +1987,7 @@ class Runner:
             if self.in_main.get(card.project) == card.ref:
                 self.in_main.pop(card.project, None)
             stopped = self.stop_reasons.pop(card.ref, None)
+            self.limit_stops.pop(card.ref, None)
             self.current.pop(card.ref, None)
             self.started.pop(card.ref, None)
             if stopped is not None:          # stopped on purpose: off the queue, not "Failed"
@@ -1989,7 +2035,7 @@ class Runner:
             return
 
         if paused:
-            await self._pause_for_limit(card, paused, result, engine=run_engine)
+            await self._pause_for_limit(card, paused, result, engine=run_engine, soft=soft_pause)
             return
         if await self._handed_over(card, host, result):
             return
@@ -2065,10 +2111,24 @@ class Runner:
         except OSError:
             return time.time()
 
-    async def _pause_for_limit(self, card: Ticket, until: float, result: str, engine: str = ""):
+    async def _pause_for_limit(self, card: Ticket, until: float, result: str, engine: str = "", soft: bool = False):
         """The usage limit stopped this worker: back to Queued (not Failed), no new starts until the
         reset, then it continues in the same session (Sanjar, 2026-11-04: "when reset we should make
-        them continue")."""
+        them continue"). soft: Jarvis stopped it at Claude's 80% mark (ticket b9f896e7); _claude_pause_hold
+        holds the queue and tells Sanjar, so no hard hold and no note here."""
+        if soft:
+            state = limit_state()
+            state["refs"] = sorted(set(state.get("refs", [])) | {card.ref})
+            state["engine"] = "Claude"
+            USAGE_LIMIT.write_text(json.dumps(state))
+            at = usagewatch._day(until)
+            pct = f"{usagewatch.PAUSE_AT:.0%}"
+            await self._write(card, jarvis="Queued", note=f"paused: Claude usage reached {pct}; continues after {at}",
+                              log_lines=[f"Paused: Claude's usage reached {pct}, so Jarvis stopped the worker to keep "
+                                         f"the rest for chat. It continues by itself after {at}."])
+            self.finished[card.ref] = time.monotonic()
+            log.info("%s: paused at Claude's %s mark until %s", card.ref, pct, at)
+            return
         eff = engine or accounts.active_engine(JARVIS_ENGINE)
         engine_name = "Gemini" if eff == "antigravity" or ("quota" in (result or "").lower() and eff == "antigravity") else "Claude"
         state = limit_state()

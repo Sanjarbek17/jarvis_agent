@@ -351,6 +351,7 @@ h1, h2, p { margin: 0; }
 .limit-title { font-weight: 600; font-size: 14px; }
 .limit-active-pill { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .limit-meta { overflow-wrap: anywhere; }
+.limit-paused { color: #f5a623; font-weight: 600; overflow-wrap: anywhere; }
 .limit-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
 .limit-dot.warning { background: #f5a623; }
 .limit-dot.danger { background: var(--danger); }
