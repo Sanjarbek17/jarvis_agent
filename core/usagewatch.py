@@ -43,6 +43,9 @@ WARN_AT = 0.8
 # reset time; the next request uses it up again. So a hit window only counts as reset once its reset
 # time has passed or the bucket is back to at least this much (a real early reset), ticket afbdc95d.
 GEMINI_RESUME_AT = float(os.environ.get("GEMINI_RESUME_AT", 0.25))
+# The weekly bucket trickles back the same way after a weekly hit (0% -> 0.3% within minutes); below
+# this it still counts as used up until its reset time (ticket 0f7d5ebb).
+GEMINI_WEEKLY_RESUME_AT = float(os.environ.get("GEMINI_WEEKLY_RESUME_AT", 0.05))
 GEMINI_CACHE_TTL = int(os.environ.get("GEMINI_CACHE_TTL", 30))  # seconds to cache live Gemini quota
 DAEMON_DIRS = [
     Path.home() / ".gemini" / "antigravity" / "daemon",
@@ -335,19 +338,24 @@ def observe_gemini(data: dict) -> list[str]:
     gwk = data.get("gemini_weekly") or {}
     w_rem = gwk.get("remaining")
     w_reset = float(gwk.get("resets_at") or 0.0)
-    weekly_rejected = bool(gwk and w_rem is not None and float(w_rem) <= 0.0 and (not w_reset or w_reset > now))
-    rejected = g5h.get("status") == "rejected" or rem <= 0.0 or weekly_rejected
-    hit_window = int(w_reset) if (weekly_rejected and w_reset > now) else window
-
     s = _load()
     gem = s.get("gemini") or {}
+    from . import accounts
+    store = accounts.load_store()
+    active = (store.get("accounts") or {}).get(accounts._norm_email(store.get("active_email"))) or {}
+    weekly_hit_before = bool(w_reset > now and gem.get("hit") == int(w_reset)) or accounts._hit_this_week(active, data, now)
+    # used up, or the trickle refill after a weekly hit in this same week, not a reset (ticket 0f7d5ebb)
+    weekly_rejected = bool(gwk and w_rem is not None and (not w_reset or w_reset > now) and (
+        float(w_rem) <= 0.0 or (weekly_hit_before and float(w_rem) < GEMINI_WEEKLY_RESUME_AT)))
+    rejected = g5h.get("status") == "rejected" or rem <= 0.0 or weekly_rejected
+    hit_window = int(w_reset) if (weekly_rejected and w_reset > now) else window
     if not rejected and window > now and gem.get("hit") == window and rem < GEMINI_RESUME_AT:
         rejected = True     # the trickle refill after a hit in this same window, not a reset (ticket afbdc95d)
-    gem.update(window=window, util=util, remaining=rem, seen_at=now, allowed=not rejected)
+    gem.update(window=window, util=util, remaining=rem, seen_at=now, allowed=not rejected,
+               limited_by=("weekly" if weekly_rejected else "5h") if rejected else "")
     if "gemini_weekly" in data:
         gem.update(weekly_remaining=gwk.get("remaining"), weekly_resets_at=gwk.get("resets_at"))
 
-    from . import accounts
     in_fallback = accounts.is_claude_fallback(JARVIS_ENGINE)
 
     notes = []
@@ -356,7 +364,7 @@ def observe_gemini(data: dict) -> list[str]:
 
     hit_key = hit_window or -1
     if rejected and gem.get("hit") != hit_key:
-        gem.update(hit=hit_key, warned=hit_key)
+        gem.update(hit=hit_key, warned=hit_key, hit_kind="weekly" if weekly_rejected else "5h")
         if hit_window:
             gem["reset_due"] = hit_window
         if not in_fallback:
@@ -392,7 +400,7 @@ def reset_for_account_switch(email: str = "", quota: dict | None = None) -> None
     s["engine"] = "antigravity"
     s["allowed"] = True
     gem = s.get("gemini") or {}
-    for key in ("hit", "warned", "reset_due", "window", "util", "remaining", "weekly_remaining", "weekly_resets_at"):
+    for key in ("hit", "hit_kind", "limited_by", "reset_due", "window", "util", "remaining", "weekly_remaining", "weekly_resets_at"):
         gem.pop(key, None)
     gem["allowed"] = True
     if email:
@@ -451,7 +459,8 @@ def check_reset(now: float | None = None) -> list[str]:
     if gdue and now >= gdue:
         gem.pop("reset_due", None)
         s["gemini"] = gem
-        msg = "✅ The Gemini 5-hour limit has reset. Workers are running again."
+        kind = "weekly" if gem.get("hit_kind") == "weekly" else "5-hour"
+        msg = f"✅ The Gemini {kind} limit has reset. Workers are running again."
         if msg not in notes:
             notes.append(msg)
 
@@ -726,6 +735,8 @@ def current_status(force: bool = False) -> dict:
             "status": status_str,
             "weekly_remaining": gem.get("weekly_remaining"),
             "weekly_resets_at": gem.get("weekly_resets_at"),
+            # can't be used right now although the 5-hour bucket has room: "5h" or "weekly" (ticket 0f7d5ebb)
+            "limited_by": "" if gem.get("allowed", True) else (gem.get("limited_by") or "5h"),
             "seen_at": gem.get("seen_at", 0),
             "model": agy_models["worker_model"],
             "model_label": agy_models["worker_model_label"],

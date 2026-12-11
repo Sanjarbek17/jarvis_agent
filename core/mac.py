@@ -235,7 +235,7 @@ class MacWorker:
                     if sw.fallback_engine == "claude":
                         if sw.fallback_activated and usagewatch.sender:
                             peers_note = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
-                            at = time.strftime("%H:%M", time.localtime(sw.earliest_reset)) if sw.earliest_reset else "reset"
+                            at = usagewatch._day(sw.earliest_reset) if sw.earliest_reset else "reset"
                             with contextlib.suppress(Exception):
                                 await usagewatch.sender(
                                     f"🔄 All Antigravity accounts hit their quota limit; falling back to Claude until {at}{peers_note}."

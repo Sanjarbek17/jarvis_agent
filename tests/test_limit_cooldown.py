@@ -51,7 +51,7 @@ def test_hit_without_reset_time_uses_last_reading_when_probe_fails(tmp_path, mon
     st = accounts.load_store()
     st["active_email"] = "b@gmail.com"
     accounts.save_store(st)
-    until = asyncio.run(accounts._real_reset(accounts.load_store(), "b@gmail.com", "a@gmail.com", time.time()))
+    until, _ = asyncio.run(accounts._real_reset(accounts.load_store(), "b@gmail.com", "a@gmail.com", time.time()))
     assert until == r5
 
 

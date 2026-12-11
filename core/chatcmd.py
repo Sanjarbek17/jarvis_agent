@@ -8,7 +8,7 @@ import asyncio
 import contextlib
 import time
 
-from . import accounts, cluster, runner
+from . import accounts, cluster, runner, usagewatch
 from .config import JARVIS_ENGINE, NODE_NAME
 
 ENGINE_COMMANDS = frozenset({
@@ -139,7 +139,7 @@ def _format_account_line(idx: int, item: dict) -> str:
         parts.append("✅ active")
     if item["limited"]:
         until = float(item.get("limited_until") or 0.0)
-        at = time.strftime("%H:%M", time.localtime(until)) if until > time.time() else "later"
+        at = usagewatch._day(until) if until > time.time() else "later"
         parts.append(f"⚠️ limited until {at}")
     elif not item["active"]:
         parts.append("available")
@@ -177,7 +177,7 @@ async def _status_text() -> str:
         mode = "manual"
     elif fb["active"]:
         until = float(fb.get("until") or 0.0)
-        at = time.strftime("%H:%M", time.localtime(until)) if until > time.time() else "reset"
+        at = usagewatch._day(until) if until > time.time() else "reset"
         mode = f"auto fallback until {at}"
     else:
         mode = f"default (`{JARVIS_ENGINE}`)"
