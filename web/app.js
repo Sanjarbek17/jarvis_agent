@@ -394,7 +394,7 @@ function drawChats(project) {
   if (title && named) title.textContent = named.title;
   const rows = chats.map(c => h("div", { class: `chat-row ${c.id === open?.id ? "on" : ""}` },
     h("a", { class: "row", href: chatLink(project, c.id) },
-      h("span", { class: "grow" }, h("div", { class: "name", text: c.title }), h("div", { class: "about", text: c.last.replace(/\*\*|`/g, "") || "No messages yet" })),
+      h("span", { class: "grow" }, h("div", { class: "name", text: c.title }), h("div", { class: "about", text: plainSnippet(c.last) || "No messages yet" })),
       h("span", { class: "when", text: ago(c.updated) })),
     h("button", { class: "row-del", type: "button", title: `Delete ${c.title}`, "aria-label": `Delete ${c.title}`, onclick: () => deleteSheet({ id: c.id, project, title: c.title }) }, icon("trash"))));
   const boardRow = project === GENERAL ? null : h("a", { class: `row ${location.hash.startsWith(boardLink(project)) ? "on" : ""}`, href: boardLink(project) },
@@ -825,9 +825,21 @@ async function openFile(file, button) {
   button.textContent = label;
 }
 
+/** Plain single-line preview of a markdown message (for reply quotes and chat list previews). */
+function plainSnippet(raw) {
+  return String(raw || "")
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+    .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+["'][^"']*["'])?\)/g, "$1")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*>[ \t]?/gm, "")
+    .replace(/\*\*|__|~~|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** A short line for a quoted message (ticket 256550ce). */
 function snippet(m) {
-  const text = (m.text || "").replace(/\s+/g, " ").trim();
+  const text = plainSnippet(m.text);
   if (text) return text.length > 120 ? `${text.slice(0, 120)}…` : text;
   if (m.images) return "📷 Image";
   if (m.files?.length) return `📎 ${m.files[0].title || m.files[0]}`;
@@ -864,7 +876,7 @@ function bubble(m, gap) {
     image(name).then(url => { pic.src = url; }, () => pic.replaceWith(h("div", { class: "muted small", text: "Image not available" })));
     el.append(pic);
   }
-  if (m.text) el.append(h("div", { class: "text" }, rich(m.text)));
+  if (m.text) el.append(h("div", { class: "text md" }, rich(m.text)));
   for (const file of m.files || []) {
     const btn = h("button", { class: "file", text: `${file.title} · ${sizeText(file.size)}`, onclick: () => openFile(file, btn) });
     el.append(btn);
@@ -889,14 +901,280 @@ function lightbox(src) {
   box.focus();
 }
 
-/** Jarvis's light Markdown as DOM nodes: code fences, **bold**, `code`, bullets and links. */
+/** Jarvis Markdown -> DOM nodes (safe: textContent only, never innerHTML). */
 function rich(text) {
   const out = document.createDocumentFragment();
-  text.split(/```[^\n]*\n?/).forEach((part, i) => {
-    if (i % 2) out.append(h("pre", { text: part.replace(/\n$/, "") }));
-    else if (part) inline(part.replace(/^[ \t]*[-*][ \t]+/gm, "•  "), out);
-  });
+  const normalized = String(text || "").replace(/\r\n?/g, "\n");
+  if (!normalized.trim()) return out;
+  renderBlocks(normalized.split("\n"), out);
   return out;
+}
+
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const HR_RE = /^ {0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/;
+const HEADING_RE = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+const QUOTE_RE = /^ {0,3}>[ \t]?(.*)$/;
+const UL_RE = /^([ \t]*)(?:[-*+]|•)[ \t]+(.*)$/;
+const OL_RE = /^([ \t]*)(\d{1,9})([.)])[ \t]+(.*)$/;
+const TABLE_SEP_CELL_RE = /^:?-{1,}:?$/;
+const MD_ESCAPABLE = new Set("\\`*_{}[]()#+-.!~|<>");
+
+function indentOf(line) {
+  let n = 0;
+  for (const ch of line) {
+    if (ch === " ") n += 1;
+    else if (ch === "\t") n += 2;
+    else break;
+  }
+  return n;
+}
+
+function dedentBy(line, n) {
+  let removed = 0;
+  let idx = 0;
+  while (idx < line.length && removed < n) {
+    if (line[idx] === " ") { removed += 1; idx += 1; }
+    else if (line[idx] === "\t") { removed += 2; idx += 1; }
+    else break;
+  }
+  return line.slice(idx);
+}
+
+function matchListItem(line) {
+  let m = line.match(UL_RE);
+  if (m) {
+    const indent = indentOf(m[1]);
+    return { indent, kind: "ul", start: 1, contentIndent: indent + 2, text: m[2] };
+  }
+  m = line.match(OL_RE);
+  if (m) {
+    const indent = indentOf(m[1]);
+    return { indent, kind: "ol", start: Number(m[2]), contentIndent: indent + m[2].length + 2, text: m[4] };
+  }
+  return null;
+}
+
+function matchFence(line) {
+  const m = line.match(FENCE_RE);
+  if (!m) return null;
+  const fence = m[1];
+  const info = m[2].trim();
+  if (fence[0] === "`" && info.includes("`")) return null;
+  return { ch: fence[0], len: fence.length, lang: info.split(/\s+/)[0] || "" };
+}
+
+function splitTableRow(line) {
+  const cells = [];
+  let cur = "";
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "\\" && line[i + 1] === "|") {
+      cur += "|";
+      i += 1;
+    } else if (line[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += line[i];
+    }
+  }
+  cells.push(cur.trim());
+  if (line.trimStart().startsWith("|") && cells[0] === "") cells.shift();
+  if (line.trimEnd().endsWith("|") && cells.length && cells[cells.length - 1] === "") cells.pop();
+  return cells;
+}
+
+function parseTableAlign(lines, i) {
+  if (i + 1 >= lines.length) return null;
+  if (!lines[i].includes("|") || !lines[i + 1].includes("|")) return null;
+  const header = splitTableRow(lines[i]);
+  const sep = splitTableRow(lines[i + 1]);
+  if (!header.length || sep.length !== header.length) return null;
+  const aligns = [];
+  for (const cell of sep) {
+    if (!TABLE_SEP_CELL_RE.test(cell)) return null;
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    aligns.push(left && right ? "center" : right ? "right" : left ? "left" : "");
+  }
+  return { header, aligns };
+}
+
+function isBlockStart(lines, i) {
+  const line = lines[i];
+  if (!line || /^[ \t]*$/.test(line)) return false;
+  return !!(
+    matchFence(line) ||
+    HR_RE.test(line) ||
+    HEADING_RE.test(line) ||
+    QUOTE_RE.test(line) ||
+    matchListItem(line) ||
+    parseTableAlign(lines, i)
+  );
+}
+
+function renderBlocks(lines, out) {
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^[ \t]*$/.test(line)) {
+      i += 1;
+      continue;
+    }
+
+    const fence = matchFence(line);
+    if (fence) {
+      i += 1;
+      const code = [];
+      const closeRe = new RegExp(`^ {0,3}${fence.ch}{${fence.len},}[ \\t]*$`);
+      while (i < lines.length && !closeRe.test(lines[i])) {
+        code.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      const pre = h("pre");
+      if (fence.lang) pre.dataset.lang = fence.lang;
+      pre.append(h("code", { text: code.join("\n") }));
+      out.append(pre);
+      continue;
+    }
+
+    if (HR_RE.test(line)) {
+      out.append(h("hr"));
+      i += 1;
+      continue;
+    }
+
+    const hm = line.match(HEADING_RE);
+    if (hm) {
+      const heading = h(`h${hm[1].length}`);
+      inline(hm[2], heading);
+      out.append(heading);
+      i += 1;
+      continue;
+    }
+
+    if (QUOTE_RE.test(line)) {
+      const qLines = [];
+      while (i < lines.length) {
+        const qm = lines[i].match(QUOTE_RE);
+        if (!qm) break;
+        qLines.push(qm[1]);
+        i += 1;
+      }
+      const bq = h("blockquote");
+      renderBlocks(qLines, bq);
+      out.append(bq);
+      continue;
+    }
+
+    const tbl = parseTableAlign(lines, i);
+    if (tbl) {
+      const theadRow = h("tr");
+      tbl.header.forEach((cell, col) => {
+        const th = h("th", tbl.aligns[col] ? { style: `text-align:${tbl.aligns[col]}` } : {});
+        inline(cell, th);
+        theadRow.append(th);
+      });
+      const tbody = h("tbody");
+      i += 2;
+      while (i < lines.length && !/^[ \t]*$/.test(lines[i]) && lines[i].includes("|")) {
+        if (matchFence(lines[i]) || HEADING_RE.test(lines[i]) || HR_RE.test(lines[i]) || QUOTE_RE.test(lines[i])) break;
+        const cells = splitTableRow(lines[i]);
+        const tr = h("tr");
+        for (let col = 0; col < tbl.header.length; col++) {
+          const td = h("td", tbl.aligns[col] ? { style: `text-align:${tbl.aligns[col]}` } : {});
+          inline(cells[col] ?? "", td);
+          tr.append(td);
+        }
+        tbody.append(tr);
+        i += 1;
+      }
+      out.append(h("div", { class: "md-table-wrap" }, h("table", {}, h("thead", {}, theadRow), tbody)));
+      continue;
+    }
+
+    const lm = matchListItem(line);
+    if (lm) {
+      i = renderList(lines, i, lm.indent, lm.kind, lm.start, out);
+      continue;
+    }
+
+    const para = [line];
+    i += 1;
+    while (i < lines.length && !/^[ \t]*$/.test(lines[i]) && !isBlockStart(lines, i)) {
+      para.push(lines[i]);
+      i += 1;
+    }
+    const p = h("p");
+    inline(para.join("\n"), p);
+    out.append(p);
+  }
+}
+
+function renderList(lines, i, baseIndent, kind, start, out) {
+  const listEl = h(kind, kind === "ol" && start !== 1 ? { start: String(start) } : {});
+  while (i < lines.length) {
+    if (/^[ \t]*$/.test(lines[i])) {
+      let k = i + 1;
+      while (k < lines.length && /^[ \t]*$/.test(lines[k])) k += 1;
+      const nextItem = k < lines.length ? matchListItem(lines[k]) : null;
+      if (!nextItem || nextItem.indent !== baseIndent || nextItem.kind !== kind) break;
+      i = k;
+    }
+    const item = matchListItem(lines[i]);
+    if (!item || item.indent !== baseIndent || item.kind !== kind) break;
+
+    const itemLines = [item.text];
+    i += 1;
+    while (i < lines.length) {
+      if (/^[ \t]*$/.test(lines[i])) {
+        let k = i + 1;
+        while (k < lines.length && /^[ \t]*$/.test(lines[k])) k += 1;
+        if (k >= lines.length) break;
+        const km = matchListItem(lines[k]);
+        if ((km && km.indent > baseIndent) || (!km && indentOf(lines[k]) >= baseIndent + 2)) {
+          itemLines.push("");
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      const next = matchListItem(lines[i]);
+      if (next) {
+        if (next.indent <= baseIndent) break;
+        itemLines.push(dedentBy(lines[i], Math.min(next.indent, item.contentIndent)));
+        i += 1;
+        continue;
+      }
+      if (isBlockStart(lines, i) && indentOf(lines[i]) <= baseIndent) break;
+      itemLines.push(dedentBy(lines[i], item.contentIndent));
+      i += 1;
+    }
+
+    while (itemLines.length && /^[ \t]*$/.test(itemLines[itemLines.length - 1])) itemLines.pop();
+    const li = h("li");
+    let target = li;
+    const task = itemLines[0]?.match(/^\[([ xX])\][ \t]+(.*)$/);
+    if (task) {
+      li.className = "md-task";
+      itemLines[0] = task[2];
+      target = h("span", { class: "md-task-body" });
+      li.append(h("input", { type: "checkbox", disabled: true, ...(task[1] !== " " ? { checked: true } : {}) }), target);
+    }
+
+    const hasBlank = itemLines.some(l => /^[ \t]*$/.test(l));
+    if (!hasBlank && !isBlockStart(itemLines, 0)) {
+      let splitAt = itemLines.findIndex((l, idx) => idx > 0 && isBlockStart(itemLines, idx));
+      if (splitAt === -1) splitAt = itemLines.length;
+      inline(itemLines.slice(0, splitAt).join("\n"), target);
+      if (splitAt < itemLines.length) renderBlocks(itemLines.slice(splitAt), target);
+    } else {
+      renderBlocks(itemLines, target);
+    }
+    listEl.append(li);
+  }
+  out.append(listEl);
+  return i;
 }
 
 // Endings a bare address must have to be a web address, so file names (appserver.py, README.md) never become
@@ -909,6 +1187,7 @@ function linkify(text, out) {
   let at = 0;
   for (const m of text.matchAll(LINK)) {
     const shown = m[0].replace(/[.,;:!?'"]+$/, "");
+    if (!shown) continue;
     out.append(text.slice(at, m.index));
     at = m.index + shown.length;
     const href = /^https?:/i.test(shown) ? shown : `https://${shown}`;
@@ -917,19 +1196,302 @@ function linkify(text, out) {
   out.append(text.slice(at));
 }
 
-function inline(text, out) {
-  const marks = /\*\*(.+?)\*\*|`([^`\n]+)`/g;
-  let at = 0;
-  for (const m of text.matchAll(marks)) {
-    linkify(text.slice(at, m.index), out);
-    at = m.index + m[0].length;
-    if (m[1]) {
-      const strong = h("strong");
-      linkify(m[1], strong);                 // a bold address is still a link (the one that failed was bold)
-      out.append(strong);
-    } else out.append(h("code", { text: m[2] }));   // code stays as it is
+function appendText(text, out, allowLinks = true) {
+  const parts = text.split("\n");
+  parts.forEach((part, idx) => {
+    if (idx > 0) out.append(h("br"));
+    if (!part) return;
+    if (allowLinks) linkify(part, out);
+    else out.append(part);
+  });
+}
+
+function findClosingTicks(text, from, count) {
+  let j = from;
+  while (j < text.length) {
+    if (text[j] === "`") {
+      let run = 0;
+      while (j + run < text.length && text[j + run] === "`") run += 1;
+      if (run === count) return j;
+      j += run;
+    } else {
+      j += 1;
+    }
   }
-  linkify(text.slice(at), out);
+  return -1;
+}
+
+function parseLinkAt(text, start) {
+  const isImage = text[start] === "!";
+  const bracketStart = isImage ? start + 1 : start;
+  if (text[bracketStart] !== "[") return null;
+
+  let j = bracketStart + 1;
+  let depth = 1;
+  let bracketEnd = -1;
+  while (j < text.length) {
+    if (text[j] === "\\" && j + 1 < text.length) { j += 2; continue; }
+    if (text[j] === "\n" && text[j + 1] === "\n") return null;
+    if (text[j] === "`") {
+      let ticks = 0;
+      while (j + ticks < text.length && text[j + ticks] === "`") ticks += 1;
+      const close = findClosingTicks(text, j + ticks, ticks);
+      if (close !== -1) { j = close + ticks; continue; }
+      j += ticks;
+      continue;
+    }
+    if (text[j] === "[") depth += 1;
+    else if (text[j] === "]") {
+      depth -= 1;
+      if (depth === 0) { bracketEnd = j; break; }
+    }
+    j += 1;
+  }
+  if (bracketEnd === -1 || text[bracketEnd + 1] !== "(") return null;
+
+  let k = bracketEnd + 2;
+  while (k < text.length && /[ \t]/.test(text[k])) k += 1;
+  let url = "";
+  if (text[k] === "<") {
+    k += 1;
+    const urlStart = k;
+    while (k < text.length && text[k] !== ">" && text[k] !== "\n") k += 1;
+    if (text[k] !== ">") return null;
+    url = text.slice(urlStart, k);
+    k += 1;
+  } else {
+    let parenDepth = 0;
+    while (k < text.length) {
+      const ch = text[k];
+      if (ch === "\\" && k + 1 < text.length && !/\s/.test(text[k + 1])) {
+        url += text[k + 1];
+        k += 2;
+        continue;
+      }
+      if (ch === "(") { parenDepth += 1; url += ch; k += 1; continue; }
+      if (ch === ")") {
+        if (parenDepth === 0) break;
+        parenDepth -= 1;
+        url += ch;
+        k += 1;
+        continue;
+      }
+      if (/\s/.test(ch)) break;
+      url += ch;
+      k += 1;
+    }
+  }
+  if (!url) return null;
+
+  while (k < text.length && /[ \t]/.test(text[k])) k += 1;
+  let title = "";
+  if ((text[k] === '"' || text[k] === "'") && k + 1 < text.length) {
+    const q = text[k];
+    k += 1;
+    const tStart = k;
+    while (k < text.length && text[k] !== q && text[k] !== "\n") {
+      if (text[k] === "\\" && k + 1 < text.length) k += 2;
+      else k += 1;
+    }
+    if (text[k] !== q) return null;
+    title = text.slice(tStart, k);
+    k += 1;
+    while (k < text.length && /[ \t]/.test(text[k])) k += 1;
+  }
+  if (text[k] !== ")") return null;
+  return { isImage, label: text.slice(bracketStart + 1, bracketEnd), url: url.trim(), title, endIndex: k + 1 };
+}
+
+function fileRefNode(filePath, label, title) {
+  let clean = filePath;
+  if (/^file:\/\//i.test(clean)) {
+    clean = clean.replace(/^file:\/\//i, "");
+    try { clean = decodeURIComponent(clean); } catch { /* keep as-is */ }
+  }
+  const copy = () => {
+    navigator.clipboard?.writeText?.(clean).then(
+      () => toast(`Copied path: ${clean}`),
+      () => toast(clean),
+    ) ?? toast(clean);
+  };
+  const span = h("span", {
+    class: "md-file",
+    role: "button",
+    tabindex: "0",
+    title: title ? `${title} (${clean})` : clean,
+    onclick: copy,
+    onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); copy(); } },
+  });
+  if (label) inline(label, span, { inLink: true });
+  else span.textContent = clean;
+  return span;
+}
+
+function renderParsedLink(link, out) {
+  const { isImage, label, url, title } = link;
+  if (/^(?:https?:\/\/|mailto:)/i.test(url)) {
+    const a = h("a", {
+      href: url,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      ...(title || isImage ? { title: title || url } : {}),
+    });
+    if (label) inline(label, a, { inLink: true });
+    else a.textContent = url;
+    out.append(a);
+    return;
+  }
+  if (url.startsWith("#/")) {
+    const a = h("a", { href: url, ...(title ? { title } : {}) });
+    if (label) inline(label, a, { inLink: true });
+    else a.textContent = url;
+    out.append(a);
+    return;
+  }
+  if (/^(?:javascript|data|vbscript):/i.test(url)) {
+    inline(label || url, out, { inLink: true });
+    return;
+  }
+  out.append(fileRefNode(url, label, title));
+}
+
+function findInlineClose(text, from, delim) {
+  const isUnder = delim[0] === "_";
+  let j = from;
+  while (j <= text.length - delim.length) {
+    if (text[j] === "\\" && j + 1 < text.length) { j += 2; continue; }
+    if (text[j] === "`") {
+      let ticks = 0;
+      while (j + ticks < text.length && text[j + ticks] === "`") ticks += 1;
+      const close = findClosingTicks(text, j + ticks, ticks);
+      if (close !== -1) { j = close + ticks; continue; }
+      j += ticks;
+      continue;
+    }
+    if (text[j] === "[" || (text[j] === "!" && text[j + 1] === "[")) {
+      const link = parseLinkAt(text, j);
+      if (link) { j = link.endIndex; continue; }
+    }
+    if (text.startsWith(delim, j)) {
+      const prev = j > 0 ? text[j - 1] : "";
+      const next = text[j + delim.length] || "";
+      if (prev && !/\s/.test(prev) && (!isUnder || !/\w/.test(next))) return j;
+    }
+    j += 1;
+  }
+  return -1;
+}
+
+function inline(text, out, opts = {}) {
+  let i = 0;
+  let buf = "";
+  const flush = () => {
+    if (!buf) return;
+    appendText(buf, out, !opts.inLink);
+    buf = "";
+  };
+
+  while (i < text.length) {
+    const ch = text[i];
+
+    if (ch === "\\" && i + 1 < text.length && MD_ESCAPABLE.has(text[i + 1])) {
+      buf += text[i + 1];
+      i += 2;
+      continue;
+    }
+
+    if (ch === "`") {
+      let ticks = 0;
+      while (i + ticks < text.length && text[i + ticks] === "`") ticks += 1;
+      const close = findClosingTicks(text, i + ticks, ticks);
+      if (close !== -1) {
+        flush();
+        let code = text.slice(i + ticks, close).replace(/\n/g, " ");
+        if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) {
+          code = code.slice(1, -1);
+        }
+        out.append(h("code", { text: code }));
+        i = close + ticks;
+        continue;
+      }
+      buf += text.slice(i, i + ticks);
+      i += ticks;
+      continue;
+    }
+
+    if (ch === "<" && !opts.inLink) {
+      const am = text.slice(i).match(/^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i);
+      if (am) {
+        flush();
+        out.append(h("a", { href: am[1], target: "_blank", rel: "noopener noreferrer", text: am[1] }));
+        i += am[0].length;
+        continue;
+      }
+    }
+
+    if ((ch === "[" || (ch === "!" && text[i + 1] === "[")) && !opts.inLink) {
+      const link = parseLinkAt(text, i);
+      if (link) {
+        flush();
+        renderParsedLink(link, out);
+        i = link.endIndex;
+        continue;
+      }
+    }
+
+    const tri = text.slice(i, i + 3);
+    if ((tri === "***" || tri === "___") && text[i + 3] && !/\s/.test(text[i + 3])) {
+      const prev = i > 0 ? text[i - 1] : "";
+      if (tri[0] !== "_" || !/\w/.test(prev)) {
+        const close = findInlineClose(text, i + 3, tri);
+        if (close > i + 3) {
+          flush();
+          const strong = h("strong");
+          const em = h("em");
+          inline(text.slice(i + 3, close), em, opts);
+          strong.append(em);
+          out.append(strong);
+          i = close + 3;
+          continue;
+        }
+      }
+    }
+
+    const dbl = text.slice(i, i + 2);
+    if ((dbl === "**" || dbl === "__" || dbl === "~~") && text[i + 2] && !/\s/.test(text[i + 2])) {
+      const prev = i > 0 ? text[i - 1] : "";
+      if (dbl[0] !== "_" || !/\w/.test(prev)) {
+        const close = findInlineClose(text, i + 2, dbl);
+        if (close > i + 2) {
+          flush();
+          const el = h(dbl === "~~" ? "del" : "strong");
+          inline(text.slice(i + 2, close), el, opts);
+          out.append(el);
+          i = close + 2;
+          continue;
+        }
+      }
+    }
+
+    if ((ch === "*" || ch === "_") && text[i + 1] && !/\s/.test(text[i + 1]) && text[i + 1] !== ch) {
+      const prev = i > 0 ? text[i - 1] : "";
+      if (ch !== "_" || !/\w/.test(prev)) {
+        const close = findInlineClose(text, i + 1, ch);
+        if (close > i + 1) {
+          flush();
+          const el = h("em");
+          inline(text.slice(i + 1, close), el, opts);
+          out.append(el);
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+
+    buf += ch;
+    i += 1;
+  }
+  flush();
 }
 
 function composer(chat) {
@@ -1455,7 +2017,7 @@ function drawTicket(data, editing = false) {
       CLOSED.test(t.status) || working ? null : act("Mark done", "done"),
       local ? h("button", { class: "btn", text: "Edit", onclick: () => drawTicket(data, true) }) : null,
       CLOSED.test(t.status) || working ? null : act("Drop", "drop", "btn", `Drop "${t.title}"?`)),
-    h("pre", { class: "ticket-text", text: data.text || "This ticket has no text." }),
+    data.text ? h("div", { class: "ticket-text md" }, rich(data.text)) : h("p", { class: "muted", text: "This ticket has no text." }),
     data.log.length ? h("details", { class: "log", open: steps.length > 0 },
       h("summary", { text: `Jarvis's log (${data.log.length})` }),
       ...data.log.map(l => h("div", { class: l.line.startsWith("• ") ? "muted small" : "", text: l.line }))) : null,
