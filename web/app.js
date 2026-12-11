@@ -2340,7 +2340,13 @@ function limitCard(modelName, lim, opts = {}) {
   // the tracker's own verdict: the weekly bucket can block it while the 5-hour one still has room
   const blockedBy = lim.limited_by || "";
   const isDanger = Boolean(blockedBy) || lim.remaining <= 0 || weekLeft === 0;
-  const isWarn = usedPct >= 80 || (weekLeft !== null && weekLeft <= 20);
+  // workers paused at Claude's 80% mark until the window resets (ticket b9f896e7)
+  const paused = lim.paused || null;
+  const pausedText = paused
+    ? `Workers paused: ${paused.kind ? `${paused.kind} usage` : "usage"} at ${Math.round((paused.util || 0) * 100)}%`
+      + ` (limit ${Math.round((paused.at || 0.8) * 100)}%) · they continue after ${paused.until_str || "the reset"}`
+    : "";
+  const isWarn = Boolean(paused) || usedPct >= 80 || (weekLeft !== null && weekLeft <= 20);
   const levelClass = isDanger ? "danger" : isWarn ? "warning" : "ok";
   const resetStr = lim.resets_at_str ? ` · resets at ${lim.resets_at_str}` : "";
   const weeklyStr = weekLeft === null ? ""
@@ -2358,9 +2364,11 @@ function limitCard(modelName, lim, opts = {}) {
       ),
       h("span", { class: `limit-badge ${levelClass}`, text: blockedBy === "weekly"
         ? `Weekly limit used up${lim.weekly_resets_str ? ` · until ${lim.weekly_resets_str}` : ""}`
-        : blockedBy ? "5-hour limit used up" : `${remPct}% remaining` })
+        : blockedBy ? "5-hour limit used up"
+        : paused ? `Workers paused${paused.until_str ? ` · until ${paused.until_str}` : ""}` : `${remPct}% remaining` })
     ),
     metaText ? h("div", { class: "limit-meta muted small", text: metaText }) : null,
+    pausedText ? h("div", { class: "limit-paused small", text: pausedText }) : null,
     h("div", { class: "limit-bar-bg" },
       h("div", { class: `limit-bar-fill ${levelClass}`, style: `width: ${usedPct}%` })
     ),

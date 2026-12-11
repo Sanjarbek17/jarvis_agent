@@ -314,6 +314,84 @@ def claude_usage(wait: bool = False) -> dict | None:
     return data
 
 
+# --- Pausing workers at 80% of a Claude window (ticket b9f896e7) -------------------------------
+# Sanjar: "we should stop the workers if the limit is 80% for the claude accounts". When Claude's 5-hour or
+# weekly window reaches PAUSE_AT, the runner stops the workers running on Claude (they go back to Queued and
+# continue in the same session later) and starts none until a reading shows it below PAUSE_AT again (its
+# window reset). The rest is left for Jarvis's own chat. One note when it pauses, one when it resumes.
+PAUSE_AT = float(os.environ.get("CLAUDE_PAUSE_AT", 0.8))     # 0 (or 1 and above) turns it off
+
+
+def claude_over(now: float | None = None) -> dict:
+    """{kind: "5-hour"|"weekly", util, until} when a Claude window is at PAUSE_AT or more, else {}.
+    Reads the newest reading of each window: the live usage endpoint and the workers' rate_limit_events."""
+    if not 0 < PAUSE_AT < 1:
+        return {}
+    now = time.time() if now is None else now
+    readings = []                                   # (kind, util, resets_at, seen_at)
+    live = claude_usage()
+    if live:
+        for key, kind in (("five_hour", "5-hour"), ("seven_day", "weekly")):
+            win = live.get(key) or {}
+            if win:
+                readings.append((kind, float(win.get("util") or 0), float(win.get("resets_at") or 0),
+                                 float(live.get("seen_at") or 0)))
+    s = _load()
+    if s.get("engine") == "claude":
+        readings.append(("5-hour", float(s.get("util") or 0), float(s.get("window") or 0), float(s.get("seen_at") or 0)))
+    if s.get("week_resets"):
+        readings.append(("weekly", float(s.get("week_util") or 0), float(s["week_resets"]),
+                         float(s.get("week_seen_at") or 0)))
+    latest: dict[str, tuple[float, float, float]] = {}
+    for kind, util, resets, seen in readings:
+        if resets <= now:                           # that window has reset since this reading
+            continue
+        if kind not in latest or seen > latest[kind][2]:
+            latest[kind] = (util, resets, seen)
+    over = [(resets, kind, util) for kind, (util, resets, _) in latest.items() if util >= PAUSE_AT]
+    if not over:
+        return {}
+    resets, kind, util = max(over)                  # the window that keeps it paused longest
+    return {"kind": kind, "util": util, "until": resets}
+
+
+def claude_pause() -> dict:
+    """The current 80% pause ({kind, util, until, since, refs}) or {}."""
+    return _load().get("claude_pause") or {}
+
+
+def start_claude_pause(over: dict, stopped: list[str] = ()) -> str:
+    """Record (or update) the pause; the note for Sanjar the first time only ("" after that)."""
+    s = _load()
+    cur = s.get("claude_pause") or {}
+    first = not cur
+    cur.update(kind=over["kind"], util=over["util"], until=over["until"])
+    cur.setdefault("since", time.time())
+    cur["refs"] = sorted(set(cur.get("refs") or []) | set(stopped))
+    s["claude_pause"] = cur
+    _save(s)
+    if not first:
+        return ""
+    if stopped:
+        what = f"I stopped {len(stopped)} running worker{'s' if len(stopped) > 1 else ''} ({', '.join(stopped)}) and paused the queue"
+    else:
+        what = "I paused the workers"
+    return (f"⏸ Claude's {over['kind']} usage reached {over['util']:.0%}, so {what}. They carry on by themselves "
+            f"after {_day(over['until'])}, when it resets.")
+
+
+def end_claude_pause(engine: str = "claude") -> str:
+    """Clear the pause; the note for Sanjar ("" if there was none)."""
+    s = _load()
+    cur = s.pop("claude_pause", None)
+    if not cur:
+        return ""
+    _save(s)
+    if engine != "claude":
+        return "▶️ Workers are running again: they're back on Gemini, so Claude's usage no longer holds them."
+    return f"▶️ Claude's usage is below {PAUSE_AT:.0%} again. Workers are running again."
+
+
 def five_hour(info: dict) -> dict:
     """{utilization, resetsAt, status} of the 5-hour window from one rate_limit_info, or {}."""
     win = ((info or {}).get("unifiedWindows") or {}).get("five_hour") or {}
@@ -427,6 +505,9 @@ def observe(info: dict) -> list[str]:
     s, notes = _load(), []
     now = time.time()
     s.update(window=window, util=util, seen_at=now, allowed=not rejected, engine="claude")
+    week = ((info.get("unifiedWindows") or {}).get("seven_day") or {})
+    if week.get("resetsAt") and week.get("utilization") is not None:
+        s.update(week_util=float(week["utilization"]), week_resets=float(week["resetsAt"]), week_seen_at=now)
     if not rejected and float(s.get("reset_due") or 0) > now:
         s["reset_due"] = now          # reset early (e.g. Sanjar reset it): "work goes on" now, not at the old time
     if rejected and s.get("hit") != window:
@@ -434,7 +515,10 @@ def observe(info: dict) -> list[str]:
         notes.append(f"⛔ The Claude 5-hour limit is used up. Workers pause and carry on by themselves after {_at(window)}.")
     elif not rejected and util >= WARN_AT and s.get("warned") != window and s.get("hit") != window:
         s["warned"] = window
-        notes.append(f"⚠️ Claude's 5-hour usage is at {util:.0%}. It resets at {_at(window)}.")
+        from . import accounts
+        if not (0 < PAUSE_AT <= util and accounts.active_engine(JARVIS_ENGINE) == "claude"):
+            # at PAUSE_AT the runner pauses the workers and says so itself (ticket b9f896e7)
+            notes.append(f"⚠️ Claude's 5-hour usage is at {util:.0%}. It resets at {_at(window)}.")
     _save(s)
     for n in notes:
         log.info("usage note: %s", n)
@@ -779,6 +863,15 @@ def current_status(force: bool = False) -> dict:
             **({"account": claude_email} if claude_email else {}),
             **({"org": claude_org} if claude_org else {}),
         }
+        if float(s.get("week_resets") or 0) > time.time():
+            res["claude"].update(weekly_remaining=max(0.0, 1.0 - float(s.get("week_util") or 0)),
+                                 weekly_resets_at=s["week_resets"], weekly_resets_str=_day(float(s["week_resets"])))
+    pause = s.get("claude_pause") or {}
+    if pause and "claude" in res:
+        res["claude"]["paused"] = {"kind": pause.get("kind", ""), "util": pause.get("util", 0.0),
+                                   "until": pause.get("until", 0.0),
+                                   "until_str": _day(float(pause["until"])) if pause.get("until") else "",
+                                   "at": PAUSE_AT}
     return res
 
 
