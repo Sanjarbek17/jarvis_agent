@@ -166,6 +166,7 @@ async def close_chrome_of(owner: str, older_than: float = -1) -> None:
         await asyncio.wait_for(proc.wait(), 60)   # workers need it; no new worker starts while it's unreachable
 LIMIT_MARGIN = 120           # start again this long after the announced reset
 PROBE_EVERY = 10 * 60        # while held for the limit, read the live usage this often (an early reset ends the hold)
+GEMINI_CHECK_EVERY = 5 * 60   # Claude at 80%: look for an Antigravity account with free usage this often (b9f896e7)
 LIMIT_FALLBACK = 30 * 60     # no reset time known: try again after this long
 _LIMIT_TEXT = accounts.LIMIT_TEXT
 # a "done" result whose ending says it is waiting on Sanjar (a merge, approval, decision...)
@@ -969,7 +970,7 @@ class Runner:
         self.hosts: dict[str, str] = {}                 # ref -> execution host ('mac', 'andijon', 'namangan')
         self.worker_info: dict[str, dict[str, str]] = {}  # ref -> {engine, model, model_label, account}
         self.stop_reasons: dict[str, str] = {}          # ref -> why its worker was stopped on purpose
-        self.limit_stops: dict[str, float] = {}         # ref -> until: stopped at Claude's 80% mark (ticket b9f896e7)
+        self.limit_stops: dict[str, tuple[float, str]] = {}  # ref -> (until, "pause"|"gemini"): stopped at Claude's 80% (b9f896e7)
         self.in_main: dict[str, str] = {}               # project -> ref of the worker in its main checkout
         self.finished: dict[str, float] = {}            # ticket ref -> when it finished (monotonic)
         self.message: Callable[[str], Awaitable] | None = None   # plain Telegram text to Sanjar
@@ -981,6 +982,7 @@ class Runner:
         self._adopted: set[str] = set()                 # refs whose live worker was adopted after a restart
         self._probed = 0.0                              # last live usage reading asked for (monotonic)
         self._agy_probed = 0.0                          # last early-reset Antigravity probe during Claude fallback
+        self._gemini_checked = -1e9                     # last look for a free Gemini account at Claude's 80% (b9f896e7)
         self._projects_ver = projects_version()
         self._sync_task: asyncio.Task | None = None
         self.retry_at: dict[str, float] = {}           # ref -> not started again before this (monotonic)
@@ -1370,34 +1372,62 @@ class Runner:
             self._launch(t)
 
     async def _claude_pause_hold(self) -> bool:
-        """Sanjar (ticket b9f896e7): "stop the workers if the limit is 80% for the claude accounts". While a Claude
-        window is at usagewatch.PAUSE_AT or more and workers run on Claude, the ones running are stopped (back
-        to Queued, they continue in the same session) and none start; once a reading shows it below again (its
-        window reset) the queue goes on. True = hold new starts."""
+        """Sanjar (ticket b9f896e7): "stop the workers if the limit is 80% for the claude accounts", then "do not
+        stop them completely: it should switch to gemini if freed usage". When a Claude window is at
+        usagewatch.PAUSE_AT or more:
+        - if an Antigravity account has both its 5-hour and weekly usage free, Jarvis goes back to Gemini and
+          the workers still on Claude are moved there (stopped, back to Queued, they start again on Gemini);
+        - else the Claude workers are stopped (back to Queued, they continue later) and none start, until
+          Claude's window resets or a Gemini account frees up (checked every GEMINI_CHECK_EVERY).
+        True = hold new starts."""
         engine = accounts.active_engine(JARVIS_ENGINE)
-        over = usagewatch.claude_over() if engine == "claude" else {}
+        on_claude = [ref for ref, proc in self.procs.items()
+                     if (self.worker_info.get(ref) or {}).get("engine") == "claude" and proc.returncode is None
+                     and ref not in self.limit_stops and ref not in self.stop_reasons]
+        over = usagewatch.claude_over() if engine == "claude" or on_claude else {}
+        switch_note = ""
+        if over and engine == "claude" and accounts.configured_engine(JARVIS_ENGINE) == "antigravity" \
+                and time.monotonic() - self._gemini_checked > GEMINI_CHECK_EVERY:
+            self._gemini_checked = time.monotonic()
+            sw = await accounts.check_available_after_limit(probe_all=True)
+            if sw and sw.switched:
+                self._clear_limit_hold()
+                engine = accounts.active_engine(JARVIS_ENGINE)
+                if sw.newly_switched:
+                    peers = f" (synced to {', '.join(sw.synced_nodes)})" if sw.synced_nodes else ""
+                    switch_note = (f"🔄 Claude's {over['kind']} usage is at {over['util']:.0%}, and Antigravity account "
+                                   f"{sw.new_email} has free usage{peers}: switched to Gemini, workers keep going.")
+                log.info("claude at %.0f%%: back to Antigravity account %s", over["util"] * 100, sw.new_email)
         if not over:
             if note := usagewatch.end_claude_pause(engine):
                 log.info("claude 80%% pause over: the queue goes on")
                 await self._usage_note(note)
             return False
-        stopped = []
-        for ref, proc in list(self.procs.items()):
-            if ((self.worker_info.get(ref) or {}).get("engine") != "claude" or ref in self.limit_stops
-                    or ref in self.stop_reasons or proc.returncode is not None):
-                continue
-            self.limit_stops[ref] = over["until"]
-            proc.terminate()
-            stopped.append(ref)
-        if stopped:
+        if engine != "claude":               # Gemini has room: Claude workers move over, the queue goes on
+            for ref in on_claude:
+                self.limit_stops[ref] = (0.0, "gemini")
+                self.procs[ref].terminate()
+            if on_claude:
+                log.info("claude at %.0f%%: moving %s to Gemini", over["util"] * 100, ", ".join(on_claude))
+                switch_note += (" " if switch_note else "") + f"Moving {', '.join(on_claude)} from Claude to Gemini."
+            ended = usagewatch.end_claude_pause(engine)
+            if switch_note or ended:
+                await self._usage_note(switch_note or ended)
+            return False
+        for ref in on_claude:
+            self.limit_stops[ref] = (over["until"], "pause")
+            self.procs[ref].terminate()
+        if on_claude:
             log.info("claude %s usage at %.0f%%: stopping %s until %s", over["kind"], over["util"] * 100,
-                     ", ".join(stopped), time.strftime("%a %H:%M", time.localtime(over["until"])))
-        if note := usagewatch.start_claude_pause(over, stopped):
+                     ", ".join(on_claude), time.strftime("%a %H:%M", time.localtime(over["until"])))
+        gemini = accounts.configured_engine(JARVIS_ENGINE) == "antigravity"
+        if note := usagewatch.start_claude_pause(over, on_claude, gemini_checked=gemini):
             await self._usage_note(note)
         nxt = self.pick(await board.queued())
         if nxt:
             self._waiting(nxt[0], f"Claude's {over['kind']} usage is at {over['util']:.0%} (workers pause at "
-                          f"{usagewatch.PAUSE_AT:.0%}); it resets at {usagewatch._day(over['until'])}")
+                          f"{usagewatch.PAUSE_AT:.0%}){' and no Gemini account is free' if gemini else ''}; "
+                          f"it resets at {usagewatch._day(over['until'])}")
         return True
 
     @staticmethod
@@ -1688,7 +1718,7 @@ class Runner:
         if card.ref in state.get("refs", []) and not adopt:     # it was cut off by the usage limit: carry on
             eng = state.get("engine", "Claude")
             prompt += (f"\n\nNote: you already started this ticket and were stopped mid-work by the {eng} "
-                       "usage limit, which has reset now. Continue where you left off: check git status, your "
+                       "usage limit and can go on now (on Claude or Gemini). Continue where you left off: check git status, your "
                        "branch and what's already done first, and don't redo finished steps.")
             state["refs"] = [r for r in state["refs"] if r != card.ref]
             USAGE_LIMIT.write_text(json.dumps(state))
@@ -1702,7 +1732,7 @@ class Runner:
                 "could hang (headless Chromium/Playwright, network request, dev server, or interactive prompt), "
                 "wrap it in a strict `timeout 30` (or appropriate limit) and never leave hanging subprocesses."
             )
-        rejected_until, paused, soft_pause = 0.0, 0.0, False
+        rejected_until, paused, soft_pause = 0.0, 0.0, ""
         path = LOGS / f"{card.project}-{card.ref}.jsonl"
         cancelled = False
         remote_handle: RemoteWorkerProc | None = None
@@ -1887,9 +1917,9 @@ class Runner:
                     is_error, result = True, f"Worker exited with code {rc}."
                 unfinished = [d for d in [*bg.values(), *cut.values()] if d]
                 paused = hit_limit(result, is_error, rejected_until, engine=run_engine)
-                soft_until = self.limit_stops.pop(card.ref, 0.0)
-                if soft_until and not paused and not (result and not is_error):
-                    paused, soft_pause = soft_until, True        # stopped at Claude's 80% mark (ticket b9f896e7)
+                soft = self.limit_stops.pop(card.ref, None)
+                if soft and not paused and not (result and not is_error):
+                    paused, soft_pause = soft[0] or time.time(), soft[1]   # stopped at Claude's 80% (ticket b9f896e7)
                 if paused and run_engine == "antigravity" and account_switches < 3:
                     sw = await accounts.handle_usage_limit(worker_email, resets_at=paused, reason="worker_quota")
                     if sw.switched:
@@ -2111,11 +2141,12 @@ class Runner:
         except OSError:
             return time.time()
 
-    async def _pause_for_limit(self, card: Ticket, until: float, result: str, engine: str = "", soft: bool = False):
+    async def _pause_for_limit(self, card: Ticket, until: float, result: str, engine: str = "", soft: str = ""):
         """The usage limit stopped this worker: back to Queued (not Failed), no new starts until the
         reset, then it continues in the same session (Sanjar, 2026-11-04: "when reset we should make
-        them continue"). soft: Jarvis stopped it at Claude's 80% mark (ticket b9f896e7); _claude_pause_hold
-        holds the queue and tells Sanjar, so no hard hold and no note here."""
+        them continue"). soft: Jarvis stopped it at Claude's 80% mark (ticket b9f896e7): "pause" = until Claude
+        resets or Gemini frees up, "gemini" = to go on with Gemini right away. _claude_pause_hold holds the queue
+        (or not) and tells Sanjar, so no hard hold and no note here."""
         if soft:
             state = limit_state()
             state["refs"] = sorted(set(state.get("refs", [])) | {card.ref})
@@ -2123,11 +2154,16 @@ class Runner:
             USAGE_LIMIT.write_text(json.dumps(state))
             at = usagewatch._day(until)
             pct = f"{usagewatch.PAUSE_AT:.0%}"
-            await self._write(card, jarvis="Queued", note=f"paused: Claude usage reached {pct}; continues after {at}",
-                              log_lines=[f"Paused: Claude's usage reached {pct}, so Jarvis stopped the worker to keep "
-                                         f"the rest for chat. It continues by itself after {at}."])
+            if soft == "gemini":
+                note = f"moved to Gemini: Claude usage reached {pct}"
+                line = f"Moved: Claude's usage reached {pct}, so Jarvis stopped the worker; it goes on with Gemini."
+            else:
+                note = f"paused: Claude usage reached {pct}; continues after {at} or when Gemini is free"
+                line = (f"Paused: Claude's usage reached {pct} and no Gemini account was free, so Jarvis stopped the "
+                        f"worker. It continues by itself after {at}, or sooner on Gemini if an account frees up.")
+            await self._write(card, jarvis="Queued", note=note, log_lines=[line])
             self.finished[card.ref] = time.monotonic()
-            log.info("%s: paused at Claude's %s mark until %s", card.ref, pct, at)
+            log.info("%s: stopped at Claude's %s mark (%s)", card.ref, pct, note)
             return
         eff = engine or accounts.active_engine(JARVIS_ENGINE)
         engine_name = "Gemini" if eff == "antigravity" or ("quota" in (result or "").lower() and eff == "antigravity") else "Claude"
