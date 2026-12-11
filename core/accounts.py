@@ -1143,9 +1143,11 @@ async def handle_usage_limit(
         )
 
 
-async def check_available_after_limit(probe_early: bool = False) -> SwitchResult | None:
+async def check_available_after_limit(probe_early: bool = False, probe_all: bool = False) -> SwitchResult | None:
     """Called while waiting on a usage limit or running in Claude fallback:
-    detects manual switches, expired account cooldowns, or early Antigravity resets."""
+    detects manual switches, expired account cooldowns, or early Antigravity resets.
+    probe_all (in Claude fallback): read every account's live quota, also those still marked limited, and
+    switch to the first with both its 5-hour and weekly usage free (Claude is at 80%, ticket b9f896e7)."""
     if configured_engine() != "antigravity":
         return None
     async with _get_lock():
@@ -1183,7 +1185,8 @@ async def check_available_after_limit(probe_early: bool = False) -> SwitchResult
         if (cur and cur_until > now) or in_fallback:
             ready = [
                 a for e, a in accounts.items()
-                if (in_fallback or e != cur) and float(a.get("limited_until") or 0.0) <= now
+                if (in_fallback or e != cur) and (float(a.get("limited_until") or 0.0) <= now
+                                                  or (probe_all and in_fallback))
             ]
             ready.sort(
                 key=lambda a: (*_candidate_sort_key(a, now), 1 if a["email"] == cur else 0),
@@ -1198,6 +1201,8 @@ async def check_available_after_limit(probe_early: bool = False) -> SwitchResult
                 if not await asyncio.to_thread(write_os_credential, cand["payload"]):
                     continue
                 quota = await probe_current_quota()
+                if not quota and float(cand.get("limited_until") or 0.0) > now:
+                    continue                   # still marked limited and no reading says otherwise (probe_all)
                 if quota:
                     _record_quota(store, c_email, quota, now=now)
                     exhausted, q_reset, q_reason = _quota_exhausted(quota, now=now, **_hits(cand, quota, now))

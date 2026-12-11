@@ -360,7 +360,7 @@ def claude_pause() -> dict:
     return _load().get("claude_pause") or {}
 
 
-def start_claude_pause(over: dict, stopped: list[str] = ()) -> str:
+def start_claude_pause(over: dict, stopped: list[str] = (), gemini_checked: bool = False) -> str:
     """Record (or update) the pause; the note for Sanjar the first time only ("" after that)."""
     s = _load()
     cur = s.get("claude_pause") or {}
@@ -376,8 +376,10 @@ def start_claude_pause(over: dict, stopped: list[str] = ()) -> str:
         what = f"I stopped {len(stopped)} running worker{'s' if len(stopped) > 1 else ''} ({', '.join(stopped)}) and paused the queue"
     else:
         what = "I paused the workers"
+    gem = (" No Gemini account has free usage either; I switch to Gemini as soon as one does."
+           if gemini_checked else "")
     return (f"⏸ Claude's {over['kind']} usage reached {over['util']:.0%}, so {what}. They carry on by themselves "
-            f"after {_day(over['until'])}, when it resets.")
+            f"after {_day(over['until'])}, when it resets.{gem}")
 
 
 def end_claude_pause(engine: str = "claude") -> str:
@@ -388,7 +390,7 @@ def end_claude_pause(engine: str = "claude") -> str:
         return ""
     _save(s)
     if engine != "claude":
-        return "▶️ Workers are running again: they're back on Gemini, so Claude's usage no longer holds them."
+        return ""      # back on Gemini: the switch itself is told ("🔄 ... switching back"), not twice
     return f"▶️ Claude's usage is below {PAUSE_AT:.0%} again. Workers are running again."
 
 

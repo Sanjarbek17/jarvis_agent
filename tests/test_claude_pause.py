@@ -154,7 +154,7 @@ def test_stopped_worker_goes_back_to_queued_and_continues(monkeypatch, tmp_path)
     monkeypatch.setattr(runner, "SESSIONS", tmp_path / "sessions.json")
     until = time.time() + 3600
     r = runner.Runner(notify)
-    r.limit_stops["c1"] = until
+    r.limit_stops["c1"] = (until, "pause")
     card = Ticket(page_id="p-c1", ref="c1", project="A", title="t", status="", jarvis="Queued", note="", sprint="", url="u")
     asyncio.run(r._work(card))
     assert writes[-1]["jarvis"] == "Queued" and "80%" in writes[-1]["note"]
@@ -169,3 +169,156 @@ def test_status_shows_the_pause_on_the_claude_card(monkeypatch):
     u.start_claude_pause({"kind": "5-hour", "util": 0.85, "until": until})
     card = u.current_status()["claude"]
     assert card["paused"]["until"] == until and card["paused"]["at"] == 0.8 and card["paused"]["until_str"]
+
+
+# --- Sanjar's addition: "do not stop them completely, it should switch to gemini if freed usage" ---------------
+
+def gemini_tick(monkeypatch, switch_result):
+    """One tick at Claude 82% in Claude fallback; check_available_after_limit returns `switch_result`."""
+    engine = {"now": "claude"}
+    monkeypatch.setattr(runner.accounts, "active_engine", lambda *a, **k: engine["now"])
+    monkeypatch.setattr(runner.accounts, "configured_engine", lambda *a, **k: "antigravity")
+    monkeypatch.setattr(runner.accounts, "is_claude_fallback", lambda *a, **k: engine["now"] == "claude")
+    calls = []
+
+    async def check(probe_early=False, probe_all=False):
+        calls.append(probe_all)
+        if probe_all and switch_result:
+            engine["now"] = "antigravity"
+            return switch_result
+        return None
+
+    monkeypatch.setattr(runner.accounts, "check_available_after_limit", check)
+    tickets = [NS(ref="q1", project="B", due="")]
+
+    async def queued():
+        return tickets
+
+    monkeypatch.setattr(runner.board, "queued", queued)
+    monkeypatch.setattr(runner.board, "startable", lambda t: True)
+    monkeypatch.setattr(runner, "online", lambda: True)
+    monkeypatch.setattr(runner.board, "ticket_host", lambda t: "elsewhere")
+    monkeypatch.setattr(runner.board, "pinned_to", lambda t: "")
+    notes, started = [], []
+
+    async def note(t):
+        notes.append(t)
+
+    monkeypatch.setattr(u, "sender", note)
+    live(monkeypatch, 0.82)
+    r = runner.Runner(lambda *a: None)
+    r._launch = lambda t: started.append(t.ref)
+    claude = FakeProc()
+    r.procs = {"c1": claude}
+    r.worker_info = {"c1": {"engine": "claude"}}
+    asyncio.run(r._tick())
+    return r, claude, notes, started, calls
+
+
+def test_at_80_with_a_free_gemini_account_it_switches_and_keeps_working(monkeypatch):
+    sw = NS(switched=True, newly_switched=True, new_email="b@gmail.com", synced_nodes=[])
+    r, claude, notes, started, calls = gemini_tick(monkeypatch, sw)
+    assert True in calls
+    assert claude.terminated and r.limit_stops["c1"] == (0.0, "gemini")      # moves to Gemini, no wait
+    assert started == ["q1"] and not u.claude_pause()                          # the queue keeps going
+    assert len(notes) == 1 and "switched to Gemini" in notes[0] and "c1" in notes[0]
+
+
+def test_at_80_with_no_free_gemini_account_it_pauses(monkeypatch):
+    r, claude, notes, started, calls = gemini_tick(monkeypatch, None)
+    assert True in calls and claude.terminated and r.limit_stops["c1"][1] == "pause"
+    assert started == [] and "no Gemini account is free" in r.wait_reason
+    assert len(notes) == 1 and notes[0].startswith("⏸") and "No Gemini account" in notes[0]
+
+
+def test_the_gemini_check_is_not_repeated_every_tick(monkeypatch):
+    r, claude, notes, started, calls = gemini_tick(monkeypatch, None)
+    n = len([c for c in calls if c])
+    asyncio.run(r._tick())
+    assert len([c for c in calls if c]) == n                                 # next look after GEMINI_CHECK_EVERY
+    r._gemini_checked -= runner.GEMINI_CHECK_EVERY + 1
+    asyncio.run(r._tick())
+    assert len([c for c in calls if c]) == n + 1
+
+
+def test_moved_worker_is_queued_again_at_once(monkeypatch, tmp_path):
+    writes = []
+
+    async def update(t, **kw):
+        writes.append(kw)
+
+    async def append_log(pid, lines):
+        pass
+
+    class Proc:
+        def __init__(self, out):
+            out.write(json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}).encode() + b"\n")
+            self.returncode, self.pid = 0, 1
+
+        async def wait(self):
+            return self.returncode
+
+    async def exec_(*cmd, **kw):
+        return Proc(kw["stdout"])
+
+    async def notify(c, kind, text, photos):
+        pass
+
+    monkeypatch.setattr(runner.board, "update", update)
+    monkeypatch.setattr(runner.board, "append_log", append_log)
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", exec_)
+    monkeypatch.setattr(runner, "project_dirs", lambda p: [tmp_path])
+    monkeypatch.setattr(runner, "SHOTS", tmp_path)
+    monkeypatch.setattr(runner, "LOGS", tmp_path)
+    monkeypatch.setattr(runner, "SESSIONS", tmp_path / "sessions.json")
+    r = runner.Runner(notify)
+    r.limit_stops["c1"] = (0.0, "gemini")
+    card = Ticket(page_id="p-c1", ref="c1", project="A", title="t", status="", jarvis="Queued", note="", sprint="", url="u")
+    asyncio.run(r._work(card))
+    assert writes[-1]["jarvis"] == "Queued" and "Gemini" in writes[-1]["note"]
+    assert "until" not in json.loads(runner.USAGE_LIMIT.read_text())
+
+
+def test_probe_all_finds_a_gemini_account_still_marked_limited(monkeypatch):
+    from core import accounts
+    from tests.test_claude_fallback import _seed_store
+    _seed_store(monkeypatch, ["a@gmail.com", "b@gmail.com"])
+    monkeypatch.setattr(accounts, "_sync_to_cluster", lambda: asyncio.sleep(0, result=[]))
+    now = time.time()
+    st = accounts.load_store()
+    st["fallback_engine"] = "claude"
+    for e in st["accounts"].values():
+        e["limited_until"] = now + 3 * 86400                       # both marked limited until the weekly reset
+    accounts.save_store(st)
+    free = {"a@gmail.com": False, "b@gmail.com": True}
+
+    async def probe(timeout=20.0):
+        email = accounts.read_os_credential()["id_token_email"]
+        if free[email]:
+            return {"gemini_5h": {"remaining": 0.9, "resets_at": now + 3600},
+                    "gemini_weekly": {"remaining": 0.5, "resets_at": now + 86400}}
+        return {"gemini_5h": {"remaining": 0.9, "resets_at": now + 3600},
+                "gemini_weekly": {"remaining": 0.0, "resets_at": now + 86400}}
+
+    monkeypatch.setattr(accounts, "probe_current_quota", probe)
+    assert asyncio.run(accounts.check_available_after_limit()) is None      # without probe_all: still waits
+    sw = asyncio.run(accounts.check_available_after_limit(probe_all=True))
+    assert sw.switched and sw.new_email == "b@gmail.com" and sw.returned_from_fallback
+    assert accounts.active_engine("antigravity") == "antigravity"
+
+
+def test_probe_all_never_switches_on_a_failed_reading(monkeypatch):
+    from core import accounts
+    from tests.test_claude_fallback import _seed_store
+    _seed_store(monkeypatch, ["a@gmail.com"])
+    st = accounts.load_store()
+    st["fallback_engine"] = "claude"
+    st["accounts"]["a@gmail.com"]["limited_until"] = time.time() + 86400
+    accounts.save_store(st)
+
+    async def probe(timeout=20.0):
+        return None
+
+    monkeypatch.setattr(accounts, "probe_current_quota", probe)
+    assert asyncio.run(accounts.check_available_after_limit(probe_all=True)) is None
+    assert accounts.active_engine("antigravity") == "claude"
