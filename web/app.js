@@ -2296,7 +2296,7 @@ function activeStatusCard(w) {
   let modeLabel = "Active";
   let modeClass = "ok";
   if (isFallback) {
-    const until = fb.until ? new Date(fb.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    const until = fb.until ? whenStr(fb.until) : "";
     modeLabel = until ? `Auto fallback · until ${until}` : "Auto fallback";
     modeClass = "warning";
   } else if (limits.manual_engine) {
@@ -2325,11 +2325,21 @@ function activeStatusCard(w) {
   );
 }
 
+// "21:04" today, "Sun 02:57" on another day: a fallback can last until a weekly reset (ticket 0f7d5ebb).
+function whenStr(ts) {
+  const d = new Date(ts * 1000);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString()
+    ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+}
+
 function limitCard(modelName, lim, opts = {}) {
   const remPct = Math.round(lim.remaining * 100);
   const usedPct = Math.min(100, Math.max(0, Math.round((lim.util ?? (1 - lim.remaining)) * 100)));
   const weekLeft = lim.weekly_remaining == null ? null : Math.round(lim.weekly_remaining * 100);
-  const isDanger = lim.remaining <= 0 || weekLeft === 0;
+  // the tracker's own verdict: the weekly bucket can block it while the 5-hour one still has room
+  const blockedBy = lim.limited_by || "";
+  const isDanger = Boolean(blockedBy) || lim.remaining <= 0 || weekLeft === 0;
   const isWarn = usedPct >= 80 || (weekLeft !== null && weekLeft <= 20);
   const levelClass = isDanger ? "danger" : isWarn ? "warning" : "ok";
   const resetStr = lim.resets_at_str ? ` · resets at ${lim.resets_at_str}` : "";
@@ -2346,7 +2356,9 @@ function limitCard(modelName, lim, opts = {}) {
         h("span", { class: "limit-title", text: `${modelName} Limit Status` }),
         opts.isActive ? h("span", { class: "limit-active-pill", text: "Active" }) : null
       ),
-      h("span", { class: `limit-badge ${levelClass}`, text: `${remPct}% remaining` })
+      h("span", { class: `limit-badge ${levelClass}`, text: blockedBy === "weekly"
+        ? `Weekly limit used up${lim.weekly_resets_str ? ` · until ${lim.weekly_resets_str}` : ""}`
+        : blockedBy ? "5-hour limit used up" : `${remPct}% remaining` })
     ),
     metaText ? h("div", { class: "limit-meta muted small", text: metaText }) : null,
     h("div", { class: "limit-bar-bg" },
