@@ -459,3 +459,14 @@ h1, h2, p { margin: 0; }
 @media (prefers-reduced-motion: reduce) { .recording::before { animation: none; } }
 .offline { position: fixed; top: 0; left: 0; right: 0; z-index: 15; }
 .reply-bar .grow { flex: 1; min-width: 0; }
+
+/* all accounts card (ticket 984496e8) */
+.acct-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--line); }
+.acct-row.active { border-left: 3px solid var(--accent); padding-left: 8px; }
+.acct-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.acct-name { font-weight: 600; font-size: 14px; word-break: break-all; }
+.acct-quota { display: flex; flex-direction: column; gap: 2px; }
+.acct-engines { display: flex; gap: 6px; }
+.acct-btn { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--field); color: var(--text); cursor: pointer; margin-left: auto; }
+.acct-engines .acct-btn { margin-left: 0; }
+.acct-btn:disabled { opacity: .5; cursor: default; }

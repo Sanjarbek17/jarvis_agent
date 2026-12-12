@@ -46,6 +46,7 @@ WebSocket. Two kinds (ticket 31ed52a7):
     GET  /api/app/latest                     {version_code, version_name, size_bytes, sha256, notes}: the newest published
                                              Jarvis APK (scripts/publish_app.py); 204 when none. The app updates itself
     GET  /api/app/apk                        that APK. Both need a login like the rest: the APK has APP_TOKEN inside
+    POST /api/accounts/switch {account?|engine?}  switches account / engine like the chat commands; {reply, ok}
     GET  /api/workers                        {count, workers: [{project, ref, title, url, started, step,
                                              active}], waiting}: the ticket workers running right now
     WS   /api/call?token=&chat=              a live call: phone sends 48 kHz mono s16 PCM, gets
@@ -1341,6 +1342,30 @@ async def workers(req: Request):
     return JSONResponse(await asyncio.to_thread(worker_status))
 
 
+async def accounts_switch(req: Request):
+    """POST /api/accounts/switch {account?: email|#, engine?: claude|gemini|auto}: the same switch as the
+    /account, /claude, /gemini, /engine chat commands (synced to every node); {reply} is the chat-style result."""
+    if not _authorized(req):
+        return _deny()
+    try:
+        data = await req.json()
+    except ValueError:
+        data = {}
+    account = str(data.get("account") or "").strip()
+    engine = str(data.get("engine") or "").strip().lower()
+    if account:
+        email, err = await asyncio.to_thread(accounts.resolve_account, account)
+        if err or not email:
+            return JSONResponse({"error": "That account isn't saved."}, status_code=400)
+        text = f"/account {email}"
+    elif engine in ("claude", "gemini", "auto"):
+        text = "/engine auto" if engine == "auto" else f"/{engine}"
+    else:
+        return JSONResponse({"error": "needs an account or an engine (claude, gemini, auto)"}, status_code=400)
+    reply = await chatcmd.execute(text)
+    return JSONResponse({"reply": reply, "ok": not reply.lstrip().startswith("⚠️")})
+
+
 def _ticket_json(t: board.Ticket) -> dict:
     return {"ref": t.ref, "project": t.project, "title": t.title, "status": t.status, "jarvis": t.jarvis,
             "note": t.note, "sprint": t.sprint, "due": t.due, "url": t.url, "edited": t.edited,
@@ -1448,6 +1473,7 @@ app = Starlette(routes=[
     Route("/api/board", board_view, methods=["GET", "POST"]),
     Route("/api/tickets/{ref}", ticket_view, methods=["GET", "POST"]),
     Route("/api/workers", workers),
+    Route("/api/accounts/switch", accounts_switch, methods=["POST"]),
     Route("/api/app/latest", app_latest),
     Route("/api/app/apk", app_apk),
     Route("/api/mac/screen", mac_screen),

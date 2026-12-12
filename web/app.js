@@ -2247,6 +2247,8 @@ function drawWorkers() {
     if (lim && lim.remaining !== undefined) elements.push(limitCard(modelName, lim, opts));
   }
 
+  elements.push(accountsCard(workers));
+
   if (note) elements.push(h("p", { class: "muted", text: note }));
   for (const w of workers.workers) {
     const name = `${w.project}: ${w.title}`;
@@ -2266,6 +2268,81 @@ function drawWorkers() {
     );
   }
   box.replaceChildren(...elements);
+}
+
+// Every saved account with its usage, and buttons to switch account or engine (ticket 984496e8).
+let switchMsg = "";
+let switching = false;
+
+async function switchTo(body) {
+  if (switching) return;
+  switching = true;
+  switchMsg = "Switching…";
+  drawWorkers();
+  try {
+    const res = await api("/api/accounts/switch", { method: "POST", json: body });
+    switchMsg = String(res.reply || "Done.").replace(/[`*]/g, "");
+  } catch (e) {
+    switchMsg = e.message || "Couldn't switch.";
+  }
+  switching = false;
+  await pollWorkers();
+  drawWorkers();
+}
+
+function pctBar(label, remaining) {
+  if (remaining == null) return null;
+  const left = Math.round(remaining * 100);
+  const used = Math.min(100, Math.max(0, 100 - left));
+  const level = left <= 0 ? "danger" : used >= 80 ? "warning" : "ok";
+  return h("div", { class: "acct-quota" },
+    h("span", { class: "muted small", text: `${label}: ${left}% left` }),
+    h("div", { class: "limit-bar-bg" }, h("div", { class: `limit-bar-fill ${level}`, style: `width: ${used}%` })));
+}
+
+function accountsCard(w) {
+  const limits = w.limits || {};
+  const engine = w.active_engine || limits.engine || "";
+  const list = Array.isArray(w.accounts) ? w.accounts : [];
+  const rows = [];
+  const claudeAcct = limits.claude_account || w.claude_account || "";
+  const cl = limits.claude;
+  if (claudeAcct || (cl && cl.remaining !== undefined)) {
+    const active = engine === "claude";
+    rows.push(h("div", { class: `acct-row${active ? " active" : ""}` },
+      h("div", { class: "acct-head" },
+        h("span", { class: "acct-name", text: `Claude · ${claudeAcct || "login"}${limits.claude_org ? ` (${limits.claude_org})` : ""}` }),
+        active ? h("span", { class: "limit-active-pill", text: "Active" }) : null,
+        !active ? h("button", { class: "acct-btn", disabled: switching, text: "Use Claude", onclick: () => switchTo({ engine: "claude" }) }) : null),
+      cl && cl.remaining !== undefined ? pctBar("5h", cl.remaining) : null,
+      cl && cl.weekly_remaining != null ? pctBar("Weekly", cl.weekly_remaining) : null));
+  }
+  list.forEach((a, i) => {
+    const active = engine === "antigravity" && a.active;
+    const cur = a.active;
+    const badge = a.limited
+      ? h("span", { class: "limit-badge danger", text: `Limited${a.limited_until ? ` · until ${whenStr(a.limited_until)}` : ""}` })
+      : h("span", { class: "limit-badge ok", text: "Available" });
+    rows.push(h("div", { class: `acct-row${active ? " active" : ""}` },
+      h("div", { class: "acct-head" },
+        h("span", { class: "acct-name", text: `Gemini · ${a.email}` }),
+        active ? h("span", { class: "limit-active-pill", text: "Active" }) : cur ? h("span", { class: "limit-active-pill", text: "Selected" }) : null,
+        badge,
+        !(active) ? h("button", { class: "acct-btn", disabled: switching, text: "Use", onclick: () => switchTo({ account: a.email }) }) : null),
+      pctBar("5h", a.quota_5h_remaining),
+      pctBar("Weekly", a.quota_weekly_remaining)));
+  });
+  if (!rows.length) return null;
+  const mode = limits.manual_engine ? "manual" : "auto";
+  return h("div", { class: "limit-card accounts-card" },
+    h("div", { class: "limit-header" },
+      h("span", { class: "limit-title", text: "All accounts" }),
+      h("div", { class: "acct-engines" },
+        h("button", { class: "acct-btn", disabled: switching, text: "Gemini", onclick: () => switchTo({ engine: "gemini" }) }),
+        h("button", { class: "acct-btn", disabled: switching, text: "Claude", onclick: () => switchTo({ engine: "claude" }) }),
+        h("button", { class: "acct-btn", disabled: switching || mode === "auto", text: "Auto", onclick: () => switchTo({ engine: "auto" }) }))),
+    ...rows,
+    switchMsg ? h("div", { class: "muted small", text: switchMsg }) : null);
 }
 
 function activeStatusCard(w) {
