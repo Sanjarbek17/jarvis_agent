@@ -14,6 +14,7 @@ tools and brain.
 Uses the `gh` CLI (logged in as Sanjar, with the `project` scope).
 """
 import asyncio
+import dataclasses
 import json
 import logging
 import shutil
@@ -33,12 +34,14 @@ CACHE_SECONDS = 120                 # one board read per 2 min: polling every 10
                                     # limit (5000/h) and every read then failed, which stalled the runner
 BACKOFF = 300                       # after a failed read (e.g. rate limit): serve the last copy this long
 ITEM_LIMIT = "200"
+RECENT_TTL = 60                     # keep newly added tickets visible while GitHub GraphQL catches up
 
 _cache: dict[str, tuple[float, list]] = {}
 _fields: dict[str, dict] = {}       # project -> {"project_id", "status_field", "options": {name: id}}
 _labels_ready: set[str] = set()
 _backoff: dict[str, float] = {}     # project -> monotonic time until which we don't ask GitHub again
 _item_ids: dict[str, dict[int, str]] = {}   # project -> issue number -> Project item id (from board reads)
+_recent_added: dict[str, dict[str, tuple[float, object]]] = {}   # project -> page_id -> (added_at, Ticket)
 
 
 def projects() -> dict[str, dict]:
@@ -70,7 +73,6 @@ SAVED = STATE / "ghboard_cache"     # the last good copy of each GitHub board, f
 
 
 def _save(project: str, tickets: list) -> None:
-    import dataclasses
     try:
         SAVED.mkdir(parents=True, exist_ok=True)
         (SAVED / f"{project}.json").write_text(json.dumps([dataclasses.asdict(t) for t in tickets]))
@@ -113,12 +115,73 @@ def _project_of(page_id: str) -> str:
 def _ticket(project: str, item: dict, notes: dict):
     from .board import Ticket
     g, c = projects()[project], item["content"]
-    page_id = f"gh:{c['repository']}#{c['number']}"
+    repo = c.get("repository") or item.get("repository") or g.get("repo", "")
+    page_id = f"gh:{repo}#{c['number']}"
     jarvis = next((STATE_OF[l] for l in item.get("labels") or [] if l in STATE_OF), "")
     return Ticket(page_id=page_id, ref=f"{g['prefix']}-{c['number']}", project=project,
                   title=c.get("title") or item.get("title", ""), status=item.get("status") or "",
                   jarvis=jarvis, note=notes.get(page_id, {}).get("note", ""), sprint=item.get("sprint") or "",
                   url=c.get("url", ""), edited="")
+
+
+async def _all_items(g: dict) -> list[dict]:
+    """Fetch every item on the GitHub Project board, re-querying if totalCount exceeds ITEM_LIMIT."""
+    data = json.loads(await _gh("project", "item-list", str(g["project"]), "--owner", g["owner"],
+                                "--format", "json", "--limit", ITEM_LIMIT))
+    items = data.get("items", [])
+    total = data.get("totalCount") or 0
+    if total > len(items):
+        data = json.loads(await _gh("project", "item-list", str(g["project"]), "--owner", g["owner"],
+                                    "--format", "json", "--limit", str(total)))
+        items = data.get("items", [])
+    return items
+
+
+def _merge_recent(project: str, out: list) -> None:
+    """Include newly created tickets still missing from item-list (GitHub GraphQL eventual consistency)."""
+    recent = _recent_added.get(project)
+    if not recent:
+        return
+    seen = {t.page_id for t in out}
+    now = time.monotonic()
+    for page_id, (added_at, ticket) in list(recent.items()):
+        if page_id in seen or now - added_at >= RECENT_TTL:
+            recent.pop(page_id, None)
+        else:
+            out.append(ticket)
+    if not recent:
+        _recent_added.pop(project, None)
+
+
+def _remember(project: str, ticket) -> None:
+    """Insert or replace `ticket` in the cached board without extending its TTL."""
+    hit = _cache.get(project)
+    if not hit:
+        return
+    rows = list(hit[1])
+    for i, old in enumerate(rows):
+        if old.page_id == ticket.page_id:
+            rows[i] = ticket
+            break
+    else:
+        rows.append(ticket)
+    _cache[project] = (hit[0], rows)
+    _save(project, rows)
+
+
+def _sync_cached(project: str, page_id: str, **changes) -> None:
+    """Apply local field changes to any recently-added or cached copy of a ticket."""
+    if (recent := _recent_added.get(project)) and page_id in recent:
+        added_at, old = recent[page_id]
+        recent[page_id] = (added_at, dataclasses.replace(old, **changes))
+    if hit := _cache.get(project):
+        rows = list(hit[1])
+        for i, old in enumerate(rows):
+            if old.page_id == page_id:
+                rows[i] = dataclasses.replace(old, **changes)
+                _cache[project] = (hit[0], rows)
+                _save(project, rows)
+                break
 
 
 async def tickets(project: str, fresh: bool = False) -> list:
@@ -130,8 +193,7 @@ async def tickets(project: str, fresh: bool = False) -> list:
         return hit[1]                     # GitHub refused recently: the last good copy, don't hammer it
     g = projects()[project]
     try:
-        data = json.loads(await _gh("project", "item-list", str(g["project"]), "--owner", g["owner"],
-                                    "--format", "json", "--limit", ITEM_LIMIT))
+        raw_items = await _all_items(g)
     except Exception as e:
         _backoff[project] = time.monotonic() + BACKOFF
         if hit:
@@ -140,16 +202,24 @@ async def tickets(project: str, fresh: bool = False) -> list:
         saved = _load_saved(project)
         if saved is not None:          # right after a restart with GitHub unreachable (2026-11-12 03:53, 2475b845)
             log.warning("GitHub board %s unreadable (%s); using the copy saved on disk", project, str(e)[:120])
+            _merge_recent(project, saved)
             _cache[project] = (time.monotonic(), saved)
             return saved
         raise
+    _backoff.pop(project, None)
     notes = _notes()
-    items = [it for it in data.get("items", []) if (it.get("content") or {}).get("type") == "Issue"]
-    _item_ids[project] = {it["content"]["number"]: it["id"] for it in items}
+    repo = g.get("repo", "")
+    items = [it for it in raw_items if (it.get("content") or {}).get("type") == "Issue"]
+    _item_ids[project] = {
+        it["content"]["number"]: it["id"]
+        for it in items
+        if not repo or (it["content"].get("repository") or repo) == repo
+    }
     # the board's Order field is the build sequence (dependencies first); issue number breaks ties
     items.sort(key=lambda it: (it.get("order") if isinstance(it.get("order"), (int, float)) else 1e9,
                                it["content"]["number"]))
     out = [_ticket(project, it, notes) for it in items]
+    _merge_recent(project, out)
     _cache[project] = (time.monotonic(), out)
     _save(project, out)
     return out
@@ -186,14 +256,18 @@ async def _item_id(project: str, number: int, url: str = "") -> str:
     if number in _item_ids.get(project, {}):
         return _item_ids[project][number]
     g = projects()[project]
-    data = json.loads(await _gh("project", "item-list", str(g["project"]), "--owner", g["owner"],
-                                "--format", "json", "--limit", ITEM_LIMIT))
-    for it in data.get("items", []):
-        if (it.get("content") or {}).get("number") == number:
+    repo = g.get("repo", "")
+    for it in await _all_items(g):
+        c = it.get("content") or {}
+        if c.get("type", "Issue") == "Issue" and c.get("number") == number and (
+                not repo or (c.get("repository") or repo) == repo):
+            _item_ids.setdefault(project, {})[number] = it["id"]
             return it["id"]
-    url = url or f"https://github.com/{g['repo']}/issues/{number}"
-    return json.loads(await _gh("project", "item-add", str(g["project"]), "--owner", g["owner"],
-                                "--url", url, "--format", "json"))["id"]
+    url = url or f"https://github.com/{repo}/issues/{number}"
+    item_id = json.loads(await _gh("project", "item-add", str(g["project"]), "--owner", g["owner"],
+                                   "--url", url, "--format", "json"))["id"]
+    _item_ids.setdefault(project, {})[number] = item_id
+    return item_id
 
 
 async def set_status(project: str, number: int, name: str, url: str = "") -> bool:
@@ -208,6 +282,7 @@ async def set_status(project: str, number: int, name: str, url: str = "") -> boo
                       "--single-select-option-id", option)
             return True
         except RuntimeError:
+            _item_ids.get(project, {}).pop(number, None)
             if attempt == 2:
                 raise
             await asyncio.sleep(2 * (attempt + 1))
@@ -227,20 +302,24 @@ async def update(t, *, jarvis: str | None = None, note: str | None = None, stage
         await _gh("issue", "edit", str(num), "-R", repo, "--add-label", LABELS[jarvis], "--remove-label", others)
     if note is not None or jarvis:
         _save_note(t.page_id, **({"note": note} if note is not None else {}), **({"jarvis": jarvis} if jarvis else {}))
+    status = None
     if stage:
-        await set_status(t.project, num, STAGES[stage], t.url)
+        if await set_status(t.project, num, STAGES[stage], t.url):
+            status = STAGES[stage]
         if stage == "done":
             await _gh("issue", "close", str(num), "-R", repo, "--reason", "completed", check=False)
         elif stage == "doing":
             await _gh("issue", "reopen", str(num), "-R", repo, check=False)
-    _forget(t.project)
+    changes = {k: v for k, v in (("jarvis", jarvis), ("note", note), ("status", status)) if v is not None}
+    if changes:
+        _sync_cached(t.project, t.page_id, **changes)
 
 
 async def clear_jarvis(t, reason: str) -> None:
     repo, num = _split(t.page_id)
     await _gh("issue", "edit", str(num), "-R", repo, "--remove-label", ",".join(LABELS.values()), check=False)
     _save_note(t.page_id, note=reason, jarvis="")
-    _forget(t.project)
+    _sync_cached(t.project, t.page_id, jarvis="", note=reason)
 
 
 async def append_log(page_id: str, lines: list[str]) -> None:
@@ -251,16 +330,32 @@ async def append_log(page_id: str, lines: list[str]) -> None:
 
 
 async def add_ticket(project: str, title: str, body: str, queued: bool = True):
+    from .board import Ticket
     g = projects()[project]
     await _ensure_labels(g["repo"])
-    args = ["issue", "create", "-R", g["repo"], "--title", title[:200], "--body", body[:60000]]
+    clean_title = title[:200]
+    args = ["issue", "create", "-R", g["repo"], "--title", clean_title, "--body", body[:60000]]
     if queued:
         args += ["--label", LABELS["Queued"]]
     url = (await _gh(*args)).strip().splitlines()[-1]
     number = int(url.rstrip("/").rsplit("/", 1)[1])
-    await set_status(project, number, "Todo", url)
-    _forget(project)
-    return next(t for t in await tickets(project, fresh=True) if t.page_id.endswith(f"#{number}"))
+    status_ok = await set_status(project, number, "Todo", url)
+    page_id = f"gh:{g['repo']}#{number}"
+    ticket = Ticket(
+        page_id=page_id,
+        ref=f"{g['prefix']}-{number}",
+        project=project,
+        title=clean_title,
+        status="Todo" if status_ok else "",
+        jarvis="Queued" if queued else "",
+        note=_notes().get(page_id, {}).get("note", ""),
+        sprint="",
+        url=url,
+        edited="",
+    )
+    _recent_added.setdefault(project, {})[page_id] = (time.monotonic(), ticket)
+    _remember(project, ticket)
+    return ticket
 
 
 async def drop(t, reason: str) -> str:
