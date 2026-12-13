@@ -179,6 +179,7 @@ def switch(project: str, projects_file: Path | None = None) -> None:
     tmp = target.with_name(f".{target.name}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     tmp.replace(target)
+    (ghboard.SAVED / f"{project}.json").unlink(missing_ok=True)
 
 
 def run(project: str, want_switch: bool, force: bool = False) -> bool:
