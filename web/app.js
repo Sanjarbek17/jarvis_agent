@@ -829,7 +829,9 @@ async function openFile(file, button) {
 function plainSnippet(raw) {
   return String(raw || "")
     .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
-    .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+["'][^"']*["'])?\)/g, "$1")
+    // One char per step, never `[^()\s]+` inside `(...)+`: that nesting backtracks exponentially on an unclosed
+    // link with a long URL (a chat preview cut at 120 chars) and froze the whole page.
+    .replace(/!?\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))+(?:\s+["'][^"']*["'])?\)/g, "$1")
     .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
     .replace(/^[ \t]*>[ \t]?/gm, "")
     .replace(/\*\*|__|~~|`/g, "")
