@@ -1,7 +1,7 @@
 import asyncio
 import json
 
-from core import board, ghboard
+from core import board, ghboard, localboard
 
 
 def _setup_gh(monkeypatch, tmp_path, handler):
@@ -120,6 +120,8 @@ def test_add_ticket_updates_populated_cache_immediately(monkeypatch, tmp_path):
         "Language Teacher": {"github": {"repo": "owner/repo", "owner": "owner", "project": 4, "prefix": "aet"}}
     })
     monkeypatch.setattr(board, "reload_projects", lambda: False)
+    monkeypatch.setattr(localboard, "PROJECTS", board.PROJECTS)
+    monkeypatch.setattr(localboard, "reload_projects", lambda: False)
 
     async def run():
         await ghboard.tickets("Language Teacher")   # populate cache first
