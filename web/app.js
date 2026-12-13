@@ -2270,7 +2270,9 @@ function drawWorkers() {
   box.replaceChildren(...elements);
 }
 
-// Every saved account with its usage, and buttons to switch account or engine (ticket 984496e8).
+// Other accounts with their usage, and buttons to switch account or engine (tickets 984496e8, ff9f2959).
+// The active/chosen account is already shown at the top ("Using right now" and its Limit Status card),
+// so it is omitted here instead of being duplicated.
 let switchMsg = "";
 let switching = false;
 
@@ -2307,32 +2309,30 @@ function accountsCard(w) {
   const rows = [];
   const claudeAcct = limits.claude_account || w.claude_account || "";
   const cl = limits.claude;
-  if (claudeAcct || (cl && cl.remaining !== undefined)) {
-    const active = engine === "claude";
-    rows.push(h("div", { class: `acct-row${active ? " active" : ""}` },
+  if ((claudeAcct || (cl && cl.remaining !== undefined)) && engine !== "claude") {
+    rows.push(h("div", { class: "acct-row" },
       h("div", { class: "acct-head" },
         h("span", { class: "acct-name", text: `Claude · ${claudeAcct || "login"}${limits.claude_org ? ` (${limits.claude_org})` : ""}` }),
-        active ? h("span", { class: "limit-active-pill", text: "Active" }) : null,
-        !active ? h("button", { class: "acct-btn", disabled: switching, text: "Use Claude", onclick: () => switchTo({ engine: "claude" }) }) : null),
+        h("button", { class: "acct-btn", disabled: switching, text: "Use Claude", onclick: () => switchTo({ engine: "claude" }) })),
       cl && cl.remaining !== undefined ? pctBar("5h", cl.remaining) : null,
       cl && cl.weekly_remaining != null ? pctBar("Weekly", cl.weekly_remaining) : null));
   }
-  list.forEach((a, i) => {
-    const active = engine === "antigravity" && a.active;
+  list.forEach((a) => {
+    if (engine === "antigravity" && a.active) return;
     const cur = a.active;
     const badge = a.limited
       ? h("span", { class: "limit-badge danger", text: `Limited${a.limited_until ? ` · until ${whenStr(a.limited_until)}` : ""}` })
       : h("span", { class: "limit-badge ok", text: "Available" });
-    rows.push(h("div", { class: `acct-row${active ? " active" : ""}` },
+    rows.push(h("div", { class: "acct-row" },
       h("div", { class: "acct-head" },
         h("span", { class: "acct-name", text: `Gemini · ${a.email}` }),
-        active ? h("span", { class: "limit-active-pill", text: "Active" }) : cur ? h("span", { class: "limit-active-pill", text: "Selected" }) : null,
+        cur ? h("span", { class: "limit-active-pill", text: "Selected" }) : null,
         badge,
-        !(active) ? h("button", { class: "acct-btn", disabled: switching, text: "Use", onclick: () => switchTo({ account: a.email }) }) : null),
+        h("button", { class: "acct-btn", disabled: switching, text: "Use", onclick: () => switchTo({ account: a.email }) })),
       pctBar("5h", a.quota_5h_remaining),
       pctBar("Weekly", a.quota_weekly_remaining)));
   });
-  if (!rows.length) return null;
+  if (!rows.length && !switchMsg) return null;
   const mode = limits.manual_engine ? "manual" : "auto";
   return h("div", { class: "limit-card accounts-card" },
     h("div", { class: "limit-header" },
