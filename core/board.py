@@ -393,6 +393,8 @@ async def find_any(ref: str) -> Ticket | None:
 
 async def unqueue(t: Ticket, reason: str) -> None:
     """Clear the Jarvis column: the runner leaves the ticket alone from now on."""
+    if lt := _local_for_gh(t.page_id, t.project, t.ref):
+        t = lt
     if localboard.is_local_page(t.page_id):
         localboard.clear_jarvis(t, reason)
         await append_log(t.page_id, [f"Taken off Jarvis's queue: {reason}"])
@@ -412,6 +414,8 @@ async def drop(t: Ticket, reason: str) -> str:
     """Unqueue and mark the ticket Dropped on its board. Select-type Status columns get a
     "Dropped" option (Notion adds it on first use); fixed status-type columns can't, so the
     title gets a [dropped] prefix instead. Returns how it was marked."""
+    if lt := _local_for_gh(t.page_id, t.project, t.ref):
+        t = lt
     if localboard.is_local_page(t.page_id):
         return localboard.drop(t, reason)
     if ghboard.is_gh_page(t.page_id):
@@ -438,6 +442,8 @@ async def drop(t: Ticket, reason: str) -> str:
 async def mark_done(t: Ticket, reason: str) -> str:
     """Mark the ticket Done: the Jarvis column Done, and the board's own Status to its done stage
     (every board here has a "Done"). Returns how it was marked."""
+    if lt := _local_for_gh(t.page_id, t.project, t.ref):
+        t = lt
     if localboard.is_local_page(t.page_id):
         await update(t, jarvis="Done", note=f"done: {reason}", stage="done")
         await append_log(t.page_id, [f"Marked Done: {reason}"])
@@ -452,8 +458,25 @@ async def mark_done(t: Ticket, reason: str) -> str:
     return "Status + Jarvis Done" if done else "Jarvis Done (board has no Done status)"
 
 
+def _local_for_gh(page_id: str, project: str = "", ref: str = "") -> Ticket | None:
+    """Fallback to localboard if a project switched off GitHub while a gh: ticket was in flight."""
+    if not ghboard.is_gh_page(page_id) or "#" not in page_id:
+        return None
+    if project and ghboard.is_gh(project):
+        return None
+    if ref and project and localboard.is_local(project) and (lt := localboard.get(ref)):
+        return lt
+    repo, num = page_id.removeprefix("gh:").rsplit("#", 1)
+    if any(g.get("repo") == repo for g in ghboard.projects().values()):
+        return None
+    lt = localboard.find_by_origin(f"https://github.com/{repo}/issues/{num}")
+    return lt if lt and localboard.is_local(lt.project) else None
+
+
 async def body_lines(page_id: str) -> list[str]:
     """The ticket page's text, block by block (plain text, no formatting)."""
+    if lt := _local_for_gh(page_id):
+        page_id = lt.page_id
     if localboard.is_local_page(page_id):
         return localboard.body_lines(page_id)
     if ghboard.is_gh_page(page_id):
@@ -503,6 +526,8 @@ async def move(t: Ticket, to_project: str, reason: str) -> Ticket:
 
 async def update(t: Ticket, *, jarvis: str | None = None, note: str | None = None,
                  stage: str | None = None) -> None:
+    if lt := _local_for_gh(t.page_id, t.project, t.ref):
+        t = lt
     if localboard.is_local_page(t.page_id):
         return localboard.update(t, jarvis=jarvis, note=note, stage=stage)
     if ghboard.is_gh_page(t.page_id):
@@ -521,6 +546,8 @@ async def update(t: Ticket, *, jarvis: str | None = None, note: str | None = Non
 
 async def append_log(page_id: str, lines: list[str]) -> None:
     """Add lines to the ticket's page body (its live log)."""
+    if lt := _local_for_gh(page_id):
+        page_id = lt.page_id
     if localboard.is_local_page(page_id):
         return localboard.append_log(page_id, lines)
     if ghboard.is_gh_page(page_id):
