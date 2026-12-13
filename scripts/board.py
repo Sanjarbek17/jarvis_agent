@@ -129,7 +129,8 @@ def main() -> int:
         if t.note:
             print(f"Note: {t.note}")
         if d["notion_url"]:
-            print(f"Old Notion page (images and files only there): {d['notion_url']}")
+            label = "Old Notion page (images and files only there)" if "notion." in d["notion_url"] else "Original page"
+            print(f"{label}: {d['notion_url']}")
         print("\n" + d["text"])
         if d["log"]:
             print("\n--- log ---\n" + "\n".join(e["line"] for e in d["log"]))

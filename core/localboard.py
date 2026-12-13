@@ -100,6 +100,12 @@ def get(ref: str):
     return _ticket(row) if row else None
 
 
+def find_by_origin(url: str):
+    with _db() as con:
+        row = con.execute("SELECT * FROM tickets WHERE notion_url = ?", (url.strip(),)).fetchone()
+    return _ticket(row) if row else None
+
+
 def details(ref: str) -> dict:
     """What the ticket screen shows on top of the Ticket: its text, log and Notion link."""
     with _db() as con:
