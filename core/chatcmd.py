@@ -147,8 +147,12 @@ def _format_account_line(idx: int, item: dict) -> str:
     qw = item.get("quota_weekly_remaining")
     if q5 is not None:
         parts.append(f"5h: {float(q5):.0%}")
+    elif item.get("quota_5h_reset"):
+        parts.append("5h: reset")
     if qw is not None:
-        parts.append(f"weekly: {float(qw):.0%}")
+        rw = float(item.get("quota_weekly_resets_at") or 0.0)
+        wk = f"weekly: {float(qw):.0%}" + (f" (resets {usagewatch._day(rw)})" if rw > time.time() else "")
+        parts.append(wk)
     return f"- `{idx}.` `{item['email']}` — " + " · ".join(parts)
 
 
