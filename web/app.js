@@ -2294,14 +2294,36 @@ async function switchTo(body) {
   drawWorkers();
 }
 
-function pctBar(label, remaining) {
+function pctBar(label, remaining, resetText = "") {
   if (remaining == null) return null;
   const left = Math.round(remaining * 100);
   const used = Math.min(100, Math.max(0, 100 - left));
   const level = left <= 0 ? "danger" : used >= 80 ? "warning" : "ok";
+  const suffix = resetText ? ` · resets ${resetText}` : "";
   return h("div", { class: "acct-quota" },
-    h("span", { class: "muted small", text: `${label}: ${left}% left` }),
+    h("span", { class: "muted small", text: `${label}: ${left}% left${suffix}` }),
     h("div", { class: "limit-bar-bg" }, h("div", { class: `limit-bar-fill ${level}`, style: `width: ${used}%` })));
+}
+
+function accountState(a, nowSec = Date.now() / 1000) {
+  const r5 = Number(a.quota_5h_resets_at || 0);
+  const rw = Number(a.quota_weekly_resets_at || 0);
+  const q5Expired = r5 > 0 && r5 <= nowSec;
+  const qwExpired = rw > 0 && rw <= nowSec;
+  const q5 = q5Expired ? null : a.quota_5h_remaining;
+  const qw = qwExpired ? null : a.quota_weekly_remaining;
+  const q5Zero = q5 != null && Math.round(q5 * 100) <= 0;
+  const qwZero = qw != null && Math.round(qw * 100) <= 0;
+  const limited = Boolean(a.limited) || q5Zero || qwZero;
+  const limitedUntil = a.limited_until || (qwZero && rw > nowSec ? rw : 0) || (q5Zero && r5 > nowSec ? r5 : 0);
+  return {
+    limited,
+    limitedUntil,
+    q5,
+    q5Reset: Boolean(a.quota_5h_reset) || q5Expired,
+    qw,
+    weeklyResetStr: qw != null && rw > nowSec ? whenStr(rw) : (qw != null ? (a.quota_weekly_resets_str || "") : ""),
+  };
 }
 
 function accountsCard(w) {
@@ -2311,28 +2333,34 @@ function accountsCard(w) {
   const rows = [];
   const claudeAcct = limits.claude_account || w.claude_account || "";
   const cl = limits.claude;
+  const clWeeklyReset = cl ? (cl.weekly_resets_str || (cl.weekly_resets_at ? whenStr(cl.weekly_resets_at) : "")) : "";
   if ((claudeAcct || (cl && cl.remaining !== undefined)) && engine !== "claude") {
     rows.push(h("div", { class: "acct-row" },
       h("div", { class: "acct-head" },
         h("span", { class: "acct-name", text: `Claude · ${claudeAcct || "login"}${limits.claude_org ? ` (${limits.claude_org})` : ""}` }),
         h("button", { class: "acct-btn", disabled: switching, text: "Use Claude", onclick: () => switchTo({ engine: "claude" }) })),
       cl && cl.remaining !== undefined ? pctBar("5h", cl.remaining) : null,
-      cl && cl.weekly_remaining != null ? pctBar("Weekly", cl.weekly_remaining) : null));
+      cl && cl.weekly_remaining != null ? pctBar("Weekly", cl.weekly_remaining, clWeeklyReset) : null));
   }
+  const nowSec = Date.now() / 1000;
   list.forEach((a) => {
     if (engine === "antigravity" && a.active) return;
     const cur = a.active;
-    const badge = a.limited
-      ? h("span", { class: "limit-badge danger", text: `Limited${a.limited_until ? ` · until ${whenStr(a.limited_until)}` : ""}` })
+    const st = accountState(a, nowSec);
+    const badge = st.limited
+      ? h("span", { class: "limit-badge danger", text: `Limited${st.limitedUntil ? ` · until ${whenStr(st.limitedUntil)}` : ""}` })
       : h("span", { class: "limit-badge ok", text: "Available" });
+    const bar5h = st.q5 != null
+      ? pctBar("5h", st.q5)
+      : (st.q5Reset ? h("div", { class: "acct-quota" }, h("span", { class: "muted small", text: "5h: Reset" })) : null);
     rows.push(h("div", { class: "acct-row" },
       h("div", { class: "acct-head" },
         h("span", { class: "acct-name", text: `Gemini · ${a.email}` }),
         cur ? h("span", { class: "limit-active-pill", text: "Selected" }) : null,
         badge,
         h("button", { class: "acct-btn", disabled: switching, text: "Use", onclick: () => switchTo({ account: a.email }) })),
-      pctBar("5h", a.quota_5h_remaining),
-      pctBar("Weekly", a.quota_weekly_remaining)));
+      bar5h,
+      pctBar("Weekly", st.qw, st.weeklyResetStr)));
   });
   if (!rows.length && !switchMsg) return null;
   const mode = limits.manual_engine ? "manual" : "auto";
@@ -2360,7 +2388,8 @@ function activeStatusCard(w) {
   const acct = w.active_account || limits.active_account || "";
   const org = limits.claude_org || "";
   const acctList = Array.isArray(w.accounts) ? w.accounts : [];
-  const readyCount = acctList.filter(a => !a.limited).length;
+  const nowSec = Date.now() / 1000;
+  const readyCount = acctList.filter(a => !accountState(a, nowSec).limited).length;
   let acctText = "—";
   if (acct) {
     if (engine === "antigravity" && acctList.length > 0) acctText = `${acct} (${readyCount}/${acctList.length} available)`;

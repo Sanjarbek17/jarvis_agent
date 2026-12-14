@@ -651,6 +651,58 @@ def list_emails() -> list[str]:
     return sorted(load_store().get("accounts", {}).keys())
 
 
+def _effective_account_status(acct: dict, now: float) -> dict:
+    """Compute non-stale quota and limit fields for one account at `now`."""
+    until = float(acct.get("limited_until") or 0.0)
+    reason = str(acct.get("limit_reason") or "") if until > now else ""
+    if until <= now:
+        until = 0.0
+
+    q5 = acct.get("quota_5h_remaining")
+    r5 = float(acct.get("quota_5h_resets_at") or 0.0)
+    q5_reset = False
+    if r5 > 0 and r5 <= now:
+        q5 = None
+        r5 = 0.0
+        q5_reset = True
+
+    qw = acct.get("quota_weekly_remaining")
+    rw = float(acct.get("quota_weekly_resets_at") or 0.0)
+    qw_reset = False
+    if rw > 0 and rw <= now:
+        qw = None
+        rw = 0.0
+        qw_reset = True
+
+    # Keep `limited` consistent with active 0% readings (pctBar turns red below 0.5%).
+    if q5 is not None and float(q5) < 0.005:
+        if r5 > now:
+            if r5 > until:
+                until = r5
+                reason = reason or "5h"
+        elif until <= now:
+            q5 = None
+    if qw is not None and float(qw) < 0.005:
+        if rw > now:
+            if rw > until:
+                until = rw
+                reason = "weekly"
+        elif until <= now:
+            qw = None
+
+    return {
+        "limited": until > now,
+        "limited_until": until if until > now else 0.0,
+        "limit_reason": reason if until > now else "",
+        "quota_5h_remaining": q5,
+        "quota_5h_resets_at": r5,
+        "quota_5h_reset": q5_reset,
+        "quota_weekly_remaining": qw,
+        "quota_weekly_resets_at": rw,
+        "quota_weekly_reset": qw_reset,
+    }
+
+
 def status_summary(now: float | None = None) -> list[dict]:
     """Non-secret account pool summary (never includes tokens)."""
     now = time.time() if now is None else now
@@ -658,15 +710,11 @@ def status_summary(now: float | None = None) -> list[dict]:
     active = _norm_email(store.get("active_email"))
     out = []
     for email, acct in sorted(store.get("accounts", {}).items()):
-        until = float(acct.get("limited_until") or 0.0)
+        eff = _effective_account_status(acct, now)
         out.append({
             "email": email,
             "active": email == active,
-            "limited": until > now,
-            "limited_until": until if until > now else 0.0,
-            "limit_reason": acct.get("limit_reason", "") if until > now else "",
-            "quota_5h_remaining": acct.get("quota_5h_remaining"),
-            "quota_weekly_remaining": acct.get("quota_weekly_remaining"),
+            **eff,
             "updated_at": acct.get("updated_at", 0.0),
         })
     return out
