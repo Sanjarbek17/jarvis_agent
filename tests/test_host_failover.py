@@ -325,3 +325,31 @@ def test_ensure_local_repos_clones_missing_from_mac_and_follows_dev(monkeypatch,
         assert res == {"origins": {"a": "https://example/a.git"}, "non_git": []}
 
     asyncio.run(_run())
+
+
+def test_namangan_remains_primary_and_any_available_host_can_run_tickets(monkeypatch, tmp_path):
+    async def _run():
+        assert cluster.DEFAULT_ORDER == ("namangan", "andijon", "mac")
+        assert config.DEFAULT_HOST == "namangan"
+
+        monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")
+        monkeypatch.setattr(localboard, "_ready", set())
+        monkeypatch.setitem(config.PROJECTS, "Theater", {"folders": [], "local": True, "host": "namangan"})
+        monkeypatch.setattr(config, "reload_projects", lambda: None)
+        monkeypatch.setattr(board, "project_host", config.project_host)
+
+        t = localboard.add_ticket("Theater", "Task", "check")
+        r = runner.Runner(AsyncMock())
+
+        # On Mac with both Namangan and Andijon offline -> falls back to Mac (not stuck)
+        monkeypatch.setattr(runner, "IS_MAC", True)
+        monkeypatch.setattr(runner, "NODE_NAME", "mac")
+        monkeypatch.setattr(remote, "node_available", AsyncMock(return_value=False))
+        assert await r._resolve_host(localboard.get(t.ref)) == "mac"
+
+        # If a third server exists and is online while Namangan is offline -> picks any online server before Mac
+        monkeypatch.setattr(runner, "REMOTE_HOSTS", ("andijon", "namangan", "hetzner"))
+        monkeypatch.setattr(remote, "node_available", AsyncMock(side_effect=lambda h, fresh=False: h == "hetzner"))
+        assert await r._resolve_host(localboard.get(t.ref)) == "hetzner"
+
+    asyncio.run(_run())

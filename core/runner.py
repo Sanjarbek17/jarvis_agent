@@ -1623,19 +1623,19 @@ class Runner:
             return pinned if await self._host_online(pinned, fresh=fresh) else None
         want = board.ticket_host(card)
         if want == "mac":
-            if want not in excluded and await self._host_online("mac", fresh=fresh):
-                return "mac"
-            return NODE_NAME if NODE_NAME not in excluded else None
-        if want in REMOTE_HOSTS:
-            candidates: list[str] = []
-            for h in (want, *(r for r in REMOTE_HOSTS if r != want), NODE_NAME):
-                if h not in excluded and h not in candidates:
-                    candidates.append(h)
-            for cand in candidates:
-                if await self._host_online(cand, fresh=fresh):
-                    return cand
-            return None
-        return None if want in excluded else want
+            candidates = ["mac", NODE_NAME, *(r for r in REMOTE_HOSTS if r != NODE_NAME)]
+        elif want in REMOTE_HOSTS:
+            candidates = [want, *(r for r in REMOTE_HOSTS if r != want), NODE_NAME, "mac"]
+        else:
+            candidates = [want, NODE_NAME]
+        seen: list[str] = []
+        for h in candidates:
+            if h and h not in excluded and h not in seen:
+                seen.append(h)
+        for cand in seen:
+            if await self._host_online(cand, fresh=fresh):
+                return cand
+        return None
 
     async def _ensure_local_repos(self, card: Ticket, need_parallel: bool) -> list[Path]:
         """Bring local project repos up to origin/dev (and clone missing ones from Mac on failover)."""
