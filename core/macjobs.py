@@ -223,6 +223,12 @@ def handlers(mac, guard) -> dict[str, Handler]:
         folders = [str(f) for f in a.get("folders") or []] or gitsync.project_folders(str(a.get("project") or ""))
         return {"repos": await asyncio.to_thread(gitsync.follow_dev_folders, folders)}
 
+    async def discover_repos(a):
+        from . import remote
+        folders = [str(f) for f in (a.get("folders") or []) if str(f).strip()]
+        origins, non_git = await asyncio.to_thread(remote.discover_project_repos, folders)
+        return {"origins": origins, "non_git": non_git}
+
     async def livestats_one(a):
         from . import livestats
         return {"result": await livestats._one(a.get("acc") or {}, asyncio.Semaphore(1))}
@@ -278,4 +284,5 @@ def handlers(mac, guard) -> dict[str, Handler]:
             "mac_task": mac_task, "mac_progress": mac_progress, "mac_stop": mac_stop, "guard": guard_job,
             "rpc": rpc, "screen": screen, "frame": frame, "input": mac_input, "wake": wake, "release": release, "windows": windows,
             "spaces": spaces,
-            "livestats_one": livestats_one, "follow_dev": follow_dev, "disable_project_jobs": disable_project_jobs}
+            "livestats_one": livestats_one, "follow_dev": follow_dev, "discover_repos": discover_repos,
+            "disable_project_jobs": disable_project_jobs}

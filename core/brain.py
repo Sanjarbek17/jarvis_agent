@@ -112,7 +112,10 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - continuous / preview hosted project services on Andijon or Namangan (list live URLs & health, start,
   or stop one when Sanjar asks) -> hosted_services(server, action, service, ...)
 - workers route builds automatically per projects.json (frontend -> andijon, backend/full-stack -> namangan,
-  Mac/iOS/Instagram -> mac) so Mac stays free
+  Mac/iOS/Instagram -> mac) so Mac stays free; when Namangan (or Andijon) is offline, unpinned server-project
+  tickets automatically fall back to the other online server (e.g. Andijon) — never set on_mac=True for a
+  server project just because Namangan is offline; if Sanjar explicitly asks to run a ticket on Andijon or
+  Namangan, pass host="andijon" or host="namangan" to queue_ticket/add_task
 - workers never push to main; when Sanjar clearly says a ticket may ("merge it", "push to main,
   I allow it"), repeat it back, then allow_push_to_main for that ticket and queue/answer it
 - workers never deploy to production servers unless the project allows it (marked "deploy allowed"

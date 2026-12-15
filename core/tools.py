@@ -218,31 +218,49 @@ def make_server(source: str) -> MCPServer:
         """Delete one memory item (by the id shown in recall / memory notes), e.g. a wrong or outdated fact."""
         return "Forgotten." if memory.forget(item_id.strip()) else f"No memory item {item_id}."
 
+    def _parse_host_arg(host: str, on_mac: bool) -> tuple[bool, str]:
+        raw = (host or "").strip()
+        if raw:
+            return True, board.clean_host(raw)
+        if on_mac:
+            return True, "mac"
+        return False, ""
+
     @server.tool()
-    async def add_task(project: str, task: str, my_words: str, on_mac: bool = False, ctx: Context = None) -> str:
+    async def add_task(project: str, task: str, my_words: str, on_mac: bool = False, host: str = "", ctx: Context = None) -> str:
         """Put a NEW ticket on the project's own board, queued for Jarvis; a Claude Code
         worker will do it. project: a known project name. task: short title. my_words: what
-        Sanjar actually said. on_mac=True: only the Mac can do it (an APK signed with the key that
-        stays on the Mac, Xcode, the real Mac, his Chrome logins) though the project's tickets run on a
-        server; it then waits for the Mac instead of running elsewhere. For a ticket that already
-        exists on the board, use queue_ticket. If he's saying more about a ticket already filed
-        (a clarification, correction, "no, I mean..."), use add_to_ticket instead."""
+        Sanjar actually said. Leave host empty and on_mac=False normally: projects route
+        automatically, and when a server (such as Namangan) is offline, unpinned server-project
+        tickets automatically fall back to the online server (e.g. Andijon) — never set
+        on_mac=True just because Namangan is offline. Set on_mac=True (or host="mac") ONLY for
+        work only the Mac can do (signing key, Xcode, the real Mac, his Chrome logins), or
+        host="andijon" / "namangan" when Sanjar explicitly asks to pin it to that server.
+        For a ticket that already exists on the board, use queue_ticket. If he's saying more
+        about a ticket already filed ("no, I mean..."), use add_to_ticket instead."""
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
         if why := project_stopped(project):
             return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
+        try:
+            _, target_host = _parse_host_arg(host, on_mac)
+        except ValueError as e:
+            return str(e)
         o = origin.from_ctx(ctx)
-        t = await board.add_ticket(project, task, my_words, origin.label(o, source), host="mac" if on_mac else "")
+        t = await board.add_ticket(project, task, my_words, origin.label(o, source), host=target_host)
         origin.set(t.ref, o)              # its result goes back where he asked (the app chat or Telegram)
-        return (f"Added ticket {t.ref} to the {project} board and queued it" + (" for the Mac" if on_mac else "")
+        host_note = f" for {board.host_label(target_host)}" if target_host else ""
+        return (f"Added ticket {t.ref} to the {project} board and queued it{host_note}"
                 + f": {task}" + _followed(o, project))
 
     @server.tool()
-    async def queue_ticket(project: str, ticket: str, on_mac: bool = False, ctx: Context = None) -> str:
+    async def queue_ticket(project: str, ticket: str, on_mac: bool = False, host: str = "", ctx: Context = None) -> str:
         """Hand an EXISTING ticket on the project's board to Jarvis (sets its Jarvis column to Queued).
         ticket: words from its title, or its ref. Returns the matches if it's ambiguous.
-        on_mac=True: run it on the Mac worker only (see add_task), e.g. one that ran on a server but
-        needs the Mac's signing key."""
+        Leave host empty and on_mac=False normally (unpinned server tickets automatically fall back to
+        Andijon when Namangan is offline — never set on_mac=True for a server project just because
+        Namangan is offline). Set host="andijon" / "namangan" / "mac" (or host="project" to clear a
+        pin back to the project's default) only when Sanjar explicitly wants a specific machine."""
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
         found = await board.find_open(project, ticket)
@@ -252,16 +270,30 @@ def make_server(source: str) -> MCPServer:
         t = found[0]
         if why := project_stopped(project):
             return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
-        if t.jarvis in ("Queued", "Working"):
-            return f"{t.ref} is already {t.jarvis}: {t.title}"
+        try:
+            explicit, target_host = _parse_host_arg(host, on_mac)
+        except ValueError as e:
+            return str(e)
         o = origin.from_ctx(ctx)
-        if on_mac:
+        if t.jarvis == "Working":
+            return f"{t.ref} is already Working: {t.title}"
+        if t.jarvis == "Queued":
+            if not explicit or target_host == t.host:
+                return f"{t.ref} is already Queued: {t.title}"
             if not localboard.is_local(project):
-                return f"{project}'s board isn't on the Mac, so its tickets can't be sent to the Mac one by one."
-            localboard.set_fields(t.ref, host="mac")
+                return f"{project}'s board isn't on the Mac, so its tickets can't be pinned to a machine one by one."
+            localboard.set_fields(t.ref, host=target_host)
+            where = board.host_label(target_host) if target_host else f"{project}'s default host"
+            return f"Updated {t.ref} to run on {where}: {t.title}" + _followed(o, project)
+        if explicit:
+            if not localboard.is_local(project):
+                return f"{project}'s board isn't on the Mac, so its tickets can't be pinned to a machine one by one."
+            localboard.set_fields(t.ref, host=target_host)
         await board.update(t, jarvis="Queued", note=f"queued from {origin.label(o, source)}")
         origin.set(t.ref, o)
-        return f"Queued {t.ref}" + (" for the Mac" if on_mac else "") + f": {t.title}" + _followed(o, project)
+        host_note = (f" for {board.host_label(target_host)}" if target_host
+                     else " (back to project default)" if explicit else "")
+        return f"Queued {t.ref}{host_note}: {t.title}" + _followed(o, project)
 
     @server.tool()
     async def add_to_ticket(project: str, ticket: str, my_words: str, context: str = "", ctx: Context = None) -> str:
