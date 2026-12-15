@@ -16,8 +16,9 @@ from pathlib import Path
 
 import httpx
 
-from . import cluster
+from . import cluster, config, maclink
 from .config import DEV, PROJECTS, REMOTE_HOSTS, project_stopped, reload_projects
+from .paths import under_tests
 
 log = logging.getLogger("jarvis.remote")
 
@@ -40,6 +41,17 @@ _RSYNC_EXCLUDES = (
     ".env",
     ".env.*",
 )
+
+
+NODE_STATUS_TTL = 30.0
+_node_status: dict[str, tuple[float, bool]] = {}
+
+
+def mark_node_offline(host: str) -> None:
+    """Remember that `host` just failed a remote call so the runner falls back immediately."""
+    h = (host or "").strip().lower()
+    if h in REMOTE_HOSTS:
+        _node_status[h] = (time.monotonic(), False)
 
 
 def _node_url(host: str) -> str:
@@ -74,11 +86,41 @@ async def _mac_rpc(method: str, path: str, payload: dict | None, timeout: float)
     """The Mac has no node agent of its own to reach: its standby Jarvis runs the same request
     (`node_agent.py --rpc`) for us through the Mac link (ticket 757ea014). Raises when the Mac can't be reached,
     like an unreachable server, so a worker being followed isn't taken for finished."""
-    from . import maclink
     res = await maclink.call("rpc", timeout=timeout + 30, method=method.upper(), path=path, payload=payload)
     if not res.get("ok"):
         raise RuntimeError(f"Mac link {method} {path}: {res.get('error')}")
     return res.get("result") or {}
+
+
+async def node_available(host: str, fresh: bool = False) -> bool:
+    """True when `host` is reachable to run a worker (cached briefly so runner ticks stay cheap)."""
+    h = (host or "").strip().lower()
+    if not h:
+        return False
+    if h == config.NODE_NAME:
+        return True
+    if h == "mac":
+        return True if config.IS_MAC else await maclink.available(fresh=fresh)
+    if h not in REMOTE_HOSTS:
+        return False
+    if under_tests():
+        return True
+    if not fresh and (cached := _node_status.get(h)) and time.monotonic() - cached[0] < NODE_STATUS_TTL:
+        return cached[1]
+    ok = False
+    url = _node_url(h)
+    if url:
+        with contextlib.suppress(Exception):
+            async with httpx.AsyncClient() as client:
+                r = await client.get(f"{url}/health", timeout=5.0)
+                if r.status_code == 200 and (r.json() or {}).get("ok"):
+                    ok = True
+    if not ok:
+        with contextlib.suppress(Exception):
+            res = await _ssh_rpc(h, "GET", "/health", None, timeout=8.0)
+            ok = bool(res.get("ok"))
+    _node_status[h] = (time.monotonic(), ok)
+    return ok
 
 
 async def call_node(host: str, method: str, path: str, payload: dict | None = None, timeout: float = 20.0) -> dict:

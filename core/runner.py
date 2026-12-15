@@ -24,7 +24,7 @@ from .paths import VAR
 from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, serverdocs, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
-from .config import (rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, never_do, NODE_NAME, POLL_SECONDS,
+from .config import (DEV, rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, never_do, NODE_NAME, POLL_SECONDS,
                      PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_deploy_allowed, project_dirs,
                      project_host, project_stopped, projects_version, reload_projects,
                      AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE, format_model_name)
@@ -67,8 +67,13 @@ def add_worktree(repo: Path, ref: str) -> Path:
         return path
     branch = f"ticket-{ref}"
     has = lambda b: _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{b}").returncode == 0  # noqa: E731
+    base = "dev" if has("dev") else "HEAD"
+    if (base == "dev"
+            and _git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/dev").returncode == 0
+            and _git(repo, "merge-base", "--is-ancestor", "refs/heads/dev", "refs/remotes/origin/dev").returncode == 0):
+        base = "origin/dev"
     args = (["worktree", "add", str(path), branch] if has(branch)
-            else ["worktree", "add", "-b", branch, str(path), "dev" if has("dev") else "HEAD"])
+            else ["worktree", "add", "-b", branch, str(path), base])
     r = _git(repo, *args)
     if r.returncode != 0:
         raise RuntimeError(f"git worktree add failed in {repo}: {r.stderr.strip()[:300]}")
@@ -684,7 +689,7 @@ work), so don't remove it yourself."""
 
 
 def _remote_worker_note(t: Ticket, target_host: str) -> str:
-    remote_root = f"/home/{target_host}/dev/side_project/projects/jarvis"
+    remote_root = str(HERE) if target_host == NODE_NAME else f"/home/{target_host}/dev/side_project/projects/jarvis"
     remote_shots = f"{remote_root}/var/shots/{t.ref}"
     return f"""
 
@@ -1355,9 +1360,11 @@ class Runner:
             if not await asyncio.to_thread(online):
                 self._waiting(t, "no internet (workers would fail at once); it starts when it's back")
                 return
-            t_host = board.ticket_host(t)
-            if board.pinned_to(t) == "mac" and not IS_MAC and not await maclink.available():
-                self._waiting(t, "the Mac (this ticket can only run there); it starts when the Mac is back")
+            t_host = await self._resolve_host(t)
+            if t_host is None:
+                pinned = board.pinned_to(t) or board.ticket_host(t)
+                label = board.host_label(pinned)
+                self._waiting(t, f"{label} (this ticket can only run there); it starts when {label} is back")
                 continue                     # only this ticket waits; the others can start
             if t_host == NODE_NAME:
                 local_count = sum(1 for r in self.running
@@ -1593,19 +1600,105 @@ class Runner:
             await asyncio.sleep(0.5)
         return cards
 
+    async def _host_online(self, host: str, fresh: bool = False) -> bool:
+        if host == NODE_NAME:
+            return True
+        if host == "mac":
+            return IS_MAC or await maclink.available(fresh=fresh)
+        if host in REMOTE_HOSTS:
+            return await remote.node_available(host, fresh=fresh)
+        return False
+
+    async def _resolve_host(self, card: Ticket, fresh: bool = False, exclude: set[str] | None = None) -> str | None:
+        """Pick the online execution host for `card`, or None if pinned to an offline host.
+
+        Unpinned tickets fall back when their project's host is offline (e.g. Namangan -> Andijon,
+        or Mac -> current node); pinned tickets wait for their own machine.
+        """
+        excluded = set(exclude or ())
+        pinned = board.pinned_to(card)
+        if pinned:
+            if pinned in excluded:
+                return None
+            return pinned if await self._host_online(pinned, fresh=fresh) else None
+        want = board.ticket_host(card)
+        if want == "mac":
+            if want not in excluded and await self._host_online("mac", fresh=fresh):
+                return "mac"
+            return NODE_NAME if NODE_NAME not in excluded else None
+        if want in REMOTE_HOSTS:
+            candidates: list[str] = []
+            for h in (want, *(r for r in REMOTE_HOSTS if r != want), NODE_NAME):
+                if h not in excluded and h not in candidates:
+                    candidates.append(h)
+            for cand in candidates:
+                if await self._host_online(cand, fresh=fresh):
+                    return cand
+            return None
+        return None if want in excluded else want
+
+    async def _ensure_local_repos(self, card: Ticket, need_parallel: bool) -> list[Path]:
+        """Bring local project repos up to origin/dev (and clone missing ones from Mac on failover)."""
+        if not gitsync.auto_enabled():
+            return project_dirs(card.project)
+        proj_folders = list(PROJECTS.get(card.project, {}).get("folders", []))
+        if not IS_MAC and proj_folders:
+            missing = [rel for rel in proj_folders if not (DEV / rel).exists()]
+            if missing and await maclink.available():
+                res = await maclink.call("discover_repos", timeout=30, folders=missing)
+                if res.get("ok"):
+                    dev_root = DEV.resolve()
+                    for rel, url in (res.get("origins") or {}).items():
+                        dst = (DEV / rel).resolve()
+                        if dev_root not in dst.parents or (dst / ".git").exists() or not url:
+                            continue
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        with contextlib.suppress(Exception):
+                            await asyncio.to_thread(
+                                subprocess.run,
+                                ["git", "clone", url, str(dst)],
+                                env={**os.environ, **GIT_ENV},
+                                capture_output=True, text=True, timeout=180,
+                            )
+        if proj_folders:
+            if not need_parallel:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(gitsync.follow_dev_folders, proj_folders)
+            else:
+                seen_repos: set[Path] = set()
+                for d in project_dirs(card.project):
+                    repo = await asyncio.to_thread(git_root, d)
+                    if repo and repo not in seen_repos:
+                        seen_repos.add(repo)
+                        with contextlib.suppress(Exception):
+                            await asyncio.to_thread(
+                                subprocess.run,
+                                ["git", "-C", str(repo), "fetch", "origin", "--prune"],
+                                env={**os.environ, **GIT_ENV},
+                                capture_output=True, text=True, timeout=60,
+                            )
+        return project_dirs(card.project)
+
     async def _work(self, card: Ticket, adopt: dict | None = None):
         """adopt: a worker still running from before a Jarvis restart (WORKERS entry): follow it, don't start one."""
         _mark_from_sanjar(card)
-        host = (adopt or {}).get("host") or board.ticket_host(card)
-        if not IS_MAC and host == "mac" and not adopt and not await maclink.available(fresh=True):
-            if board.pinned_to(card) == "mac":   # Mac-only work (its keys, Xcode...): wait for the Mac, never elsewhere
-                log.info("%s: the Mac went away just before it started, back to the queue", card.ref)
+        intended_host = (adopt or {}).get("host") or board.ticket_host(card)
+        if adopt:
+            host = intended_host
+        else:
+            host = await self._resolve_host(card, fresh=True)
+            if host is None:
+                pinned = board.pinned_to(card) or intended_host
+                log.info("%s: %s went away just before it started, back to the queue",
+                         card.ref, board.host_label(pinned))
                 self.finished[card.ref] = time.monotonic()
                 return
-            host = NODE_NAME          # the Mac is away: its project's ticket runs here rather than not at all
+            if host != intended_host:
+                log.info("%s: %s is offline, falling back to %s", card.ref, intended_host, host)
         # a Mac project's ticket while a server runs Jarvis goes to the Mac through the Mac link (ticket 757ea014)
         is_remote = host != NODE_NAME and host in (*REMOTE_HOSTS, "mac")
-        rel_folders = list(PROJECTS.get(card.project, {}).get("folders", [])) if is_remote else []
+        proj_folders = list(PROJECTS.get(card.project, {}).get("folders", []))
+        rel_folders = proj_folders if is_remote else []
         dirs = project_dirs(card.project)
         shots = SHOTS / card.ref
         shots.mkdir(exist_ok=True)
@@ -1615,8 +1708,10 @@ class Runner:
             if not adopt.get("worktrees"):
                 self.in_main[card.project] = card.ref
         else:
+            start_note = (f"starting on {host} ({intended_host} offline)"
+                          if host != intended_host else f"starting on {host}")
             log.info("start %s on %s (%s)", card.line(), host, rel_folders[0] if rel_folders else dirs[0])
-            if not await self._write(card, jarvis="Working", note=f"starting on {host}", stage="doing", keep=False):
+            if not await self._write(card, jarvis="Working", note=start_note, stage="doing", keep=False):
                 self.finished[card.ref] = time.monotonic()   # board unreachable: leave it Queued, retry later
                 self.hosts.pop(card.ref, None)
                 return
@@ -1630,25 +1725,46 @@ class Runner:
         busy_main = self.in_main.get(card.project)
         need_parallel = bool(not adopt and busy_main and busy_main != card.ref and busy_main in self.current)
 
+        tried_hosts: set[str] = set()
+        while is_remote and not adopt:
+            try:
+                origins, non_git = await remote.sync_to_remote(host, rel_folders)
+                prep = await remote.prepare_remote_work(host, card.project, card.ref, rel_folders, origins, need_parallel)
+                if not prep.get("ok"):
+                    raise RuntimeError(prep.get("error") or "remote prepare failed")
+                remote_dirs = [str(d) for d in (prep.get("dirs") or [])]
+                worktrees = [(Path(a), Path(b)) for a, b in (prep.get("worktrees") or [])]
+                break
+            except Exception as e:
+                tried_hosts.add(host)
+                if host in REMOTE_HOSTS:
+                    remote.mark_node_offline(host)
+                if not board.pinned_to(card):
+                    fallback = await self._resolve_host(card, fresh=True, exclude=tried_hosts)
+                    if fallback and fallback != host:
+                        log.warning("%s: remote prepare on %s failed (%s), falling back to %s",
+                                    card.ref, host, e, fallback)
+                        prev_host = host
+                        host = fallback
+                        self.hosts[card.ref] = host
+                        is_remote = host != NODE_NAME and host in (*REMOTE_HOSTS, "mac")
+                        rel_folders = proj_folders if is_remote else []
+                        await self._write(card, note=f"starting on {host} ({prev_host} offline)",
+                                          log_lines=[f"{prev_host} unavailable ({str(e)[:120]}); running on {host}"])
+                        continue
+                log.warning("%s: remote prepare on %s failed, back to queue: %s", card.ref, host, e)
+                await self._write(card, jarvis="Queued", note=f"waiting: {host} unavailable ({str(e)[:160]})")
+                self.finished[card.ref] = time.monotonic()
+                self.hosts.pop(card.ref, None)
+                return
+
         if is_remote:
-            if not adopt:
-                try:
-                    origins, non_git = await remote.sync_to_remote(host, rel_folders)
-                    prep = await remote.prepare_remote_work(host, card.project, card.ref, rel_folders, origins, need_parallel)
-                    if not prep.get("ok"):
-                        raise RuntimeError(prep.get("error") or "remote prepare failed")
-                    remote_dirs = [str(d) for d in (prep.get("dirs") or [])]
-                    worktrees = [(Path(a), Path(b)) for a, b in (prep.get("worktrees") or [])]
-                except Exception as e:
-                    log.warning("%s: remote prepare on %s failed, back to queue: %s", card.ref, host, e)
-                    await self._write(card, jarvis="Queued", note=f"waiting: {host} unavailable ({str(e)[:160]})")
-                    self.finished[card.ref] = time.monotonic()
-                    self.hosts.pop(card.ref, None)
-                    return
             if not worktrees:
                 self.in_main[card.project] = card.ref
             session_key = f"{card.project}#{card.ref}@{host}"
         else:
+            if not adopt:
+                dirs = await self._ensure_local_repos(card, need_parallel)
             if need_parallel:
                 try:
                     for d in dirs:
@@ -1709,8 +1825,10 @@ class Runner:
         if not adopt:
             take_added(card.ref)        # a fresh start reads the whole ticket, his additions in its log too
         prompt = _worker_prompt(card, shots)
-        if is_remote:
-            prompt += _mac_worker_note(card) if host == "mac" else _remote_worker_note(card, host)
+        if is_remote and host == "mac":
+            prompt += _mac_worker_note(card)
+        elif host in REMOTE_HOSTS:
+            prompt += _remote_worker_note(card, host)
         attempt = int((adopt or {}).get("attempt", 0))
         if worktrees:
             prompt += parallel_note(card.ref, worktrees)
