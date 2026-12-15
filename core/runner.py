@@ -1627,7 +1627,7 @@ class Runner:
         elif want in REMOTE_HOSTS:
             candidates = [want, *(r for r in REMOTE_HOSTS if r != want), NODE_NAME, "mac"]
         else:
-            candidates = [want, NODE_NAME]
+            return None if want in excluded else want
         seen: list[str] = []
         for h in candidates:
             if h and h not in excluded and h not in seen:
