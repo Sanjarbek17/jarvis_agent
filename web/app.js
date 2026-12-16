@@ -2335,10 +2335,10 @@ function accountsCard(w) {
   const claudeAcct = limits.claude_account || w.claude_account || "";
   const cl = limits.claude;
   const clWeeklyReset = cl ? (cl.weekly_resets_str || (cl.weekly_resets_at ? whenStr(cl.weekly_resets_at) : "")) : "";
-  if ((claudeAcct || (cl && cl.remaining !== undefined)) && engine !== "claude") {
+  if ((claudeAcct || w.claude_available || (cl && cl.remaining !== undefined)) && engine !== "claude") {
     rows.push(h("div", { class: "acct-row" },
       h("div", { class: "acct-head" },
-        h("span", { class: "acct-name", text: `Claude · ${claudeAcct || "login"}${limits.claude_org ? ` (${limits.claude_org})` : ""}` }),
+        h("span", { class: "acct-name", text: `Claude · ${claudeAcct || "shared login"}${limits.claude_org ? ` (${limits.claude_org})` : ""}` }),
         h("button", { class: "acct-btn", disabled: switching, text: "Use Claude", onclick: () => switchTo({ engine: "claude" }) })),
       cl && cl.remaining !== undefined ? pctBar("5h", cl.remaining) : null,
       cl && cl.weekly_remaining != null ? pctBar("Weekly", cl.weekly_remaining, clWeeklyReset) : null));
