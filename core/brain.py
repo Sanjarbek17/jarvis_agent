@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import os
+import subprocess
 import time
 from pathlib import Path
 from typing import AsyncIterator, Callable
@@ -328,6 +329,34 @@ MAX_BRAIN_CONTEXT_TOKENS = int(os.environ.get("JARVIS_MAX_BRAIN_TOKENS", "60000"
 MAX_BRAIN_TURNS = int(os.environ.get("JARVIS_MAX_BRAIN_TURNS", "24"))
 CARRYOVER_TURNS = 6   # turns carried into a fresh session
 MAX_BRAIN_AGE = float(os.environ.get("JARVIS_MAX_BRAIN_AGE", str(6 * 3600)))
+
+# agy can't be handed an MCP server per session (its --settings rejects mcpServers): it only loads
+# servers from its user-level mcp_config.json. Jarvis used to rely on someone having added its tools
+# server there by hand, so on a machine where nobody had (satira, ticket 62cc2aa6) the Antigravity
+# brain ran with no Jarvis tools at all. Jarvis now registers it itself before an Antigravity brain
+# starts. One global entry means one tool set: Sanjar's chat tools.
+AGY_MCP_NAME = "jarvis"
+_agy_mcp_url = ""   # the URL already confirmed in agy's config by this process
+
+
+def ensure_agy_mcp(url: str = f"http://127.0.0.1:{PORTS['chat']}/mcp") -> bool:
+    """Make sure agy's user-level MCP config has Jarvis's tools server, enabled, at `url`."""
+    global _agy_mcp_url
+    if _agy_mcp_url == url:
+        return True
+    try:
+        listed = subprocess.run([AGY_CLI, "mcp", "list"], capture_output=True, text=True, timeout=30).stdout
+        if not any(line.split()[:1] == [AGY_MCP_NAME] and "enabled" in line.split() and url in line.split()
+                   for line in listed.splitlines()):
+            # `mcp add` also updates an existing entry and re-enables it
+            subprocess.run([AGY_CLI, "mcp", "add", AGY_MCP_NAME, url],
+                           capture_output=True, text=True, timeout=30, check=True)
+            log.info("registered Jarvis tools server %s in agy's MCP config", url)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("couldn't register Jarvis tools server in agy's MCP config: %s", e)
+        return False
+    _agy_mcp_url = url
+    return True
 # .env files were blocked until 2026-11-04; Sanjar's standing rule now lets Jarvis read them to find
 # ids/tokens/configs before asking him (never repeating the values). The pattern is kept for reference:
 # "//" = an absolute path; a bare "**/.env" only matched under claude's own cwd.
@@ -488,6 +517,10 @@ class Brain:
         self.injected_memory_ids: set[str] = set()
 
     def _engine(self) -> str:
+        # Guest calls and groups talk to other people: they must only get their own few tools.
+        # agy can't be limited per session (global MCP config, shell always on), so they stay on Claude.
+        if self.mode in ("guest", "group"):
+            return "claude"
         return accounts.active_engine(JARVIS_ENGINE)
 
     def _needs_rotation(self, engine: str) -> bool:
@@ -553,6 +586,7 @@ class Brain:
         if not self.session_started_at:
             self.session_started_at = time.time()
         if engine == "antigravity":
+            await asyncio.to_thread(ensure_agy_mcp)
             resume = ["--conversation", self.session_id] if self.session_id else []
             cmd = [
                 AGY_CLI,
