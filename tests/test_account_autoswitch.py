@@ -94,6 +94,14 @@ def test_linux_credential_file_roundtrip_and_0600(tmp_path, monkeypatch):
     assert json.loads(primary.read_text())["id_token_email"] == "a@gmail.com"
     assert json.loads(secondary.read_text())["id_token_email"] == "a@gmail.com"
     assert accounts.read_os_credential()["id_token_email"] == "a@gmail.com"
+    snap = accounts.snap_token_paths()
+    assert all(str(p).startswith(str(tmp_path)) for p in snap)    # never the real snap home (e282742a)
+
+
+def test_snap_token_path_is_isolated_in_tests(tmp_path):
+    """Writing a credential in tests must never reach the real agy login (ticket e282742a)."""
+    real = Path.home() / "snap" / "antigravity-cli"
+    assert all(real not in p.parents for p in accounts.snap_token_paths())
 
 
 def test_mac_keychain_stdin_and_base64_decode(monkeypatch):

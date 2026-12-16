@@ -766,22 +766,23 @@ def status_summary(now: float | None = None) -> list[dict]:
 
 
 def status_text() -> str:
-    """Short non-secret status line for `get_status`."""
+    """Short non-secret status line for `get_status`: always names the engine in use."""
     items = status_summary()
     pref = manual_engine()
+    mode = "manual" if pref in ("antigravity", "claude") else "auto"
     if not items:
-        return "Engine: Claude (manual)" if pref == "claude" else ""
+        return f"Engine: Claude ({mode})" if active_engine() == "claude" else ""
     cur = next((x for x in items if x["active"]), None)
     ready = sum(1 for x in items if not x["limited"])
     cur_email = cur["email"] if cur else "none"
-    if pref == "claude":
-        return f"Engine: Claude (manual; Antigravity account {cur_email}, {ready}/{len(items)} available)"
     if is_claude_fallback():
         fb = fallback_info()
         until = float(fb.get("until") or 0.0)
         reset_note = f", resets at {time.strftime('%H:%M', time.localtime(until))}" if until > time.time() else ""
         return f"Engine: Claude fallback (all {len(items)} Antigravity accounts limited{reset_note}; active {cur_email})"
-    return f"Antigravity account: {cur_email} ({ready}/{len(items)} available)"
+    if active_engine() == "claude":
+        return f"Engine: Claude ({mode}; Antigravity account {cur_email}, {ready}/{len(items)} available)"
+    return f"Engine: Antigravity ({mode}; account {cur_email}, {ready}/{len(items)} available)"
 
 
 def _record_quota(store: dict, email: str, quota: dict, now: float | None = None) -> None:
