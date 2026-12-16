@@ -318,7 +318,7 @@ class ClusterOps:
 
         try:
             async with httpx.AsyncClient() as client:
-                r = await client.get(f"{url}/cluster/status", headers=cluster.auth_headers(), timeout=8.0)
+                r = await client.get(f"{url}/cluster/status", headers=cluster.auth_headers(), timeout=5.0)
                 r.raise_for_status()
                 return r.json()
         except Exception as e:
@@ -421,11 +421,10 @@ async def supervisor_tick(ops: ClusterOps) -> str:
         if seen and now - seen <= cluster.LEASE_TTL + extra:
             return f"wait-{h}"
 
+    peers_to_check = [peer for peer in order if peer != node and peer in urls]
+    peer_statuses = await asyncio.gather(*(ops.fetch_peer_status(urls[p]) for p in peers_to_check))
     lower_active: list[str] = []
-    for peer in order:
-        if peer == node or peer not in urls:
-            continue
-        st = await ops.fetch_peer_status(urls[peer])
+    for peer, st in zip(peers_to_check, peer_statuses):
         if not st:
             continue
         ages = st.get("ages") or {}

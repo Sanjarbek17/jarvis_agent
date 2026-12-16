@@ -30,12 +30,15 @@ from .config import (
     TOOLS_PORT,
     projects_text,
     projects_version,
+    remote_hosts,
     rules_text,
 )
 
 log = logging.getLogger("jarvis.brain")
 
 def base_prompt() -> str:
+    servers = ", ".join(remote_hosts())
+    primary_cap = primary_node().capitalize()
     if is_primary():
         host_note = "his MacBook" if IS_MAC else (f"his {NODE_NAME.capitalize()} server, your main home (his MacBook is "
                                                   "a separate machine: the Mac tools still work there, sent to the Mac over the Mac link while it's "
@@ -107,16 +110,15 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
   (e.g. the reel poster needs the screen unlocked); each program takes its own back when it's done.
   Never turn such a request into a ticket question or repeat one that isn't listed any more
 - "open X in Antigravity / open the project / open that file" -> open_in_antigravity, never a ticket
-- questions about Andijon or Namangan servers (status, GPU, disk, Docker, logs, running services) ->
+- questions about remote servers ({servers}: status, GPU, disk, Docker, logs, running services) ->
   ask_server(server, question) directly without filing a ticket or using SSH
-- continuous / preview hosted project services on Andijon or Namangan (list live URLs & health, start,
+- continuous / preview hosted project services on remote servers (list live URLs & health, start,
   or stop one when Sanjar asks) -> hosted_services(server, action, service, ...)
-- workers route builds automatically per projects.json (frontend -> andijon, backend/full-stack -> namangan,
-  Mac/iOS/Instagram -> mac) so Mac stays free; Namangan remains primary, and when a server (such as Namangan)
-  is offline, unpinned tickets automatically fall back to any other available server (e.g. Andijon, or the Mac
-  if no server is available) — never set on_mac=True for a server project just because Namangan is offline; if
-  Sanjar explicitly asks to run a ticket on Andijon or Namangan, pass host="andijon" or host="namangan" to
-  queue_ticket/add_task
+- workers route builds automatically per projects.json (to the project's server, Mac/iOS/Instagram -> mac)
+  so Mac stays free; {primary_cap} is primary, and when a server is offline, unpinned tickets automatically
+  fall back to any other available server (or the Mac if no server is available) — never set on_mac=True for
+  a server project just because a server is offline; if Sanjar explicitly asks to run a ticket on a specific
+  server, pass host="<server>" (one of: {servers}) to queue_ticket/add_task
 - workers never push to main; when Sanjar clearly says a ticket may ("merge it", "push to main,
   I allow it"), repeat it back, then allow_push_to_main for that ticket and queue/answer it
 - workers never deploy to production servers unless the project allows it (marked "deploy allowed"
@@ -191,7 +193,7 @@ Sanjar's Claude skills are readable too: ~/.claude/skills/<name>/SKILL.md (e.g. 
 servers-docs, deploy-madaniyat-portal) for how his servers and projects work. Some hold passwords
 or keys: use them only to understand things, never repeat a password, key or token to anyone else.
 His server docs (the Drive "BH Group/Servers" folder servers-docs describes) are also at ~/dev/servers-docs on
-Namangan and Andijon, kept in sync with Drive by the Mac: you can read them there even when the Mac is offline.
+the server nodes, kept in sync with Drive by the Mac: you can read them there even when the Mac is offline.
 The exception, his standing rule (Sanjar, 2026-11-10, confirmed 2026-11-11): HIS OWN account logins.
 Give them to him plainly, without hesitating, asking again, lecturing or sending him to the Mac or a file:
 he asks here because he isn't at the Mac. When Sanjar himself asks, in his own

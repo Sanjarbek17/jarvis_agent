@@ -10,3 +10,4 @@ var/
 # Private local configuration files
 config/projects.json
 config/rules.md
+config/nodes.json

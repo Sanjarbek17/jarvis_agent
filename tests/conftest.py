@@ -64,7 +64,12 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "online", lambda timeout=3: True)
     monkeypatch.setattr(runner, "project_host", lambda p: runner.NODE_NAME)
     monkeypatch.setattr(board, "project_host", lambda p: runner.NODE_NAME)   # board.ticket_host() asks it
-    from core import accounts, aptclient, macjobs, maclink, origin, remote
+    from core import accounts, aptclient, config, macjobs, maclink, origin, remote
+    monkeypatch.setattr(config, "NODES_FILE", tmp_path / "nodes.json")
+    monkeypatch.setattr(config, "NODES", {})
+    monkeypatch.setattr(config, "_nodes", {"mtime": 0.0})
+    monkeypatch.delenv("JARVIS_CLUSTER_NODES", raising=False)
+    monkeypatch.delenv("JARVIS_DEFAULT_HOST", raising=False)
     monkeypatch.setattr(maclink, "LOCAL_AGENT", "")                     # tests never reach the real node agent / Mac
     monkeypatch.setattr(maclink, "_status", {"at": 0.0, "online": False})
     monkeypatch.setattr(remote, "_node_status", {})

@@ -37,7 +37,8 @@ from typing import Awaitable, Callable
 
 import httpx
 
-from .config import HERE, IS_MAC, NODE_NAME, STATE
+from . import config
+from .config import HERE, IS_MAC, NODE_NAME, STATE, node_ssh_host
 from .paths import VAR
 
 log = logging.getLogger("jarvis.cluster")
@@ -46,17 +47,33 @@ DEFAULT_ORDER = ("namangan", "andijon", "mac")
 MAC_PRIMARY_ORDER = ("mac", "andijon", "namangan")
 
 
+def _configured_servers() -> tuple[str, ...]:
+    if raw := os.environ.get("JARVIS_CLUSTER_NODES", "").strip():
+        items = tuple(x.strip().lower() for x in raw.split(",") if x.strip() and x.strip().lower() != "mac")
+        if items:
+            return items
+    config.reload_nodes()
+    if config.NODES:
+        enabled = tuple(k for k, v in config.NODES.items() if v.get("enabled", True) and k != "mac")
+        if enabled:
+            return enabled
+    return ("namangan", "andijon")
+
+
 def tier_order() -> tuple[str, ...]:
-    """Priority order of the nodes, best first (defaults to namangan, andijon, mac).
+    """Priority order of the nodes, best first (defaults to namangan, andijon, mac or config/nodes.json order).
     JARVIS_PRIMARY (same value in every node's .env) picks the node that normally runs Jarvis;
     a server primary keeps the Mac last (it sleeps and has the least RAM), while JARVIS_PRIMARY=mac
     restores Mac-first."""
+    servers = _configured_servers()
     primary = os.environ.get("JARVIS_PRIMARY", "").strip().lower()
     if primary == "mac":
-        return MAC_PRIMARY_ORDER
-    if primary not in DEFAULT_ORDER:
-        return DEFAULT_ORDER
-    rest = [n for n in DEFAULT_ORDER if n not in (primary, "mac")]
+        if servers == ("namangan", "andijon"):
+            return MAC_PRIMARY_ORDER
+        return ("mac", *servers)
+    if primary not in servers:
+        return (*servers, "mac")
+    rest = [n for n in servers if n != primary]
     return (primary, *rest, "mac")
 
 
@@ -137,11 +154,16 @@ def cluster_token() -> str:
 
 
 def node_urls() -> dict[str, str]:
+    config.reload_nodes()
     urls = dict(DEFAULT_URLS)
-    if u := os.environ.get("JARVIS_ANDIJON_URL", "").strip():
-        urls["andijon"] = u.rstrip("/")
-    if u := os.environ.get("JARVIS_NAMANGAN_URL", "").strip():
-        urls["namangan"] = u.rstrip("/")
+    for name, info in config.NODES.items():
+        if not info.get("enabled", True):
+            urls.pop(name, None)
+        elif u := str(info.get("url") or "").strip():
+            urls[name] = u.rstrip("/")
+    for name in list(urls) + list(_configured_servers()):
+        if u := os.environ.get(f"JARVIS_{name.upper()}_URL", "").strip():
+            urls[name] = u.rstrip("/")
     if raw := os.environ.get("JARVIS_NODE_URLS", "").strip():
         with contextlib.suppress(json.JSONDecodeError, TypeError):
             for k, v in json.loads(raw).items():
@@ -203,8 +225,9 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 def default_lease() -> dict:
+    last_seen = {n: 0.0 for n in dict.fromkeys([*DEFAULT_ORDER, *tier_order()])}
     return {
-        "last_seen": {"mac": 0.0, "andijon": 0.0, "namangan": 0.0},
+        "last_seen": last_seen,
         "active_holder": "",
         "state_seq": 0,
         "state_ts": 0.0,
@@ -219,7 +242,10 @@ def load_lease() -> dict:
     raw = _read_json(LEASE_FILE, {})
     for k in d:
         if k in raw:
-            d[k] = raw[k]
+            if k == "last_seen" and isinstance(raw[k], dict):
+                d["last_seen"].update(raw[k])
+            else:
+                d[k] = raw[k]
     return d
 
 
@@ -311,7 +337,7 @@ def pack_state(seq: int = 0, state_ts: float | None = None) -> tuple[bytes, str]
                     if item.is_file() and not item.name.endswith(".tmp"):
                         _add_path(tar, item, str(Path("var") / dname / item.relative_to(dpath)), content_hasher)
 
-        for cfg_name in ("projects.json", "rules.md"):
+        for cfg_name in ("projects.json", "rules.md", "nodes.json"):
             cfg = HERE / "config" / cfg_name
             if cfg.is_file():
                 _add_path(tar, cfg, f"config/{cfg_name}", content_hasher)
@@ -397,7 +423,7 @@ def unpack_state(blob: bytes) -> dict:
 
         src_cfg = tmp_root / "config"
         if src_cfg.is_dir():
-            for cfg_name in ("projects.json", "rules.md"):
+            for cfg_name in ("projects.json", "rules.md", "nodes.json"):
                 sc = src_cfg / cfg_name
                 if sc.is_file():
                     dst = HERE / "config" / cfg_name
@@ -987,9 +1013,10 @@ async def _ssh_ask_fallback(host: str, question: str) -> dict | None:
     """Fall back to SSH RPC when `node-<host>.sanjarbek17.uz` is unreachable from Mac."""
     if not IS_MAC:
         return None
+    ssh_host = node_ssh_host(host)
     cmd_remote = "cd ~/dev/side_project/projects/jarvis && .venv/bin/python scripts/node_agent.py --rpc POST /ask"
     proc = await asyncio.create_subprocess_exec(
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, cmd_remote,
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", ssh_host, cmd_remote,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -1008,7 +1035,7 @@ async def _ssh_ask_fallback(host: str, question: str) -> dict | None:
 
 
 async def ask_server(server: str, question: str) -> str:
-    """Query an always-on Node Agent (Andijon or Namangan) over HTTPS, falling back to SSH."""
+    """Query an always-on Node Agent over HTTPS, falling back to SSH."""
     key = server.strip().lower()
     urls = node_urls()
     match = next((n for n in urls if n == key or key in n), None)

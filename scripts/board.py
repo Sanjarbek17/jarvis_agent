@@ -77,7 +77,7 @@ def main() -> int:
         p.add_argument("--start-after", help='not started before this local time: "YYYY-MM-DD HH:MM", or HH:MM '
                                              '(today, or tomorrow if that time has passed); "" clears it')
         p.add_argument("--after", help='not started before this other ticket (its ref) is finished; "" clears it')
-        p.add_argument("--host", help='the machine this ticket must run on: mac, andijon or namangan; "" = its project\'s')
+        p.add_argument("--host", help='the machine this ticket must run on: mac or a server name; "" = its project\'s')
     p = sub.add_parser("log")
     p.add_argument("ref")
     p.add_argument("lines", nargs="+")

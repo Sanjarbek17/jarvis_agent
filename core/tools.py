@@ -231,12 +231,12 @@ def make_server(source: str) -> MCPServer:
         """Put a NEW ticket on the project's own board, queued for Jarvis; a Claude Code
         worker will do it. project: a known project name. task: short title. my_words: what
         Sanjar actually said. Leave host empty and on_mac=False normally: projects route
-        automatically (Namangan stays primary), and when a server (such as Namangan) is offline,
+        automatically to their configured server, and when a server is offline,
         unpinned server-project tickets automatically fall back to any other available server
-        (e.g. Andijon, or the Mac if no server is available) — never set on_mac=True just because
-        Namangan is offline. Set on_mac=True (or host="mac") ONLY for
+        (or the Mac if no server is available) — never set on_mac=True just because
+        a server is offline. Set on_mac=True (or host="mac") ONLY for
         work only the Mac can do (signing key, Xcode, the real Mac, his Chrome logins), or
-        host="andijon" / "namangan" when Sanjar explicitly asks to pin it to that server.
+        host="<server>" (e.g. "madaniyat", "satira", "namangan", "andijon") when Sanjar explicitly asks to pin it to that server.
         For a ticket that already exists on the board, use queue_ticket. If he's saying more
         about a ticket already filed ("no, I mean..."), use add_to_ticket instead."""
         if project not in board.boards():
@@ -259,8 +259,8 @@ def make_server(source: str) -> MCPServer:
         """Hand an EXISTING ticket on the project's board to Jarvis (sets its Jarvis column to Queued).
         ticket: words from its title, or its ref. Returns the matches if it's ambiguous.
         Leave host empty and on_mac=False normally (unpinned server tickets automatically fall back to
-        any available server such as Andijon, or the Mac if no server is up — never set on_mac=True
-        for a server project just because Namangan is offline). Set host="andijon" / "namangan" / "mac" (or host="project" to clear a
+        any available server, or the Mac if no server is up — never set on_mac=True
+        for a server project just because a server is offline). Set host="<server>" / "mac" (or host="project" to clear a
         pin back to the project's default) only when Sanjar explicitly wants a specific machine."""
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
@@ -368,7 +368,7 @@ def make_server(source: str) -> MCPServer:
 
     @server.tool()
     async def switch_account(email: str = "") -> str:
-        """Switch the active Antigravity account across Mac, Andijon, and Namangan.
+        """Switch the active Antigravity account across Mac and all connected server nodes.
         Leave `email` empty to switch to the best available account in the pool."""
         from . import accounts
         sw = await accounts.switch_to_account(email)
@@ -381,7 +381,7 @@ def make_server(source: str) -> MCPServer:
     @server.tool()
     async def switch_engine(engine: str = "") -> str:
         """Switch the active AI engine ('claude', 'antigravity'/'gemini', 'auto', or '' to toggle)
-        and sync the change across Mac, Andijon, and Namangan."""
+        and sync the change across Mac and all connected server nodes."""
         from . import accounts, chatcmd
         res = await accounts.switch_engine(engine)
         if not res.switched:
@@ -959,7 +959,7 @@ def make_server(source: str) -> MCPServer:
 
     @server.tool()
     async def ask_server(server: str, question: str) -> str:
-        """Ask the always-on Node Agent on a remote server ("andijon" or "namangan") a read-only question
+        """Ask the always-on Node Agent on a remote server (e.g. "satira", "madaniyat", "milliy", "gardtuz", "yoshlar", "operetta", "dramateatr", "namangan", "andijon") a read-only question
         about its system state, disk/RAM/GPU, Docker containers, logs, running services, or failover lease."""
         return await cluster.ask_server(server, question)
 
@@ -972,8 +972,8 @@ def make_server(source: str) -> MCPServer:
         cmd: str = "",
         preview: bool = False,
     ) -> str:
-        """Inspect, start, or stop continuously hosted or preview project services on Andijon / Namangan.
-        server: "andijon", "namangan", or "" (both for list).
+        """Inspect, start, or stop continuously hosted or preview project services on remote servers.
+        server: server name (e.g. "satira", "madaniyat", "andijon", "namangan") or "" (all servers for list).
         action: "list" (shows live URLs, ports, active & health status), "start", or "stop".
         service: URL slug (<slug>.sanjarbek17.uz) when action is "start" or "stop"."""
         return await remote.manage_hosted_services(
