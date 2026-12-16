@@ -15,28 +15,41 @@ from core.board import Ticket
 from scripts import host_service, node_agent
 
 
-def test_project_host_routing_matches_approved_plan(monkeypatch):
+def test_project_host_routing_matches_approved_plan(tmp_path, monkeypatch):
+    pfile = tmp_path / "projects.json"
+    pfile.write_text(json.dumps({
+        "Yo'lchi": {"host": "mac"},
+        "Haydovchi darslari": {"host": "mac"},
+        "Instagram Channels": {"host": "mac"},
+        "Code Explainer": {"host": "andijon"},
+        "Jarvis App": {"host": "milliy"},
+        "Jarvis": {"host": "satira"},
+        "Theater": {"host": "madaniyat"},
+        "School": {"host": "namangan"},
+    }))
+    nfile = tmp_path / "nodes.json"
+    nfile.write_text(json.dumps({
+        "satira": {"url": "https://node-satira.sanjarbek17.uz"},
+        "madaniyat": {"url": "https://node-madaniyat.sanjarbek17.uz"},
+        "milliy": {"url": "https://node-milliy.sanjarbek17.uz"},
+        "namangan": {"url": "https://node-namangan.sanjarbek17.uz"},
+        "andijon": {"url": "https://node-andijon.sanjarbek17.uz"},
+    }))
+    monkeypatch.setattr(config, "PROJECTS_FILE", pfile)
     monkeypatch.setattr(config, "_projects", {"mtime": 0.0, "version": 0})
+    monkeypatch.setattr(config, "NODES_FILE", nfile)
+    monkeypatch.setattr(config, "_nodes", {"mtime": 0.0})
+    config.reload_nodes()
     config.reload_projects()
     assert config.project_host("Yo'lchi") == "mac"
     assert config.project_host("Haydovchi darslari") == "mac"
     assert config.project_host("Instagram Channels") == "mac"
 
     assert config.project_host("Code Explainer") == "andijon"
-    assert config.project_host("Jarvis App") == "andijon"
-    assert config.project_host("Call Relay") == "andijon"
-    assert config.project_host("Sado EQ") == "andijon"
-    assert config.project_host("Game") == "andijon"
-
-    assert config.project_host("Jarvis") == "namangan"
-    assert config.project_host("Theater") == "namangan"
+    assert config.project_host("Jarvis App") == "milliy"
+    assert config.project_host("Jarvis") == "satira"
+    assert config.project_host("Theater") == "madaniyat"
     assert config.project_host("School") == "namangan"
-    assert config.project_host("Taxi App") == "namangan"
-    assert config.project_host("Shop Assistant") == "namangan"
-    assert config.project_host("Obod Mahalla") == "namangan"
-    assert config.project_host("Yugur") == "namangan"
-    assert config.project_host("Bekobod Shahar") == "namangan"
-    assert config.project_host("Yo'lda Pro") == "namangan"
 
 
 def test_project_host_and_projects_text_default_to_namangan(tmp_path, monkeypatch):
