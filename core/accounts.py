@@ -235,6 +235,23 @@ def write_os_credential(payload: dict) -> bool:
     return wrote
 
 
+def _clean_removed(raw: object) -> dict[str, float]:
+    out: dict[str, float] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            email = _norm_email(k)
+            with contextlib.suppress(TypeError, ValueError):
+                if email and float(v) > 0:
+                    out[email] = float(v)
+    return out
+
+
+def _is_removed(store: dict, email: str, acct: dict | None) -> bool:
+    """An account is gone if it was removed after it was last added (a later re-login brings it back)."""
+    at = float((store.get("removed") or {}).get(email) or 0.0)
+    return bool(at) and float((acct or {}).get("added_at") or 0.0) <= at
+
+
 def _default_store() -> dict:
     return {
         "active_email": "",
@@ -249,6 +266,7 @@ def _default_store() -> dict:
         "fallback_by": "",
         "fallback_reason": "",
         "accounts": {},
+        "removed": {},   # email -> when it was removed; stops other nodes from bringing it back
     }
 
 
@@ -288,6 +306,9 @@ def load_store() -> dict:
             if email and isinstance(v, dict) and _valid_payload(v.get("payload")):
                 clean[email] = dict(v, email=email)
         store["accounts"] = clean
+    store["removed"] = _clean_removed(raw.get("removed"))
+    for email in [e for e, a in store["accounts"].items() if _is_removed(store, e, a)]:
+        del store["accounts"][email]
     return store
 
 
@@ -513,6 +534,8 @@ def merge_stores(local: dict, incoming: dict) -> dict:
     l_accts = local.get("accounts") if isinstance(local.get("accounts"), dict) else {}
     i_accts = incoming.get("accounts") if isinstance(incoming.get("accounts"), dict) else {}
 
+    l_rem, i_rem = _clean_removed(local.get("removed")), _clean_removed(incoming.get("removed"))
+    merged["removed"] = {e: max(l_rem.get(e, 0.0), i_rem.get(e, 0.0)) for e in {*l_rem, *i_rem}}
     all_emails = sorted({_norm_email(k) for k in (*l_accts.keys(), *i_accts.keys())} - {""})
     for email in all_emails:
         la = l_accts.get(email) if isinstance(l_accts.get(email), dict) else None
@@ -554,6 +577,8 @@ def merge_stores(local: dict, incoming: dict) -> dict:
                 base[qk] = other.get(qk)
         merged["accounts"][email] = base
 
+    for email in [e for e, a in merged["accounts"].items() if _is_removed(merged, e, a)]:
+        del merged["accounts"][email]
     l_ts = float(local.get("switched_at") or 0.0)
     i_ts = float(incoming.get("switched_at") or 0.0)
     l_email = _norm_email(local.get("active_email"))
@@ -1360,6 +1385,31 @@ async def check_available_after_limit(probe_early: bool = False, probe_all: bool
                             store["fallback_until"] = min(resets)
             save_store(store)
         return None
+
+
+async def remove_account(spec: str, switch_to: str = "") -> tuple[bool, str]:
+    """Take an account out of the pool on every node. If it is the active one, switch away first (to `switch_to`,
+    or the best other account). Returns (ok, message)."""
+    async with _get_lock():
+        await asyncio.to_thread(reconcile_local, False)
+    store = load_store()
+    target, err = resolve_account(spec, store)
+    if err:
+        return False, err
+    if len(store["accounts"]) < 2:
+        return False, "it is the only saved account"
+    if _norm_email(store.get("active_email")) == target:
+        res = await switch_to_account(switch_to)
+        if not res.switched or res.new_email == target:
+            return False, f"couldn't switch away from it first ({res.reason or 'no other account'})"
+    async with _get_lock():
+        store = load_store()
+        store["accounts"].pop(target, None)
+        store["removed"][target] = time.time()
+        save_store(store)
+        _bump_generation()
+    synced = await _sync_to_cluster()
+    return True, f"removed {target}" + sync_note(synced)
 
 
 def resolve_account(spec: str, store: dict | None = None) -> tuple[str, str]:
