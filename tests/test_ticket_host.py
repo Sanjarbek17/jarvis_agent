@@ -2,6 +2,7 @@
 the Jarvis App APK 0.42 release build went to andijon twice, where the Mac's signing key isn't, because only
 projects had a host)."""
 import asyncio
+import json
 import os
 import sqlite3
 import subprocess
@@ -182,12 +183,13 @@ def test_board_cli_rejects_moving_non_mac_ticket_to_mac(tmp_path):
     assert subprocess.run([*cli, "edit", mac_proj, "--host", "mac"],
                           capture_output=True, text=True, env=worker_env, cwd=HERE).returncode == 0
 
-    # Jarvis now runs on namangan, so a worker cannot redirect a Jarvis ticket to --host mac
+    # Jarvis runs on a server (not Mac), so a worker cannot redirect a Jarvis ticket to --host mac
     jarvis_ref = subprocess.run([*cli, "add", "Jarvis", "Server ticket"],
                                 capture_output=True, text=True, env=env, cwd=HERE, check=True).stdout.strip()
     bad_jarvis = subprocess.run([*cli, "edit", jarvis_ref, "--host", "mac"],
                                 capture_output=True, text=True, env=worker_env, cwd=HERE)
-    assert bad_jarvis.returncode == 1 and "runs on namangan, not the Mac" in bad_jarvis.stderr
+    expected_host = json.loads((HERE / "config" / "projects.json").read_text()).get("Jarvis", {}).get("host", "namangan")
+    assert bad_jarvis.returncode == 1 and f"runs on {expected_host}, not the Mac" in bad_jarvis.stderr
 
 
 def test_worker_prompts_never_hand_off_server_tickets_to_mac(boards):
