@@ -794,7 +794,8 @@ def run_board_cli(argv: list[str], stdin: str = "") -> dict:
     """scripts/board.py here, for a node that doesn't run Jarvis (core/relay.py): this node's boards.db is the live one."""
     try:
         r = subprocess.run([sys.executable, str(HERE / "scripts" / "board.py"), *argv], input=stdin, text=True,
-                           capture_output=True, timeout=60, cwd=str(HERE), env={**os.environ, relay.NO_RELAY: "1"})
+                           capture_output=True, timeout=60, cwd=str(HERE), env={**os.environ, relay.NO_RELAY: "1",
+                                    **({"JARVIS_APK_VERSION": str(body["version"])} if body.get("version") else {})})
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "board.py took too long"}
     return {"ok": True, "rc": r.returncode, "out": r.stdout, "err": r.stderr}
@@ -816,7 +817,8 @@ def publish_relayed(body: dict) -> dict:
         try:
             r = subprocess.run([sys.executable, str(HERE / "scripts" / "publish_app.py"), str(apk),
                                 str(body.get("notes") or "")], text=True, capture_output=True, timeout=120,
-                               cwd=str(HERE), env={**os.environ, relay.NO_RELAY: "1"})
+                               cwd=str(HERE), env={**os.environ, relay.NO_RELAY: "1",
+                                    **({"JARVIS_APK_VERSION": str(body["version"])} if body.get("version") else {})})
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": "publish_app.py took too long"}
     return {"ok": True, "rc": r.returncode, "out": r.stdout, "err": r.stderr}

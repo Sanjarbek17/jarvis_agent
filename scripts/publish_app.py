@@ -35,7 +35,11 @@ KEEP = 3
 
 
 def apk_version(apk: Path) -> tuple[int, str, str]:
-    """(versionCode, versionName, package) from the APK's manifest."""
+    """(versionCode, versionName, package) from the APK's manifest. A node without the Android SDK (the server) gets
+    them from the Mac that built the APK, in JARVIS_APK_VERSION="code|name|package"."""
+    if given := os.environ.get("JARVIS_APK_VERSION"):
+        code, name, package = given.split("|")
+        return int(code), name, package
     tools = next((found for sdk in SDKS if (found := sorted((sdk / "build-tools").glob("*/aapt")))), [])
     if not tools:
         sys.exit("aapt not found in the Android SDK build-tools")
@@ -74,7 +78,8 @@ def publish(apk: Path, notes: str = "") -> dict:
 
 def publish_there(url: str, apk: Path, notes: str) -> int:
     """The APK to the node agent of the node running Jarvis, which runs this script there."""
-    res = relay.post(url, "/relay/app_release", {"name": apk.name, "notes": notes,
+    code, name, package = apk_version(apk)            # read here: the node may have no aapt
+    res = relay.post(url, "/relay/app_release", {"name": apk.name, "notes": notes, "version": f"{code}|{name}|{package}",
                                                  "b64": base64.b64encode(apk.read_bytes()).decode()}, timeout=120)
     if "rc" not in res:
         print(f"publish_app.py: {res.get('error') or 'no answer'}", file=sys.stderr)

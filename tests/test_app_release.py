@@ -109,10 +109,12 @@ def test_publish_on_the_mac_goes_to_the_node_running_jarvis(tmp_path, monkeypatc
         sent["ran"] = ran
         return res
     monkeypatch.setattr(publish_app.relay, "post", post)
+    monkeypatch.setattr(publish_app, "apk_version", lambda a: (42, "0.42", "com.sanjar.jarvis"))
     assert publish_app.publish_there("https://node-namangan", apk, "window switcher") == 0
     assert sent["path"] == "/relay/app_release" and base64.b64decode(sent["data"]["b64"]) == b"PK-signed-on-the-mac"
     assert sent["ran"]["data"] == b"PK-signed-on-the-mac" and sent["ran"]["argv"][3] == "window switcher"
     assert sent["ran"]["env"]["JARVIS_NO_RELAY"] == "1"
+    assert sent["ran"]["env"]["JARVIS_APK_VERSION"] == "42|0.42|com.sanjar.jarvis"      # the server has no aapt
     assert "Published Jarvis App 0.42" in capsys.readouterr().out
     assert not node_agent.publish_relayed({"b64": "!!"})["ok"]
 
