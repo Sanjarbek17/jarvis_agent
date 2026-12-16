@@ -972,12 +972,31 @@ def save_claude_token(token: str, email: str = "", org: str = "") -> None:
     apply_claude_token()
 
 
+def _backfill_claude_token_meta() -> None:
+    """Mac only: the shared token file may have been saved without the account's email/org. Servers have no
+    Claude login file to read them from, so add them from the Mac's login (non-secret) and let it sync."""
+    data = _read_json(CLAUDE_TOKEN_FILE, {})
+    if not isinstance(data, dict) or not data.get("token") or (data.get("email") and data.get("org")):
+        return
+    meta = _read_claude_config_account()
+    fill = {k: v for k, v in meta.items() if v and not data.get(k)}
+    if fill:
+        with contextlib.suppress(OSError):
+            _write_json_0600(CLAUDE_TOKEN_FILE, {**data, **fill})
+
+
+def claude_token_saved() -> bool:
+    """True if a shared Claude token is saved (so Claude can be used here even with no account name known)."""
+    return bool(str(_read_json(CLAUDE_TOKEN_FILE, {}).get("token") or "").strip())
+
+
 def apply_claude_token() -> bool:
     """Off the Mac, put the shared Claude token into this process's environment, so every `claude`
     Jarvis starts (all inherit os.environ) is logged in without a separate login per server.
     A copied normal login would break on the other machines the first time one of them refreshes
     it; the setup-token one doesn't refresh. The Mac keeps its own claude.ai login."""
     if IS_MAC:
+        _backfill_claude_token_meta()
         return False
     with contextlib.suppress(OSError):
         os.chmod(CLAUDE_TOKEN_FILE, 0o600)   # cluster sync writes files with default permissions

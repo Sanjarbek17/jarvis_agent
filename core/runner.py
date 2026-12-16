@@ -1553,6 +1553,7 @@ class Runner:
                 "active_account": active_acct,
                 "antigravity_account": agy_acct,
                 "claude_account": claude_acct,
+                "claude_available": accounts.claude_token_saved() or bool(claude_acct),
                 "accounts": accounts.status_summary(),
                 "active_engine": eff,
                 "active_model": active_model,
