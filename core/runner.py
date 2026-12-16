@@ -24,10 +24,11 @@ from .paths import VAR
 from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, serverdocs, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
+from . import config
 from .config import (DEV, rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, never_do, NODE_NAME, POLL_SECONDS,
-                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, project_deploy_allowed, project_dirs,
-                     project_host, project_stopped, projects_version, reload_projects,
-                     AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE, format_model_name)
+                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, node_home, node_ram_gb, project_deploy_allowed,
+                     project_dirs, project_host, project_stopped, projects_version, reload_projects,
+                     remote_hosts, AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE, format_model_name)
 
 log = logging.getLogger("jarvis.runner")
 SESSIONS = STATE / "sessions.json"
@@ -688,13 +689,18 @@ wait a minute and try again. Jarvis removes your worktree after you finish (it k
 work), so don't remove it yourself."""
 
 
+def _remote_hosts() -> tuple[str, ...]:
+    return REMOTE_HOSTS if REMOTE_HOSTS != config.REMOTE_HOSTS else remote_hosts()
+
+
 def _remote_worker_note(t: Ticket, target_host: str) -> str:
-    remote_root = str(HERE) if target_host == NODE_NAME else f"/home/{target_host}/dev/side_project/projects/jarvis"
+    remote_root = str(HERE) if target_host == NODE_NAME else f"{node_home(target_host)}/dev/side_project/projects/jarvis"
     remote_shots = f"{remote_root}/var/shots/{t.ref}"
+    ram_gb = node_ram_gb(target_host)
     return f"""
 
 REMOTE SERVER ENVIRONMENT ({target_host.upper()}):
-- You are executing directly on the **{target_host.upper()} Ubuntu build server** (31 GB RAM; Node 22, Python 3.12 + uv, OpenJDK 17, Android SDK, Flutter, Docker available — run heavy builds directly without Mac `heavy.py`).
+- You are executing directly on the **{target_host.upper()} Ubuntu build server** ({ram_gb} GB RAM; Python 3.12 + uv, GitHub `dev` access, and installed build tools available — run heavy builds directly without Mac `heavy.py`).
 - Synced from GitHub `dev` branch; after testing, merge your ticket branch into `dev` and run `git push origin dev`.
 - If you build or run a web app, frontend preview, or backend API that Sanjar should inspect live or keep hosted continuously on `{target_host}`:
   start or update it with `{remote_root}/.venv/bin/python {remote_root}/scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" --health <path> --project "{t.project}"` (use `--preview` for temporary previews; picks an isolated port in `8900-8999`, sets up systemd user unit + nginx on `https://<slug>.sanjarbek17.uz`), test its health locally, and report the live `https://<slug>.sanjarbek17.uz` URL + health status in your summary so Sanjar can keep or stop it.
@@ -1102,7 +1108,7 @@ class Runner:
         if w and w_host == NODE_NAME:
             if _pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", ""))):
                 adopted = True
-        elif w and w_host in (*REMOTE_HOSTS, "mac"):   # any primary follows its workers on the other nodes
+        elif w and w_host in (*_remote_hosts(), "mac"):   # any primary follows its workers on the other nodes
             with contextlib.suppress(Exception):
                 st = await _poll_for_recover(w_host, t.ref)
                 has_remote_tail = int(st.get("file_size") or 0) > int(w.get("remote_offset") or 0)
@@ -1605,14 +1611,14 @@ class Runner:
             return True
         if host == "mac":
             return IS_MAC or await maclink.available(fresh=fresh)
-        if host in REMOTE_HOSTS:
+        if host in _remote_hosts():
             return await remote.node_available(host, fresh=fresh)
         return False
 
     async def _resolve_host(self, card: Ticket, fresh: bool = False, exclude: set[str] | None = None) -> str | None:
         """Pick the online execution host for `card`, or None if pinned to an offline host.
 
-        Unpinned tickets fall back when their project's host is offline (e.g. Namangan -> Andijon,
+        Unpinned tickets fall back when their project's host is offline (e.g. Namangan -> Satira/Madaniyat,
         or Mac -> current node); pinned tickets wait for their own machine.
         """
         excluded = set(exclude or ())
@@ -1622,10 +1628,11 @@ class Runner:
                 return None
             return pinned if await self._host_online(pinned, fresh=fresh) else None
         want = board.ticket_host(card)
+        rhosts = _remote_hosts()
         if want == "mac":
-            candidates = ["mac", NODE_NAME, *(r for r in REMOTE_HOSTS if r != NODE_NAME)]
-        elif want in REMOTE_HOSTS:
-            candidates = [want, *(r for r in REMOTE_HOSTS if r != want), NODE_NAME, "mac"]
+            candidates = ["mac", NODE_NAME, *(r for r in rhosts if r != NODE_NAME)]
+        elif want in rhosts:
+            candidates = [want, *(r for r in rhosts if r != want), NODE_NAME, "mac"]
         else:
             return None if want in excluded else want
         seen: list[str] = []
@@ -1695,8 +1702,9 @@ class Runner:
                 return
             if host != intended_host:
                 log.info("%s: %s is offline, falling back to %s", card.ref, intended_host, host)
+        rhosts = _remote_hosts()
         # a Mac project's ticket while a server runs Jarvis goes to the Mac through the Mac link (ticket 757ea014)
-        is_remote = host != NODE_NAME and host in (*REMOTE_HOSTS, "mac")
+        is_remote = host != NODE_NAME and host in (*rhosts, "mac")
         proj_folders = list(PROJECTS.get(card.project, {}).get("folders", []))
         rel_folders = proj_folders if is_remote else []
         dirs = project_dirs(card.project)
@@ -1737,7 +1745,7 @@ class Runner:
                 break
             except Exception as e:
                 tried_hosts.add(host)
-                if host in REMOTE_HOSTS:
+                if host in rhosts:
                     remote.mark_node_offline(host)
                 if not board.pinned_to(card):
                     fallback = await self._resolve_host(card, fresh=True, exclude=tried_hosts)
@@ -1747,7 +1755,7 @@ class Runner:
                         prev_host = host
                         host = fallback
                         self.hosts[card.ref] = host
-                        is_remote = host != NODE_NAME and host in (*REMOTE_HOSTS, "mac")
+                        is_remote = host != NODE_NAME and host in (*rhosts, "mac")
                         rel_folders = proj_folders if is_remote else []
                         await self._write(card, note=f"starting on {host} ({prev_host} offline)",
                                           log_lines=[f"{prev_host} unavailable ({str(e)[:120]}); running on {host}"])
@@ -1827,7 +1835,7 @@ class Runner:
         prompt = _worker_prompt(card, shots)
         if is_remote and host == "mac":
             prompt += _mac_worker_note(card)
-        elif host in REMOTE_HOSTS:
+        elif host in rhosts:
             prompt += _remote_worker_note(card, host)
         attempt = int((adopt or {}).get("attempt", 0))
         if worktrees:

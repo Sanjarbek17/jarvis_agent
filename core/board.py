@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from . import ghboard, localboard
-from .config import NOTION_TOKEN, PROJECTS, REMOTE_HOSTS, project_host, reload_projects
+from .config import NOTION_TOKEN, PROJECTS, REMOTE_HOSTS, project_host, reload_projects, remote_hosts
 
 API = "https://api.notion.com/v1"
 HEADERS = {"Authorization": f"Bearer {NOTION_TOKEN}", "Notion-Version": "2022-06-28"}
@@ -77,33 +77,43 @@ class Ticket:
 HOSTS = ("mac", *REMOTE_HOSTS)
 
 
+def valid_hosts() -> tuple[str, ...]:
+    """All valid execution hosts ('mac' + configured remote servers)."""
+    if HOSTS != ("mac", *REMOTE_HOSTS):
+        return HOSTS
+    from . import config
+    rhosts = REMOTE_HOSTS if REMOTE_HOSTS != config.REMOTE_HOSTS else remote_hosts()
+    return ("mac", *rhosts)
+
+
 def host_label(host: str) -> str:
     return "the Mac" if host == "mac" else host
 
 
 def clean_host(host: str) -> str:
-    """A ticket's host as stored: "mac", "andijon", "namangan", or "" (its project's host). ValueError otherwise."""
+    """A ticket's host as stored: "mac", a server name, or "" (its project's host). ValueError otherwise."""
     h = (host or "").strip().lower()
     if h in ("", "project", "default"):
         return ""
-    if h not in HOSTS:
-        raise ValueError(f"unknown host {host!r}: use one of {', '.join(HOSTS)}, or \"\" for the project's own")
+    hosts = valid_hosts()
+    if h not in hosts:
+        raise ValueError(f"unknown host {host!r}: use one of {', '.join(hosts)}, or \"\" for the project's own")
     return h
 
 
 def ticket_host(t) -> str:
     """Where a ticket's worker runs: the ticket's own host if it has one (work only one machine can do, e.g. an
-    APK signed with the key that stays on the Mac, in a project that otherwise builds on andijon), else its
+    APK signed with the key that stays on the Mac, in a project that otherwise builds on a server), else its
     project's host. Root cause of ticket 14b8850d: only projects had a host, so every Jarvis App ticket went to
     andijon, the Mac-only release build too, twice, and nothing could send that one ticket to the Mac."""
     h = (getattr(t, "host", "") or "").strip().lower()
-    return h if h in HOSTS else project_host(t.project)
+    return h if h in valid_hosts() else project_host(t.project)
 
 
 def pinned_to(t) -> str:
     """The ticket's own host ("" = none): such a ticket waits for that machine instead of running elsewhere."""
     h = (getattr(t, "host", "") or "").strip().lower()
-    return h if h in HOSTS else ""
+    return h if h in valid_hosts() else ""
 
 
 def asked_ago(edited: str, now: float | None = None) -> str:

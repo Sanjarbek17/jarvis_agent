@@ -29,7 +29,7 @@ def load_env(env_path: Path | None = None) -> None:
 
 load_env()
 
-from core import outbox  # noqa: E402
+from core import config, outbox  # noqa: E402
 
 API_ID = int(os.environ["TG_API_ID"])
 API_HASH = os.environ["TG_API_HASH"]
@@ -78,16 +78,19 @@ async def mint_for(host: str, tmp_dir: Path) -> Path:
 
 def upload_session(host: str, local_path: Path) -> None:
     remote = f"{REMOTE_VAR}/{local_path.name}"
+    ssh_host = config.node_ssh_host(host)
     cmd = f"mkdir -p {REMOTE_VAR} && cat > {remote} && chmod 600 {remote}"
     with local_path.open("rb") as f:
-        r = subprocess.run(["ssh", host, cmd], stdin=f, check=True)
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ssh_host, cmd], stdin=f, check=True)
     if r.returncode == 0:
-        print(f"Uploaded {local_path.name} -> {host}:{remote}")
+        print(f"Uploaded {local_path.name} -> {host} ({ssh_host}):{remote}")
 
 
 async def main() -> int:
     load_env()
-    targets = [a for a in sys.argv[1:] if a in ("andijon", "namangan")] or ["andijon", "namangan"]
+    known = list(config.remote_hosts())
+    args = [a.strip().lower() for a in sys.argv[1:] if a.strip()]
+    targets = args if args else known
     if not outbox.jarvis_running():
         print("Error: Mac Jarvis must be running locally so outbox can approve the login tokens.", file=sys.stderr)
         return 1

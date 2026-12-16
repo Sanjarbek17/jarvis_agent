@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 from . import treesync
-from .config import IS_MAC, REMOTE_HOSTS, STATE
+from .config import IS_MAC, REMOTE_HOSTS, STATE, node_ssh_host, remote_hosts
 
 log = logging.getLogger("jarvis.serverdocs")
 
@@ -46,7 +46,7 @@ DRIVE_PATH_RE = re.compile(
     r"(?:\.shortcut-targets-by-id/[^/\s\"'`]+/|My\\? Drive/)BH\\? Group/Servers")
 
 PROMPT_NOTE = f"""- Sanjar's server docs (the Google Drive "BH Group/Servers" folder the servers-docs skill describes: one folder
-  per server, connection notes, every service) are on Namangan and Andijon too, at {MIRROR}; on the Mac they're the
+  per server, connection notes, every service) are synced to server nodes too, at {MIRROR}; on the Mac they're the
   Drive folder itself. Read and edit them there directly, no Mac needed: the Mac's Jarvis syncs them with Drive both
   ways every few minutes (edits made while the Mac is offline go up when it's back). They hold passwords: never
   copy them into git, tickets or messages."""
@@ -109,7 +109,7 @@ class Remote:
             argv = [*self.prefix, code, cmd, root]
         else:
             remote = " ".join(shlex.quote(a) for a in ("python3", "-c", code, cmd, root))
-            argv = ["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", self.host, remote]
+            argv = ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", node_ssh_host(self.host), remote]
         r = subprocess.run(argv, input=data, capture_output=True, timeout=SSH_TIMEOUT)
         if r.returncode:
             raise RuntimeError(f"{self.host} {cmd}: {r.stderr.decode(errors='replace').strip()[-300:]}")
@@ -234,7 +234,10 @@ def sync_skills(remote: Remote, skills: Path) -> int:
     return len(send)
 
 
-def sync_once(hosts=REMOTE_HOSTS, make_remote=Remote) -> dict:
+def sync_once(hosts=None, make_remote=Remote) -> dict:
+    from . import config
+    if hosts is None:
+        hosts = REMOTE_HOSTS if REMOTE_HOSTS != config.REMOTE_HOSTS else remote_hosts()
     root = drive_root()
     if root is None:
         return {"skipped": "no Google Drive Servers folder on this Mac"}

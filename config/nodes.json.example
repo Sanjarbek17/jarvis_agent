@@ -1,0 +1,30 @@
+{
+  "satira": {
+    "url": "https://node-satira.sanjarbek17.uz",
+    "user": "satira",
+    "home": "/home/satira",
+    "ram_gb": 31,
+    "tunnel_id": ""
+  },
+  "madaniyat": {
+    "url": "https://node-madaniyat.sanjarbek17.uz",
+    "user": "ubuntu",
+    "home": "/home/ubuntu",
+    "ram_gb": 15,
+    "tunnel_id": ""
+  },
+  "namangan": {
+    "url": "https://node-namangan.sanjarbek17.uz",
+    "user": "namangan",
+    "home": "/home/namangan",
+    "ram_gb": 31,
+    "tunnel_id": "7c8d255b-0af6-4e19-b061-b338c06597cb"
+  },
+  "andijon": {
+    "url": "https://node-andijon.sanjarbek17.uz",
+    "user": "andijon",
+    "home": "/home/andijon",
+    "ram_gb": 31,
+    "tunnel_id": "6557231f-46fa-4cd6-a1c5-899ff42f3160"
+  }
+}

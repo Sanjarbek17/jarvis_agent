@@ -55,7 +55,7 @@ def main() -> int:
     ap.add_argument("--project", help="Sync a single project name from config/projects.json")
     ap.add_argument("--local-only", action="store_true", help="Only process repos without a GitHub remote yet")
     ap.add_argument("--dry-run", action="store_true", help="Show what would happen without modifying anything")
-    ap.add_argument("--no-remote", action="store_true", help="Skip SSH syncing to Andijon/Namangan")
+    ap.add_argument("--no-remote", action="store_true", help="Skip SSH syncing to remote server nodes")
     ap.add_argument("--secrets-only", action="store_true", help="Only sync .env/secret files over SSH")
     ap.add_argument("--projects-file", help="Path to projects.json (defaults to config/projects.json)")
     args = ap.parse_args()

@@ -22,7 +22,7 @@ import tarfile
 import time
 from pathlib import Path
 
-from .config import DEV, HERE, IS_MAC, NODE_NAME, PROJECTS, reload_projects
+from .config import DEV, HERE, IS_MAC, NODE_NAME, PROJECTS, node_ssh_host, reload_projects, remote_hosts
 
 log = logging.getLogger("jarvis.gitsync")
 
@@ -108,7 +108,8 @@ def auto_enabled() -> bool:
 
 def target_nodes() -> tuple[str, ...]:
     """Remote cluster nodes to sync to (everything except the current host)."""
-    return tuple(n for n in REMOTE_NODES if n != NODE_NAME)
+    nodes = remote_hosts() if REMOTE_NODES == ("andijon", "namangan") else REMOTE_NODES
+    return tuple(n for n in nodes if n != NODE_NAME)
 
 
 def _gh_bin() -> str:
@@ -705,13 +706,14 @@ def _ssh_run(
     input_bytes: bytes | None = None,
     timeout: int = 180,
 ) -> subprocess.CompletedProcess:
+    ssh_host = node_ssh_host(host)
     cmd = [
         "ssh",
         "-o",
-        "ConnectTimeout=10",
+        "ConnectTimeout=5",
         "-o",
         "BatchMode=yes",
-        host,
+        ssh_host,
         "bash",
         "-s",
         "--",
@@ -720,7 +722,7 @@ def _ssh_run(
     payload = script.encode() + (b"\n" if input_bytes is None else b"")
     if input_bytes is not None:
         # When streaming binary tar on stdin, pass script inline via -c instead of -s
-        cmd = ["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", host, script]
+        cmd = ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", ssh_host, script]
         payload = input_bytes
     for attempt in (0, 1):
         r = subprocess.run(cmd, input=payload, capture_output=True, timeout=timeout)

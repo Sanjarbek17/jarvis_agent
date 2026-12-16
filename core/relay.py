@@ -47,10 +47,27 @@ def node_name(env: dict[str, str] | None = None) -> str:
             or ("mac" if sys.platform == "darwin" else socket.gethostname().split(".")[0].split("-")[0].lower()))
 
 
+NODES_FILE = HERE / "config" / "nodes.json"
+
+
 def server_urls(env: dict[str, str] | None = None) -> dict[str, str]:
     env = env if env is not None else _env()
     urls = dict(DEFAULT_URLS)
-    for name in ("andijon", "namangan"):
+    if not ("pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ) or NODES_FILE != HERE / "config" / "nodes.json":
+        try:
+            nodes = json.loads(NODES_FILE.read_text())
+            if isinstance(nodes, dict):
+                for k, v in nodes.items():
+                    name = str(k).strip().lower()
+                    if not isinstance(v, dict) or not name:
+                        continue
+                    if not v.get("enabled", True):
+                        urls.pop(name, None)
+                    elif u := str(v.get("url") or "").strip():
+                        urls[name] = u.rstrip("/")
+        except (OSError, ValueError, TypeError):
+            pass
+    for name in list(urls) + ["andijon", "namangan"]:
         if u := env.get(f"JARVIS_{name.upper()}_URL", "").strip():
             urls[name] = u.rstrip("/")
     if raw := env.get("JARVIS_NODE_URLS", "").strip():

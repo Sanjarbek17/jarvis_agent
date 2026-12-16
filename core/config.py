@@ -9,7 +9,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .paths import VAR                   # everything made while running (not in git); tests get a temporary one
+from .paths import VAR, under_tests     # everything made while running (not in git); tests get a temporary one
 
 HERE = Path(__file__).parent.parent      # the jarvis folder
 IS_MAC = sys.platform == "darwin"
@@ -235,14 +235,103 @@ down or restarting the Mac (that also stops Jarvis until he's back)."""
 
 
 DEFAULT_HOST = "namangan"
-REMOTE_HOSTS = ("andijon", "namangan")
+DEFAULT_REMOTE_HOSTS = ("andijon", "namangan")
+NODES_FILE = HERE / "config" / "nodes.json"
+NODES_EXAMPLE = HERE / "config" / "nodes.json.example"
+NODES: dict[str, dict] = {}
+_nodes = {"mtime": 0.0}
+
+
+def reload_nodes() -> bool:
+    """Re-read config/nodes.json when modified on disk; returns True if the node map changed."""
+    if not NODES_FILE.exists():
+        if not NODES:
+            return False
+        NODES.clear()
+        _nodes["mtime"] = 0.0
+        return True
+    try:
+        mtime = NODES_FILE.stat().st_mtime
+        if mtime == _nodes["mtime"]:
+            return False
+        raw = json.loads(NODES_FILE.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        logging.getLogger("jarvis.config").warning("can't read %s: %r", NODES_FILE.name, e)
+        return False
+    if not isinstance(raw, dict):
+        return False
+    data = {str(k).strip().lower(): v for k, v in raw.items() if str(k).strip() and isinstance(v, dict)}
+    _nodes["mtime"] = mtime
+    if data == NODES:
+        return False
+    NODES.clear()
+    NODES.update(data)
+    return True
+
+
+if not under_tests():
+    reload_nodes()
+
+
+def remote_hosts() -> tuple[str, ...]:
+    """Ordered tuple of configured remote Jarvis server names (falls back to andijon, namangan)."""
+    reload_nodes()
+    enabled = tuple(k for k, v in NODES.items() if v.get("enabled", True))
+    return enabled or DEFAULT_REMOTE_HOSTS
+
+
+REMOTE_HOSTS = remote_hosts()
+
+
+def default_host() -> str:
+    """Default execution host for server projects when no host is set on the project/ticket."""
+    hosts = remote_hosts()
+    env_def = os.environ.get("JARVIS_DEFAULT_HOST", "").strip().lower()
+    if env_def in ("mac", *hosts):
+        return env_def
+    primary = os.environ.get("JARVIS_PRIMARY", "").strip().lower()
+    if primary in hosts:
+        return primary
+    return DEFAULT_HOST if DEFAULT_HOST in hosts else hosts[0]
+
+
+def node_info(host: str) -> dict:
+    """Return node metadata dict from config/nodes.json (or empty dict)."""
+    reload_nodes()
+    return dict(NODES.get((host or "").strip().lower(), {}))
+
+
+def node_user(host: str) -> str:
+    h = (host or "").strip().lower()
+    return str(node_info(h).get("user") or h)
+
+
+def node_home(host: str) -> str:
+    h = (host or "").strip().lower()
+    info = node_info(h)
+    if info.get("home"):
+        return str(info["home"]).rstrip("/")
+    return f"/home/{node_user(h)}"
+
+
+def node_ssh_host(host: str) -> str:
+    h = (host or "").strip().lower()
+    return str(node_info(h).get("ssh_host") or h)
+
+
+def node_ram_gb(host: str) -> int:
+    try:
+        return int(node_info(host).get("ram_gb") or 31)
+    except (TypeError, ValueError):
+        return 31
 
 
 def project_host(project: str) -> str:
-    """Execution host for a project's builds/workers: 'andijon', 'namangan', or 'mac' (defaults to 'namangan')."""
+    """Execution host for a project's builds/workers: a configured server or 'mac'."""
     reload_projects()
-    host = str(PROJECTS.get(project, {}).get("host") or DEFAULT_HOST).strip().lower()
-    return host if host in ("mac", *REMOTE_HOSTS) else DEFAULT_HOST
+    hosts = remote_hosts()
+    host = str(PROJECTS.get(project, {}).get("host") or "").strip().lower()
+    return host if host in ("mac", *hosts) else default_host()
 
 
 def project_dirs(project: str, folder: str = "") -> list[Path]:

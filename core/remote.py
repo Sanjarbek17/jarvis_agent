@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 
 from . import cluster, config, maclink
-from .config import DEV, PROJECTS, REMOTE_HOSTS, project_stopped, reload_projects
+from .config import DEV, PROJECTS, REMOTE_HOSTS, node_ssh_host, project_stopped, reload_projects, remote_hosts
 from .paths import under_tests
 
 log = logging.getLogger("jarvis.remote")
@@ -28,7 +28,15 @@ TUNNEL_IDS = {
     "andijon": "6557231f-46fa-4cd6-a1c5-899ff42f3160",
     "namangan": "7c8d255b-0af6-4e19-b061-b338c06597cb",
 }
-_SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15")
+_SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15")
+
+
+def _hosts() -> tuple[str, ...]:
+    return REMOTE_HOSTS if REMOTE_HOSTS != config.REMOTE_HOSTS else remote_hosts()
+
+
+def _tunnel_id(host: str) -> str:
+    return str(config.node_info(host).get("tunnel_id") or TUNNEL_IDS.get(host.lower()) or "").strip()
 _RSYNC_EXCLUDES = (
     ".venv",
     "node_modules",
@@ -50,7 +58,7 @@ _node_status: dict[str, tuple[float, bool]] = {}
 def mark_node_offline(host: str) -> None:
     """Remember that `host` just failed a remote call so the runner falls back immediately."""
     h = (host or "").strip().lower()
-    if h in REMOTE_HOSTS:
+    if h in _hosts():
         _node_status[h] = (time.monotonic(), False)
 
 
@@ -59,9 +67,10 @@ def _node_url(host: str) -> str:
 
 
 async def _ssh_rpc(host: str, method: str, path: str, payload: dict | None = None, timeout: float = 30.0) -> dict:
+    ssh_host = node_ssh_host(host)
     cmd_remote = f"cd {REMOTE_JARVIS_DIR} && .venv/bin/python scripts/node_agent.py --rpc {shlex.quote(method)} {shlex.quote(path)}"
     proc = await asyncio.create_subprocess_exec(
-        "ssh", *_SSH_OPTS, host, cmd_remote,
+        "ssh", *_SSH_OPTS, ssh_host, cmd_remote,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -101,7 +110,7 @@ async def node_available(host: str, fresh: bool = False) -> bool:
         return True
     if h == "mac":
         return True if config.IS_MAC else await maclink.available(fresh=fresh)
-    if h not in REMOTE_HOSTS:
+    if h not in _hosts():
         return False
     if under_tests():
         return True
@@ -189,6 +198,7 @@ def discover_project_repos(rel_folders: list[str]) -> tuple[dict[str, str], list
 async def sync_env_files(host: str, rel_folders: list[str]) -> list[str]:
     """Copy local untracked .env* files (excluding .env.example) to matching remote folders over SSH (chmod 600)."""
     synced: list[str] = []
+    ssh_host = node_ssh_host(host)
     for rel in rel_folders:
         local_dir = (DEV / rel).resolve()
         if not local_dir.is_dir():
@@ -200,7 +210,7 @@ async def sync_env_files(host: str, rel_folders: list[str]) -> list[str]:
             remote_file = f"{remote_dir}/{env_file.name}"
             cmd = f"mkdir -p {shlex.quote(remote_dir)} && cat > {shlex.quote(remote_file)} && chmod 600 {shlex.quote(remote_file)}"
             proc = await asyncio.create_subprocess_exec(
-                "ssh", *_SSH_OPTS, host, cmd,
+                "ssh", *_SSH_OPTS, ssh_host, cmd,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -219,7 +229,7 @@ async def _rsync(src: str, dst: str, timeout: float = 120.0) -> None:
         excl_args += ["--exclude", pat]
     proc = await asyncio.create_subprocess_exec(
         "rsync", "-az", "--delete", *excl_args,
-        "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10",
+        "-e", "ssh -o BatchMode=yes -o ConnectTimeout=5",
         src, dst,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -233,11 +243,12 @@ async def sync_to_remote(host: str, rel_folders: list[str]) -> tuple[dict[str, s
     """Ensure repos & non-origin folders + .env secrets exist on target server."""
     if host == "mac":
         return {}, []          # a Mac project's own folders, .env files and checkouts are on the Mac already
+    ssh_host = node_ssh_host(host)
     origins, non_git = await asyncio.to_thread(discover_project_repos, rel_folders)
     for rel in non_git:
         local_dir = (DEV / rel).resolve()
         if local_dir.is_dir():
-            await _rsync(f"{local_dir}/", f"{host}:~/dev/{rel}/")
+            await _rsync(f"{local_dir}/", f"{ssh_host}:~/dev/{rel}/")
     await sync_env_files(host, rel_folders)
     return origins, non_git
 
@@ -246,6 +257,7 @@ async def sync_from_remote(host: str, rel_folders: list[str], origins: dict[str,
     """Keep Mac checkout up to date cleanly after a remote worker finishes (no heavy builds)."""
     if host == "mac":
         return                 # the work stays on the Mac, where it was done
+    ssh_host = node_ssh_host(host)
     for rel in origins:
         local_dir = (DEV / rel).resolve()
         if (local_dir / ".git").exists():
@@ -260,7 +272,7 @@ async def sync_from_remote(host: str, rel_folders: list[str], origins: dict[str,
         local_dir = (DEV / rel).resolve()
         if local_dir.is_dir():
             with contextlib.suppress(Exception):
-                await _rsync(f"{host}:~/dev/{rel}/", f"{local_dir}/")
+                await _rsync(f"{ssh_host}:~/dev/{rel}/", f"{local_dir}/")
 
 
 async def prepare_remote_work(
@@ -307,7 +319,7 @@ async def download_remote_shots(host: str, ref: str, shot_names: list[str], loca
 
 def ensure_preview_dns(host: str, domain: str) -> bool:
     """Create/update Cloudflare DNS CNAME for a hosted preview domain pointing to `host`'s tunnel."""
-    tid = TUNNEL_IDS.get(host.lower())
+    tid = _tunnel_id(host)
     if not tid or not ORIGIN_CERT.exists():
         return False
     cloudflared = os.environ.get("CLOUDFLARED_BIN") or "/opt/homebrew/bin/cloudflared"
@@ -326,7 +338,7 @@ def ensure_preview_dns(host: str, domain: str) -> bool:
 
 async def sync_hosted_dns(host: str) -> list[dict]:
     """Fetch hosted services from `host` and ensure Cloudflare DNS CNAMEs exist when on Mac."""
-    if host not in REMOTE_HOSTS:
+    if host not in _hosts():
         return []
     res = await call_node(host, "GET", "/services/list", None, timeout=15.0)
     services = res.get("services") or []
@@ -342,7 +354,7 @@ async def stop_project_services(project: str) -> list[str]:
     if not want:
         return []
     stopped: list[str] = []
-    for h in REMOTE_HOSTS:
+    for h in _hosts():
         try:
             res = await call_node(h, "GET", "/services/list", None, timeout=10.0)
         except Exception as e:
@@ -373,12 +385,13 @@ async def manage_hosted_services(
     description: str = "",
     project: str = "",
 ) -> str:
-    """List, start, or stop continuous/preview hosted services on Andijon / Namangan."""
+    """List, start, or stop continuous/preview hosted services on remote servers."""
     act = (action or "list").strip().lower()
-    targets = [server.strip().lower()] if server.strip() else list(REMOTE_HOSTS)
-    targets = [t for t in targets if t in REMOTE_HOSTS]
+    hosts = _hosts()
+    targets = [server.strip().lower()] if server.strip() else list(hosts)
+    targets = [t for t in targets if t in hosts]
     if not targets:
-        return f"Unknown server {server!r}. Choose 'andijon' or 'namangan'."
+        return f"Unknown server {server!r}. Choose one of: {', '.join(hosts)}."
 
     if act == "list":
         lines: list[str] = []
@@ -402,7 +415,7 @@ async def manage_hosted_services(
         return "\n".join(lines) if lines else "No hosted services found."
 
     if len(targets) != 1 or not slug.strip():
-        return "Specify both `server` ('andijon' or 'namangan') and `service` slug."
+        return f"Specify both `server` ({', '.join(hosts)}) and `service` slug."
     host = targets[0]
 
     if act == "stop":
