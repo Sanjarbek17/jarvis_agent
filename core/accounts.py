@@ -38,6 +38,13 @@ LINUX_TOKEN_PATHS: list[Path] = [
     Path.home() / ".gemini" / "jetski-standalone-oauth-token",
 ]
 
+# A snap-installed `agy` sees a private HOME (~/snap/antigravity-cli/common), so it never reads
+# ~/.gemini; the token must also be written inside the snap's own .gemini folder.
+SNAP_TOKEN_PATHS: list[Path] = sorted(
+    (Path.home() / "snap" / "antigravity-cli").glob("common/.gemini/antigravity-cli/antigravity-oauth-token")
+) or ([Path.home() / "snap" / "antigravity-cli" / "common" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"]
+      if (Path.home() / "snap" / "antigravity-cli" / "common" / ".gemini" / "antigravity-cli").is_dir() else [])
+
 DEFAULT_COOLDOWN = 30 * 60
 FIVE_HOURS = 5 * 3600
 ONE_WEEK = 7 * 24 * 3600
@@ -212,6 +219,9 @@ def write_os_credential(payload: dict) -> bool:
             if extra.exists():
                 with contextlib.suppress(OSError):
                     _write_json_0600(extra, payload)
+        for snap_tok in SNAP_TOKEN_PATHS:
+            with contextlib.suppress(OSError):
+                _write_json_0600(snap_tok, payload)
     return wrote
 
 
