@@ -104,6 +104,16 @@ def test_snap_token_path_is_isolated_in_tests(tmp_path):
     assert all(real not in p.parents for p in accounts.snap_token_paths())
 
 
+def test_writing_a_real_login_file_fails_the_test():
+    """Hard guard: even an unpatched path can't overwrite the node's agy login (ticket e282742a)."""
+    import pytest
+    real = Path.home() / "snap" / "antigravity-cli" / "common" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    before = real.stat().st_mtime if real.exists() else None
+    with pytest.raises(AssertionError, match="real login file"):
+        accounts._write_json_0600(real, {"x": 1})
+    assert (real.stat().st_mtime if real.exists() else None) == before
+
+
 def test_mac_keychain_stdin_and_base64_decode(monkeypatch):
     monkeypatch.setattr(accounts, "IS_MAC", True)
     monkeypatch.setattr(accounts, "read_os_credential", REAL_READ_OS)

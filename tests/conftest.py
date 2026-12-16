@@ -2,6 +2,7 @@
 Jarvis code reads it once (core/paths.py), so no test can write into the real data, whatever it forgets to patch."""
 import os
 import tempfile
+from pathlib import Path
 
 os.environ["JARVIS_VAR"] = tempfile.mkdtemp(prefix="jarvis-test-var-")
 os.environ.setdefault("HEAVY_LOCK", os.path.join(os.environ["JARVIS_VAR"], "heavy.lock"))
@@ -12,6 +13,16 @@ os.environ["JARVIS_NO_RELAY"] = "1"
 import pytest
 
 from core import board, flatmates, guard, localboard, macremote, runner, usagewatch
+
+
+_HOME = Path.home()
+_REAL_LOGINS = [_HOME / ".gemini", _HOME / "snap" / "antigravity-cli", _HOME / ".claude", _HOME / ".claude.json"]
+
+
+def _real_login_path(path) -> bool:
+    """agy / Claude login files in the real home: no test may ever write them (ticket e282742a)."""
+    p = Path(path).expanduser().absolute()
+    return any(p == r or r in p.parents for r in _REAL_LOGINS)
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +100,14 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(accounts, "LINUX_TOKEN_PATHS", [tmp_path / "antigravity-oauth-token"])
     # Never the real snap agy login either: a test writing it logged satira's agy out (ticket e282742a).
     monkeypatch.setattr(accounts, "snap_token_paths", lambda: [tmp_path / "snap-agy" / "antigravity-oauth-token"])
+    # ...and if a future test still reaches a real login file, it fails instead of logging a node out.
+    real_write = accounts._write_json_0600
+
+    def _guarded_write(path, data):
+        assert not _real_login_path(path), f"test tried to overwrite a real login file: {path}"
+        return real_write(path, data)
+
+    monkeypatch.setattr(accounts, "_write_json_0600", _guarded_write)
     monkeypatch.setattr(accounts, "read_os_credential", lambda: None)
     monkeypatch.setattr(accounts, "write_os_credential", lambda payload: True)
 
