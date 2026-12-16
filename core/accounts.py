@@ -31,6 +31,9 @@ APPLIED_FILE = STATE / "agy_applied.json"
 
 KEYCHAIN_SERVICE = "gemini"
 KEYCHAIN_ACCOUNT = "antigravity"
+# Newer Antigravity builds keep the login under this account name instead; read it first, and write
+# every name that exists so whichever one the app uses sees a switch.
+KEYCHAIN_ACCOUNTS = ("antigravity-unified", KEYCHAIN_ACCOUNT)
 KEYRING_PREFIX = "go-keyring-base64:"
 
 LINUX_TOKEN_PATHS: list[Path] = [
@@ -161,19 +164,20 @@ def _encode_keyring_value(payload: dict) -> str:
 def read_os_credential() -> dict | None:
     """Read the active `agy` OAuth payload from OS Keychain (Mac) or token file (Linux)."""
     if IS_MAC:
-        try:
-            r = subprocess.run(
-                ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if r.returncode == 0 and r.stdout.strip():
-                decoded = _decode_keyring_value(r.stdout)
-                if decoded:
-                    return decoded
-        except Exception as e:
-            log.debug("macOS keychain read skipped/failed: %s", type(e).__name__)
+        for acct in KEYCHAIN_ACCOUNTS:
+            try:
+                r = subprocess.run(
+                    ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", acct, "-w"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if r.returncode == 0 and r.stdout.strip():
+                    decoded = _decode_keyring_value(r.stdout)
+                    if decoded:
+                        return decoded
+            except Exception as e:
+                log.debug("macOS keychain read skipped/failed: %s", type(e).__name__)
     for path in LINUX_TOKEN_PATHS:
         if path.is_file():
             data = _read_json(path, {})
@@ -193,18 +197,22 @@ def write_os_credential(payload: dict) -> bool:
         # Omit `-T` so updating an existing item only modifies its password (`SecKeychainItemModifyContent`)
         # without calling `SecKeychainItemSetAccess` (which prompts SecurityAgent for ACL changes);
         # on creation `/usr/bin/security` is already trusted by default, matching `agy` (go-keyring).
-        cmd_line = (
-            f"add-generic-password -U "
-            f"-s {KEYCHAIN_SERVICE} -a {KEYCHAIN_ACCOUNT} -w {encoded}\n"
-        )
-        try:
-            r = subprocess.run(["security", "-i"], input=cmd_line, capture_output=True, text=True, timeout=20)
-            if r.returncode == 0:
-                wrote = True
-            else:
-                log.warning("macOS keychain update failed (rc=%s)", r.returncode)
-        except Exception as e:
-            log.warning("macOS keychain update error: %s", type(e).__name__)
+        targets = [KEYCHAIN_ACCOUNT] + [
+            a for a in KEYCHAIN_ACCOUNTS
+            if a != KEYCHAIN_ACCOUNT and subprocess.run(
+                ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", a],
+                capture_output=True, timeout=5).returncode == 0
+        ]
+        for acct in targets:
+            cmd_line = f"add-generic-password -U -s {KEYCHAIN_SERVICE} -a {acct} -w {encoded}\n"
+            try:
+                r = subprocess.run(["security", "-i"], input=cmd_line, capture_output=True, text=True, timeout=20)
+                if r.returncode == 0:
+                    wrote = True
+                else:
+                    log.warning("macOS keychain update failed (rc=%s)", r.returncode)
+            except Exception as e:
+                log.warning("macOS keychain update error: %s", type(e).__name__)
         # Keep file fallback synced if it already exists on Mac
         if LINUX_TOKEN_PATHS[0].exists():
             with contextlib.suppress(OSError):
