@@ -40,10 +40,12 @@ LINUX_TOKEN_PATHS: list[Path] = [
 
 # A snap-installed `agy` sees a private HOME (~/snap/antigravity-cli/common), so it never reads
 # ~/.gemini; the token must also be written inside the snap's own .gemini folder.
-SNAP_TOKEN_PATHS: list[Path] = sorted(
-    (Path.home() / "snap" / "antigravity-cli").glob("common/.gemini/antigravity-cli/antigravity-oauth-token")
-) or ([Path.home() / "snap" / "antigravity-cli" / "common" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"]
-      if (Path.home() / "snap" / "antigravity-cli" / "common" / ".gemini" / "antigravity-cli").is_dir() else [])
+def snap_token_paths() -> list[Path]:
+    """Token path inside the snap's private home, when `agy` is a snap (created on demand)."""
+    if not Path("/snap/antigravity-cli").exists():
+        return []
+    return [Path.home() / "snap" / "antigravity-cli" / "common" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"]
+
 
 DEFAULT_COOLDOWN = 30 * 60
 FIVE_HOURS = 5 * 3600
@@ -219,7 +221,7 @@ def write_os_credential(payload: dict) -> bool:
             if extra.exists():
                 with contextlib.suppress(OSError):
                     _write_json_0600(extra, payload)
-        for snap_tok in SNAP_TOKEN_PATHS:
+        for snap_tok in snap_token_paths():
             with contextlib.suppress(OSError):
                 _write_json_0600(snap_tok, payload)
     return wrote
