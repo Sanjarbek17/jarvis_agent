@@ -296,6 +296,7 @@ function renderSide() {
       h("img", { class: "brand-mark", src: "icon.svg", alt: "" }),
       h("div", { class: "grow" },
         h("h1", { class: "brand", text: "Jarvis" }),
+        workers?.node ? h("div", { class: "sub server", title: "The server Jarvis is running on", text: `Running on ${workers.node}` }) : null,
         statusSummary ? h("div", { class: "sub", title: statusSummary, text: statusSummary }) : null)),
     h("nav", { class: "list", "aria-label": "Jarvis" },
       h("a", { class: `row ${here === updates ? "on" : ""}`, href: updates },

@@ -1339,7 +1339,8 @@ async def workers(req: Request):
     if worker_status is None:
         return JSONResponse({"count": 0, "workers": [], "waiting": "", "error": "the ticket runner isn't up"})
     usagewatch.capture_loop()
-    return JSONResponse(await asyncio.to_thread(worker_status))
+    status = await asyncio.to_thread(worker_status)
+    return JSONResponse({**status, "node": NODE_NAME})   # which server this Jarvis runs on, for the website
 
 
 async def accounts_switch(req: Request):
