@@ -794,8 +794,7 @@ def run_board_cli(argv: list[str], stdin: str = "") -> dict:
     """scripts/board.py here, for a node that doesn't run Jarvis (core/relay.py): this node's boards.db is the live one."""
     try:
         r = subprocess.run([sys.executable, str(HERE / "scripts" / "board.py"), *argv], input=stdin, text=True,
-                           capture_output=True, timeout=60, cwd=str(HERE), env={**os.environ, relay.NO_RELAY: "1",
-                                    **({"JARVIS_APK_VERSION": str(body["version"])} if body.get("version") else {})})
+                           capture_output=True, timeout=60, cwd=str(HERE), env={**os.environ, relay.NO_RELAY: "1"})
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "board.py took too long"}
     return {"ok": True, "rc": r.returncode, "out": r.stdout, "err": r.stderr}
