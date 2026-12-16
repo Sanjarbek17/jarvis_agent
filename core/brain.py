@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -337,6 +338,16 @@ MAX_BRAIN_AGE = float(os.environ.get("JARVIS_MAX_BRAIN_AGE", str(6 * 3600)))
 # starts. One global entry means one tool set: Sanjar's chat tools.
 AGY_MCP_NAME = "jarvis"
 _agy_mcp_url = ""   # the URL already confirmed in agy's config by this process
+
+
+def engine_error_text(engine: str, err: str) -> str:
+    """What Sanjar sees when the engine fails before writing anything, instead of an empty
+    "(no reply)" that hides the cause (ticket e282742a)."""
+    name = "Antigravity (Gemini)" if engine == "antigravity" else "Claude"
+    err = " ".join((err or "unknown error").split())[:300]
+    hint = (" Its login on this node is missing or expired; switch with /claude meanwhile."
+            if engine == "antigravity" and re.search(r"auth|log ?in|credential", err, re.I) else "")
+    return f"⚠️ The {name} engine on {NODE_NAME} failed before answering: {err}.{hint}"
 
 
 def ensure_agy_mcp(url: str = f"http://127.0.0.1:{PORTS['chat']}/mcp") -> bool:
@@ -694,6 +705,9 @@ class Brain:
                 await self.stop()
                 await self.proc.wait()
                 self.proc = None
+            # Restarting the process above went through stop(), which marks a user stop; this turn
+            # wasn't stopped, so an empty answer must not show as "(stopped)" (ticket e282742a).
+            self.was_stopped = False
             limit_retried = False
             attempt = 0
             while attempt < 3:
@@ -764,6 +778,8 @@ class Brain:
                                     if self.session_id:
                                         self.engine_sessions[self.running_engine] = self.session_id
                                     log.error("brain error: %s", err_txt)
+                                    if not got_output and self.mode in ("chat", "call"):
+                                        yield engine_error_text(self.running_engine, err_txt)
                                 else:
                                     self.session_id = res.get("conversation_id") or self.session_id
                                     if self.session_id:
@@ -808,6 +824,8 @@ class Brain:
                                 break
                             if event.get("is_error"):
                                 log.error("brain error: %s", err_txt)
+                                if not got_output and self.mode in ("chat", "call"):
+                                    yield engine_error_text(self.running_engine, err_txt)
                             self.session_turns += 1
                             if not counted:   # no per-call usage seen: estimate this turn's growth
                                 self.session_context_tokens += max(200, len(text) // 4 + 400)

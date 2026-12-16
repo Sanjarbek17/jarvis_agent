@@ -87,6 +87,8 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(accounts, "ACCOUNTS_FILE", tmp_path / "agy_accounts.json")
     monkeypatch.setattr(accounts, "APPLIED_FILE", tmp_path / "agy_applied.json")
     monkeypatch.setattr(accounts, "LINUX_TOKEN_PATHS", [tmp_path / "antigravity-oauth-token"])
+    # Never the real snap agy login either: a test writing it logged satira's agy out (ticket e282742a).
+    monkeypatch.setattr(accounts, "snap_token_paths", lambda: [tmp_path / "snap-agy" / "antigravity-oauth-token"])
     monkeypatch.setattr(accounts, "read_os_credential", lambda: None)
     monkeypatch.setattr(accounts, "write_os_credential", lambda payload: True)
 
