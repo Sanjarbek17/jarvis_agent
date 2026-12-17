@@ -1,10 +1,10 @@
-"""3-tier Jarvis failover cluster, state sync, and server query client.
+"""Multi-node Jarvis failover cluster, state sync, and server query client.
 
-Priority order (tier_order()): by default
-  1. namangan (Primary)
-  2. andijon  (Failover 1)
-  3. mac      (Failover 2)
-JARVIS_PRIMARY (same in every node's .env) can override it (e.g. JARVIS_PRIMARY=mac restores mac -> andijon -> namangan).
+Priority order (tier_order()): the enabled servers of config/nodes.json in file order (JARVIS_CLUSTER_NODES can
+override the list; without either: namangan, andijon), with JARVIS_PRIMARY (same in every node's .env) moved to
+the front and the Mac always last. Since ticket 3064ef92 the Madaniyat theatre servers are nodes too, e.g.
+JARVIS_PRIMARY=satira: satira -> madaniyat -> milliy -> gardtuz -> yoshlar -> operetta -> namangan -> andijon -> mac.
+JARVIS_PRIMARY=mac puts the Mac first.
 
 Split-brain prevention:
   - Only one node holds the active lease at a time.

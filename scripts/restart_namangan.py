@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Wait for this worker and any active workers/answers/calls on Namangan to finish,
-then restart jarvis-node.service and jarvis.service cleanly."""
+then restart jarvis-node.service and (if it was running: not on a standby) jarvis.service cleanly."""
 import json
 import os
 import subprocess
@@ -203,6 +203,14 @@ def restart_unit(unit: str, timeout: float = SYSTEMCTL_RESTART_TIMEOUT) -> bool:
         return False
 
 
+def unit_active(unit: str) -> bool:
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.stdout.strip() == "active"
+
+
 def parse_args(argv: list[str]) -> tuple[str, int, bool]:
     calls = True
     pos: list[str] = []
@@ -251,11 +259,17 @@ def main(argv: list[str] | None = None, *, self_exit_grace: float = 5.0) -> int:
             log(f"gave up after 3h: still busy ({last_reason})")
             return 1
 
+        # A standby node's jarvis.service is stopped on purpose: its node agent starts it only when every higher
+        # node is gone. Restarting it here would start a second Jarvis next to the active one (ticket 470a5b11).
+        jarvis_was_running = unit_active("jarvis.service")
         log("idle; restarting jarvis-node.service")
         node_cmd_ok = restart_unit("jarvis-node.service", timeout=SYSTEMCTL_RESTART_TIMEOUT)
         node_ok = wait_http(NODE_HEALTH_URL, NODE_HEALTH_TIMEOUT)
         log(f"jarvis-node.service restart finished (cmd_ok={node_cmd_ok}, health_ok={node_ok})")
 
+        if not jarvis_was_running:
+            log("jarvis.service isn't running here (standby): left to jarvis-node, not started")
+            return 0 if node_cmd_ok else 1
         log("restarting jarvis.service")
         app_cmd_ok = restart_unit("jarvis.service", timeout=SYSTEMCTL_RESTART_TIMEOUT)
         app_ok = wait_http(APP_HEALTH_URL, APP_HEALTH_TIMEOUT)

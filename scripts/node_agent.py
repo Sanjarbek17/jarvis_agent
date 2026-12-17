@@ -48,7 +48,7 @@ if str(HERE) not in sys.path:
 
 load_dotenv(HERE / ".env")
 
-from core import accounts, cluster, maclink, outbox, relay  # noqa: E402
+from core import accounts, cluster, filesync, maclink, outbox, relay  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service  # noqa: E402
 
@@ -451,6 +451,31 @@ def _safe_dev_path(rel: str) -> Path:
     if p != dev_root and dev_root not in p.parents:
         raise ValueError(f"Path outside ~/dev rejected: {rel!r}")
     return p
+
+
+def worker_files_put(data: dict) -> dict:
+    """Receive a ticket's .env files (mode "env") or a non-git folder (mode "tree", mirrored) from the active node
+    (core/filesync.py; replaced ssh/rsync, which the fleet's SSH policy blocks between most servers)."""
+    try:
+        target = _safe_dev_path(str(data.get("rel") or ""))
+        if target == DEV.resolve():
+            raise ValueError("refusing to write ~/dev itself")
+        if (data.get("mode") or "env") == "tree":
+            return {"ok": True, "files": filesync.mirror_tree(target, str(data.get("tar_b64") or ""))}
+        return {"ok": True, "written": filesync.unpack_env(target, str(data.get("tar_b64") or ""))}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
+
+
+def worker_files_get(data: dict) -> dict:
+    """Send a non-git folder back to the active node after a worker finished (mirror of worker_files_put)."""
+    try:
+        target = _safe_dev_path(str(data.get("rel") or ""))
+        if target == DEV.resolve() or not target.is_dir():
+            return {"ok": False, "error": "no such folder"}
+        return {"ok": True, "tar_b64": filesync.pack_tree(target)}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
 
 
 def _git_cmd(repo: Path, *args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
@@ -1046,6 +1071,16 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         data = await request.json()
         return JSONResponse(await asyncio.to_thread(worker_prepare, data))
 
+    async def workers_files_put(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        return JSONResponse(await asyncio.to_thread(worker_files_put, await request.json()))
+
+    async def workers_files_get(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        return JSONResponse(await asyncio.to_thread(worker_files_get, await request.json()))
+
     async def workers_start(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
@@ -1228,6 +1263,8 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/cluster/files/upload", cluster_files_upload, methods=["POST"]),
             Route("/cluster/files/pull", cluster_files_pull, methods=["POST"]),
             Route("/workers/prepare", workers_prepare, methods=["POST"]),
+            Route("/workers/files/put", workers_files_put, methods=["POST"]),
+            Route("/workers/files/get", workers_files_get, methods=["POST"]),
             Route("/workers/start", workers_start, methods=["POST"]),
             Route("/workers/status/{ref}", workers_status, methods=["GET"]),
             Route("/workers/stop/{ref}", workers_stop, methods=["POST"]),
@@ -1266,6 +1303,10 @@ async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
         return await answer_question(str(data.get("question") or ""))
     if p == "/workers/prepare" and method == "POST":
         return await asyncio.to_thread(worker_prepare, data)
+    if p == "/workers/files/put" and method == "POST":
+        return await asyncio.to_thread(worker_files_put, data)
+    if p == "/workers/files/get" and method == "POST":
+        return await asyncio.to_thread(worker_files_get, data)
     if p == "/workers/start" and method == "POST":
         return await asyncio.to_thread(worker_start, data)
     if p.startswith("/workers/status/") and method == "GET":
