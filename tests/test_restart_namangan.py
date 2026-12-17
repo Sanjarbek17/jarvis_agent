@@ -97,6 +97,8 @@ def test_restart_namangan_runs_both_units_with_full_timeout(tmp_path, monkeypatc
     calls = []
 
     def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["systemctl", "--user", "is-active"]:
+            return MagicMock(returncode=0, stdout="active\n", stderr="")
         calls.append((cmd, kwargs.get("timeout")))
         return MagicMock(returncode=0, stdout="abc123\n", stderr="")
 
@@ -107,6 +109,27 @@ def test_restart_namangan_runs_both_units_with_full_timeout(tmp_path, monkeypatc
     assert not (tmp_path / "var" / "restart_pending").exists()
     assert calls[0] == (["systemctl", "--user", "restart", "jarvis-node.service"], restart_namangan.SYSTEMCTL_RESTART_TIMEOUT)
     assert calls[1] == (["systemctl", "--user", "restart", "jarvis.service"], restart_namangan.SYSTEMCTL_RESTART_TIMEOUT)
+
+
+def test_restart_namangan_leaves_a_standby_jarvis_stopped(tmp_path, monkeypatch):
+    """On a standby (another node holds Jarvis) jarvis.service is down on purpose: starting it would run two Jarvises."""
+    _patch_restart_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(restart_namangan, "jarvis_main_pid", lambda: 0)
+    monkeypatch.setattr(restart_namangan, "busy_reason", lambda _jpid, calls=True: "")
+    monkeypatch.setattr(restart_namangan, "wait_http", lambda _url, _timeout=20.0: True)
+    restarted = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["systemctl", "--user", "is-active"]:
+            return MagicMock(returncode=3, stdout="inactive\n", stderr="")
+        if cmd[:3] == ["systemctl", "--user", "restart"]:
+            restarted.append(cmd[3])
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(restart_namangan.subprocess, "run", fake_run)
+    assert restart_namangan.main([], self_exit_grace=0) == 0
+    assert restarted == ["jarvis-node.service"]
+    assert "standby" in (tmp_path / "var" / "logs" / "restart.log").read_text()
 
 
 @pytest.mark.parametrize("node_exc", [
@@ -122,6 +145,8 @@ def test_restart_namangan_still_restarts_jarvis_when_node_restart_fails(tmp_path
     seen_units = []
 
     def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["systemctl", "--user", "is-active"]:
+            return MagicMock(returncode=0, stdout="active\n", stderr="")
         if cmd[:3] == ["systemctl", "--user", "restart"]:
             seen_units.append(cmd[3])
             if cmd[3] == "jarvis-node.service":

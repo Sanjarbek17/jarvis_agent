@@ -324,6 +324,12 @@ Jarvis requires configuration via `.env` and `config/projects.json`.
      only while the Mac is asleep or offline (Mac-project tickets then run on the server, as before). Scripts on a
      node that isn't running Jarvis (`send_file.py`, `board.py`, `core/asks.py`) pass their request to the node
      agent of the server that is (`core/relay.py`, `/relay/...`), so the live board stays the active node's.
+   - `config/nodes.json` (failover cluster, ticket 3064ef92): every server node (url, user, home, tunnel id;
+     `"enabled": false` leaves one out), in priority order after `JARVIS_PRIMARY`; the Mac is always last. Now
+     `JARVIS_PRIMARY=satira` with the Madaniyat theatre servers: Satira → Samarkand (`madaniyat`) → Milliy →
+     Gardtuz → Yoshlar → Operetta → Namangan → Andijon → Mac. The fleet's Headscale policy doesn't let servers SSH
+     to each other, so whatever node holds Jarvis copies a ticket's `.env` files and non-git folders to the worker's
+     node through its node agent (`/workers/files/put`, `/workers/files/get`, `core/filesync.py`), not ssh/rsync.
 
 2. **Project Registry (`config/projects.json`)**:
    Copy `config/projects.json.example` to `config/projects.json` to configure managed repositories:

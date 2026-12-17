@@ -16,7 +16,7 @@ from pathlib import Path
 
 import httpx
 
-from . import cluster, config, maclink
+from . import cluster, config, filesync, maclink
 from .config import DEV, PROJECTS, REMOTE_HOSTS, node_ssh_host, project_stopped, reload_projects, remote_hosts
 from .paths import under_tests
 
@@ -37,20 +37,6 @@ def _hosts() -> tuple[str, ...]:
 
 def _tunnel_id(host: str) -> str:
     return str(config.node_info(host).get("tunnel_id") or TUNNEL_IDS.get(host.lower()) or "").strip()
-_RSYNC_EXCLUDES = (
-    ".venv",
-    "node_modules",
-    ".gradle",
-    "build",
-    ".dart_tool",
-    ".git",
-    "__pycache__",
-    "*.pyc",
-    ".env",
-    ".env.*",
-)
-
-
 NODE_STATUS_TTL = 30.0
 _node_status: dict[str, tuple[float, bool]] = {}
 
@@ -196,59 +182,39 @@ def discover_project_repos(rel_folders: list[str]) -> tuple[dict[str, str], list
 
 
 async def sync_env_files(host: str, rel_folders: list[str]) -> list[str]:
-    """Copy local untracked .env* files (excluding .env.example) to matching remote folders over SSH (chmod 600)."""
+    """Copy local untracked .env* files (excluding .env.example) to the same folders on `host` (mode 600), through
+    its node agent: the fleet's SSH policy doesn't let every node SSH to every other one (ticket 470a5b11)."""
     synced: list[str] = []
-    ssh_host = node_ssh_host(host)
     for rel in rel_folders:
         local_dir = (DEV / rel).resolve()
-        if not local_dir.is_dir():
+        if not filesync.env_files(local_dir):
             continue
-        for env_file in sorted(local_dir.glob(".env*")):
-            if not env_file.is_file() or env_file.name == ".env.example":
-                continue
-            remote_dir = f"~/dev/{rel}"
-            remote_file = f"{remote_dir}/{env_file.name}"
-            cmd = f"mkdir -p {shlex.quote(remote_dir)} && cat > {shlex.quote(remote_file)} && chmod 600 {shlex.quote(remote_file)}"
-            proc = await asyncio.create_subprocess_exec(
-                "ssh", *_SSH_OPTS, ssh_host, cmd,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, err = await asyncio.wait_for(proc.communicate(env_file.read_bytes()), timeout=20.0)
-            if proc.returncode == 0:
-                synced.append(f"{rel}/{env_file.name}")
-            else:
-                log.warning("failed syncing %s/%s to %s: %s", rel, env_file.name, host, err.decode(errors="replace")[:160])
+        try:
+            packed = await asyncio.to_thread(filesync.pack_env, local_dir)
+            res = await call_node(host, "POST", "/workers/files/put", {"rel": rel, "mode": "env", "tar_b64": packed},
+                                  timeout=60.0)
+        except Exception as e:
+            res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        if res.get("ok"):
+            synced += [f"{rel}/{name}" for name in res.get("written") or []]
+        else:
+            log.warning("failed syncing %s/.env files to %s: %s", rel, host, str(res.get("error"))[:200])
     return synced
-
-
-async def _rsync(src: str, dst: str, timeout: float = 120.0) -> None:
-    excl_args: list[str] = []
-    for pat in _RSYNC_EXCLUDES:
-        excl_args += ["--exclude", pat]
-    proc = await asyncio.create_subprocess_exec(
-        "rsync", "-az", "--delete", *excl_args,
-        "-e", "ssh -o BatchMode=yes -o ConnectTimeout=5",
-        src, dst,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    _, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    if proc.returncode not in (0, 24):
-        raise RuntimeError(f"rsync {src} -> {dst} failed ({proc.returncode}): {err.decode(errors='replace')[:200]}")
 
 
 async def sync_to_remote(host: str, rel_folders: list[str]) -> tuple[dict[str, str], list[str]]:
     """Ensure repos & non-origin folders + .env secrets exist on target server."""
     if host == "mac":
         return {}, []          # a Mac project's own folders, .env files and checkouts are on the Mac already
-    ssh_host = node_ssh_host(host)
     origins, non_git = await asyncio.to_thread(discover_project_repos, rel_folders)
     for rel in non_git:
         local_dir = (DEV / rel).resolve()
         if local_dir.is_dir():
-            await _rsync(f"{local_dir}/", f"{ssh_host}:~/dev/{rel}/")
+            packed = await asyncio.to_thread(filesync.pack_tree, local_dir)
+            res = await call_node(host, "POST", "/workers/files/put", {"rel": rel, "mode": "tree", "tar_b64": packed},
+                                  timeout=120.0)
+            if not res.get("ok"):
+                raise RuntimeError(f"copying {rel} to {host} failed: {res.get('error')}")
     await sync_env_files(host, rel_folders)
     return origins, non_git
 
@@ -257,7 +223,6 @@ async def sync_from_remote(host: str, rel_folders: list[str], origins: dict[str,
     """Keep Mac checkout up to date cleanly after a remote worker finishes (no heavy builds)."""
     if host == "mac":
         return                 # the work stays on the Mac, where it was done
-    ssh_host = node_ssh_host(host)
     for rel in origins:
         local_dir = (DEV / rel).resolve()
         if (local_dir / ".git").exists():
@@ -271,8 +236,13 @@ async def sync_from_remote(host: str, rel_folders: list[str], origins: dict[str,
     for rel in non_git:
         local_dir = (DEV / rel).resolve()
         if local_dir.is_dir():
-            with contextlib.suppress(Exception):
-                await _rsync(f"{ssh_host}:~/dev/{rel}/", f"{local_dir}/")
+            try:
+                res = await call_node(host, "POST", "/workers/files/get", {"rel": rel}, timeout=120.0)
+                if not res.get("ok"):
+                    raise RuntimeError(res.get("error"))
+                await asyncio.to_thread(filesync.mirror_tree, local_dir, str(res.get("tar_b64") or ""))
+            except Exception as e:
+                log.warning("couldn't copy %s back from %s: %s", rel, host, e)
 
 
 async def prepare_remote_work(
