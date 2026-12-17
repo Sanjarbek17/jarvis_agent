@@ -1399,12 +1399,14 @@ async def main():
     if recovered_from:
         online_msg = f"🟢 Jarvis is back online on {NODE_NAME.capitalize()} (state synced from {recovered_from.capitalize()})."
     elif not cluster.is_primary():
-        why = f" ({standby_end})" if standby_end else ""
-        online_msg = (f"🟡 Jarvis failed over to {NODE_NAME.capitalize()} ({cluster.primary_node().capitalize()}, "
-                      f"the primary, is offline{why}). Call me, message me, or /status.")
+        # failing over is routine: log it, don't message Sanjar (ticket 62a81522)
+        log.info("failed over to %s (%s is offline%s)", NODE_NAME, cluster.primary_node(),
+                 f", {standby_end}" if standby_end else "")
+        online_msg = None
     else:
         online_msg = "🟢 Jarvis is online. Call me, message me, or /status."
-    await tg.send_message(OWNER_ID, online_msg, silent=True)
+    if online_msg:
+        await tg.send_message(OWNER_ID, online_msg, silent=True)
     if IS_MAC:
         asyncio.create_task(check_mac_permissions())
     asyncio.create_task(remember_history())
