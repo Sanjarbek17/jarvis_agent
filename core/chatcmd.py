@@ -263,7 +263,13 @@ async def _do_switch_account(spec: str) -> str:
     res = await accounts.switch_to_account(spec)
     if not res.switched:
         return _format_account_error(res.reason)
-    return _format_account_success(res)
+    engine_note = ""
+    if accounts.active_engine(JARVIS_ENGINE) == "claude":
+        # Choosing an Antigravity account means "use Gemini on this account": move the engine too.
+        eng = await accounts.switch_engine("antigravity")
+        if eng.switched:
+            engine_note = " Engine switched from **Claude** to **Antigravity (Gemini)**."
+    return _format_account_success(res) + engine_note
 
 
 async def execute(text: str) -> str:

@@ -218,17 +218,19 @@ def test_chatcmd_flows_and_runner_hold_clearing(monkeypatch):
     assert "until" not in json.loads(runner.USAGE_LIMIT.read_text())
     assert accounts.active_engine() == "claude"
 
-    # /account while on Claude keeps Claude and reminds how to switch engine
+    # /account while on Claude also moves the engine to Gemini (ticket d57ce948)
     acct_out = asyncio.run(chatcmd.execute("/account 2"))
     assert "second@gmail.com" in acct_out
-    assert "Engine is still **Claude**" in acct_out
+    assert "Engine switched from **Claude**" in acct_out
+    assert accounts.active_engine() == "antigravity"
     assert os_holder["cred"]["id_token_email"] == "second@gmail.com"
 
     # /account listing
     list_out = asyncio.run(chatcmd.execute("/account"))
     assert "1." in list_out and "2." in list_out and "second@gmail.com" in list_out
 
-    # /switch toggles back to Antigravity
+    # /claude then /switch toggles back to Antigravity
+    asyncio.run(chatcmd.execute("/claude"))
     sw_out = asyncio.run(chatcmd.execute("/switch"))
     assert "Antigravity (Gemini)" in sw_out
     assert accounts.active_engine() == "antigravity"
