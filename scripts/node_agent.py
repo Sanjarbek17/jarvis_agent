@@ -48,7 +48,7 @@ if str(HERE) not in sys.path:
 
 load_dotenv(HERE / ".env")
 
-from core import accounts, cluster, filesync, maclink, outbox, relay  # noqa: E402
+from core import accounts, appserver, cluster, filesync, maclink, outbox, relay  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service  # noqa: E402
 
@@ -1061,6 +1061,19 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         res = await asyncio.to_thread(accounts.merge_from_cluster, body.get("store") or {}, True)
         return JSONResponse({"ok": True, **res})
 
+    async def cluster_sessions_get(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        store = await asyncio.to_thread(appserver.export_session_store)
+        return JSONResponse({"ok": True, "store": store})
+
+    async def cluster_sessions_post(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        body = await request.json()
+        merged = await asyncio.to_thread(appserver.merge_sessions_from_cluster, body.get("store") or {})
+        return JSONResponse({"ok": True, "count": len(appserver._extract_sessions(merged))})
+
     async def cluster_files_pull(request: Request) -> Response:
         if not _auth_ok(request):
             return _unauthorized()
@@ -1261,6 +1274,8 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/cluster/sync", cluster_sync, methods=["POST"]),
             Route("/cluster/account", cluster_account_get, methods=["GET"]),
             Route("/cluster/account", cluster_account_post, methods=["POST"]),
+            Route("/cluster/sessions", cluster_sessions_get, methods=["GET"]),
+            Route("/cluster/sessions", cluster_sessions_post, methods=["POST"]),
             Route("/cluster/yield", cluster_yield, methods=["POST"]),
             Route("/cluster/state", cluster_state, methods=["GET"]),
             Route("/cluster/files/manifest", cluster_files_manifest, methods=["GET"]),

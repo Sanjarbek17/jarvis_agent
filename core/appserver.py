@@ -68,14 +68,17 @@ e028892d); the app polls /api/notifications and shows a phone notification, no G
 """
 import asyncio
 import contextlib
+import fcntl
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -108,6 +111,8 @@ UPLOAD_MAX = 20_000_000                # an attached photo (ticket 5d5a2c64)
 UPLOADS_PER_MESSAGE = 10
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".heic"}
 SESSIONS = STATE / "app_sessions.json"
+SESSION_REVOKED_KEEP_DAYS = 90
+_sessions_lock = threading.Lock()
 CODE_TTL = 5 * 60                      # a login code works this long
 CODE_TRIES = 5                         # wrong guesses before the code is dropped
 CODE_GAP = 60                          # at most one code a minute...
@@ -157,19 +162,200 @@ def _client(req) -> str:
     return req.headers.get("cf-connecting-ip") or (req.client.host if req.client else "?")
 
 
-def load_sessions() -> dict:
+def _as_float(val) -> float:
     try:
-        return json.loads(SESSIONS.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+        n = float(val)
+        return n if math.isfinite(n) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+@contextlib.contextmanager
+def _locked_sessions(path: Path | None = None):
+    dst = path or SESSIONS
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = dst.with_name(f".{dst.name}.lock")
+    with _sessions_lock:
+        with open(lock_path, "a+") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            try:
+                yield dst
+            finally:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def _load_session_store(path: Path | None = None) -> dict:
+    dst = path or SESSIONS
+    try:
+        data = json.loads(dst.read_text())
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
         return {}
 
 
-def _save_sessions(sessions: dict) -> None:
-    SESSIONS.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SESSIONS.with_suffix(".tmp")
-    tmp.write_text(json.dumps(sessions))
+def _extract_sessions(store: dict) -> dict[str, dict]:
+    return {
+        k: dict(v)
+        for k, v in store.items()
+        if isinstance(k, str) and not k.startswith("_") and isinstance(v, dict)
+    }
+
+
+def _extract_revoked(store: dict) -> dict[str, float]:
+    raw = store.get("_revoked")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, float] = {}
+    for k, v in raw.items():
+        if isinstance(k, str) and not k.startswith("_"):
+            ts = _as_float(v)
+            if ts > 0:
+                out[k] = ts
+    return out
+
+
+def _prune_revoked(revoked: dict[str, float], now: float | None = None) -> dict[str, float]:
+    cur_now = time.time() if now is None else now
+    cutoff = cur_now - SESSION_REVOKED_KEEP_DAYS * 86400
+    fresh = {k: ts for k, ts in revoked.items() if ts >= cutoff}
+    if len(fresh) > 1000:
+        fresh = dict(sorted(fresh.items(), key=lambda kv: kv[1], reverse=True)[:1000])
+    return fresh
+
+
+def _build_session_store(
+    sessions: dict[str, dict],
+    meta_from: dict | None = None,
+    *,
+    revoked: dict[str, float] | None = None,
+    revoked_before: float | None = None,
+) -> dict:
+    store = {k: dict(v) for k, v in sessions.items() if isinstance(k, str) and not k.startswith("_") and isinstance(v, dict)}
+    rev = _extract_revoked(meta_from or {}) if revoked is None else revoked
+    if rev:
+        store["_revoked"] = rev
+    rb = _as_float((meta_from or {}).get("_revoked_before")) if revoked_before is None else _as_float(revoked_before)
+    if rb > 0:
+        store["_revoked_before"] = rb
+    return store
+
+
+def _save_session_store(store: dict, path: Path | None = None) -> None:
+    dst = path or SESSIONS
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    tmp.write_text(json.dumps(store))
     os.chmod(tmp, 0o600)
-    os.replace(tmp, SESSIONS)
+    os.replace(tmp, dst)
+
+
+def load_sessions() -> dict:
+    return _extract_sessions(_load_session_store())
+
+
+def _save_sessions(sessions: dict) -> None:
+    with _locked_sessions() as dst:
+        existing = _load_session_store(dst)
+        _save_session_store(_build_session_store(sessions, existing), dst)
+
+
+def _is_revoked(store: dict, session_hash: str) -> bool:
+    return session_hash in _extract_revoked(store)
+
+
+def _is_revoked_bearer(req: Request | None) -> bool:
+    if req is None:
+        return False
+    got = _bearer(req)
+    if not got:
+        return False
+    return _is_revoked(_load_session_store(), _hash(got))
+
+
+def merge_session_stores(local: dict, incoming: dict, *, now: float | None = None) -> dict:
+    """Merge two `app_sessions.json` stores without dropping valid sessions or resurrecting logged-out ones."""
+    cur_now = time.time() if now is None else now
+    l_store = local if isinstance(local, dict) else {}
+    i_store = incoming if isinstance(incoming, dict) else {}
+
+    revoked_before = max(_as_float(l_store.get("_revoked_before")), _as_float(i_store.get("_revoked_before")))
+    l_rev = _extract_revoked(l_store)
+    i_rev = _extract_revoked(i_store)
+    revoked = _prune_revoked(
+        {h: max(l_rev.get(h, 0.0), i_rev.get(h, 0.0)) for h in (*l_rev, *i_rev)},
+        now=cur_now,
+    )
+
+    l_sessions = _extract_sessions(l_store)
+    i_sessions = _extract_sessions(i_store)
+    merged: dict[str, dict] = {}
+    for h in sorted({*l_sessions, *i_sessions}):
+        ls = l_sessions.get(h)
+        is_ = i_sessions.get(h)
+        if ls and is_:
+            l_used = _as_float(ls.get("used"))
+            i_used = _as_float(is_.get("used"))
+            entry = dict(is_ if i_used > l_used else ls)
+            created_vals = [x for x in (_as_float(ls.get("created")), _as_float(is_.get("created"))) if x > 0]
+            if created_vals:
+                entry["created"] = min(created_vals)
+            used = max(l_used, i_used)
+            if used > 0:
+                entry["used"] = used
+            mk_vals = [x for x in (_as_float(ls.get("mac_known")), _as_float(is_.get("mac_known"))) if x > 0]
+            if mk_vals:
+                entry["mac_known"] = min(mk_vals)
+            elif ls.get("mac_known") or is_.get("mac_known"):
+                entry["mac_known"] = ls.get("mac_known") or is_.get("mac_known")
+        else:
+            entry = dict(ls or is_ or {})
+
+        created = _as_float(entry.get("created"))
+        if h in revoked:
+            continue
+        if revoked_before > 0 and created <= revoked_before:
+            continue
+        merged[h] = entry
+
+    return _build_session_store(merged, revoked=revoked, revoked_before=revoked_before)
+
+
+def merge_sessions_from_bytes(raw: bytes, target_path: Path | None = None) -> None:
+    """Merge serialized `app_sessions.json` bytes during cluster state unpack."""
+    try:
+        incoming = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return
+    if not isinstance(incoming, dict):
+        return
+    with _locked_sessions(target_path) as dst:
+        local = _load_session_store(dst)
+        merged = merge_session_stores(local, incoming)
+        _save_session_store(merged, dst)
+
+
+def export_session_store() -> dict:
+    return _load_session_store()
+
+
+def merge_sessions_from_cluster(incoming: dict, target_path: Path | None = None) -> dict:
+    if not isinstance(incoming, dict):
+        return _load_session_store(target_path)
+    with _locked_sessions(target_path) as dst:
+        local = _load_session_store(dst)
+        merged = merge_session_stores(local, incoming)
+        _save_session_store(merged, dst)
+        return merged
+
+
+def _schedule_session_push() -> None:
+    from . import cluster
+
+    if not cluster.cluster_token():
+        return
+    with contextlib.suppress(RuntimeError):
+        loop = asyncio.get_running_loop()
+        loop.create_task(cluster.push_sessions_to_peers())
 
 
 def _bearer(req) -> str:
@@ -181,11 +367,16 @@ def _authorized(req) -> bool:
     if not got:
         return False
     sessions = load_sessions()
-    hit = sessions.get(_hash(got))
+    h = _hash(got)
+    hit = sessions.get(h)
     if hit:
-        if time.time() - hit.get("used", 0) > 3600:    # note "last used", at most hourly
-            hit["used"] = time.time()
-            _save_sessions(sessions)
+        if time.time() - _as_float(hit.get("used")) > 3600:    # note "last used", at most hourly
+            with _locked_sessions() as dst:
+                store = _load_session_store(dst)
+                cur = _extract_sessions(store)
+                if h in cur:
+                    cur[h]["used"] = time.time()
+                    _save_session_store(_build_session_store(cur, store), dst)
         return True
     want = token()
     return bool(want) and not public(req) and secrets.compare_digest(got, want)
@@ -194,8 +385,19 @@ def _authorized(req) -> bool:
 def end_all_sessions() -> int:
     """Telegram /logoutall: every app and website login ends, so nobody can control the Mac until a new
     code is asked for. Returns how many there were."""
-    sessions = load_sessions()
-    _save_sessions({})
+    now = time.time()
+    with _locked_sessions() as dst:
+        store = _load_session_store(dst)
+        sessions = _extract_sessions(store)
+        revoked = _extract_revoked(store)
+        for h in sessions:
+            revoked[h] = now
+        revoked_before = max(_as_float(store.get("_revoked_before")), now)
+        _save_session_store(
+            _build_session_store({}, revoked=_prune_revoked(revoked, now=now), revoked_before=revoked_before),
+            dst,
+        )
+    _schedule_session_push()
     return len(sessions)
 
 
@@ -206,8 +408,11 @@ def _session_of(req) -> dict | None:
     return load_sessions().get(_hash(got)) if got else None
 
 
-def _deny():
-    return JSONResponse({"error": "unauthorized", "login": True}, status_code=401)
+def _deny(req: Request | None = None, *, revoked: bool | None = None):
+    body: dict = {"error": "unauthorized", "login": True}
+    if revoked if revoked is not None else _is_revoked_bearer(req):
+        body["revoked"] = True
+    return JSONResponse(body, status_code=401)
 
 
 # --- login: a code to Sanjar's Telegram, traded for a session key -------------------------------
@@ -248,19 +453,41 @@ async def login(req: Request):
         return JSONResponse({"error": "Wrong code."}, status_code=400)
     _code.clear()
     session = secrets.token_urlsafe(32)
-    sessions = load_sessions()
-    sessions[_hash(session)] = {"device": str(body.get("device") or "phone")[:60], "created": time.time(),
-                                "used": time.time(), "from": _client(req)}
-    _save_sessions(sessions)
+    h = _hash(session)
+    with _locked_sessions() as dst:
+        store = _load_session_store(dst)
+        sessions = _extract_sessions(store)
+        revoked_before = _as_float(store.get("_revoked_before"))
+        now = max(time.time(), revoked_before + 0.001) if revoked_before > 0 else time.time()
+        sessions[h] = {"device": str(body.get("device") or "phone")[:60], "created": now,
+                       "used": now, "from": _client(req)}
+        _save_session_store(
+            _build_session_store(sessions, revoked=_prune_revoked(_extract_revoked(store), now=now),
+                                 revoked_before=revoked_before),
+            dst,
+        )
+    _schedule_session_push()
     log.info("app logged in from %s", _client(req))
     return JSONResponse({"token": session})
 
 
 async def logout(req: Request):
-    sessions = load_sessions()
-    if sessions.pop(_hash(_bearer(req)), None) is None:
-        return _deny()
-    _save_sessions(sessions)
+    got = _bearer(req)
+    h = _hash(got) if got else ""
+    with _locked_sessions() as dst:
+        store = _load_session_store(dst)
+        sessions = _extract_sessions(store)
+        if not h or sessions.pop(h, None) is None:
+            return _deny(revoked=bool(h and _is_revoked(store, h)))
+        now = time.time()
+        revoked = _extract_revoked(store)
+        revoked[h] = now
+        revoked_before = _as_float(store.get("_revoked_before"))
+        _save_session_store(
+            _build_session_store(sessions, revoked=_prune_revoked(revoked, now=now), revoked_before=revoked_before),
+            dst,
+        )
+    _schedule_session_push()
     return JSONResponse({"ok": True})
 
 
@@ -955,7 +1182,7 @@ async def stop_idle_brains() -> None:
 
 async def projects(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     reload_projects()
     latest: dict[str, float] = {}
     for f in CHATS.glob("*.json") if CHATS.exists() else []:
@@ -970,7 +1197,7 @@ async def projects(req: Request):
 
 async def chats(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     if req.method == "POST":
         body = await req.json()
         project = str(body.get("project") or GENERAL)
@@ -983,7 +1210,7 @@ async def chats(req: Request):
 
 async def messages(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     chat = load_chat(req.path_params["chat"])
     if not chat:
         return JSONResponse({"error": "no such chat"}, status_code=404)
@@ -1013,7 +1240,7 @@ async def messages(req: Request):
 
 async def chat_thinking(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     cid = req.path_params["chat"]
     info = _thinking.get(cid)
     is_ans = answering.is_answering(cid) or (info is not None)
@@ -1034,7 +1261,7 @@ async def chat_thinking(req: Request):
 
 async def chat_stop(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     cid = req.path_params["chat"]
     chat = load_chat(cid)
     brain = None
@@ -1055,7 +1282,7 @@ async def chat_stop(req: Request):
 async def upload(req: Request):
     """POST /api/uploads: one attached photo as the raw body; {name} to send with a message."""
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     data = await req.body()
     if len(data) > UPLOAD_MAX:
         return JSONResponse({"error": "That image is too big (20 MB at most)."}, status_code=413)
@@ -1068,7 +1295,7 @@ async def upload(req: Request):
 async def chat_delete(req: Request):
     """DELETE /api/chats/{chat}: delete a chat and stop any active brain for it."""
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     cid = req.path_params["chat"]
     if cid == UPDATES:
         return JSONResponse({"error": "Updates from Jarvis can't be deleted."}, status_code=400)
@@ -1085,7 +1312,7 @@ async def chat_delete(req: Request):
 
 async def move(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     if not load_chat(req.path_params["chat"]):
         return JSONResponse({"error": "no such chat"}, status_code=404)
     moved = move_chat(req.path_params["chat"], str((await _json(req)).get("project") or ""))
@@ -1097,7 +1324,7 @@ async def move(req: Request):
 async def chat_read(req: Request):
     """POST /api/chats/{chat}/read: marks a chat read up to ts across all of Sanjar's devices (ticket 9a3d81f1)."""
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     chat = load_chat(req.path_params["chat"])
     if not chat:
         return JSONResponse({"error": "no such chat"}, status_code=404)
@@ -1109,7 +1336,7 @@ async def chat_read(req: Request):
 
 async def voice(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     chat = load_chat(req.path_params["chat"])
     if not chat:
         return JSONResponse({"error": "no such chat"}, status_code=404)
@@ -1152,7 +1379,7 @@ async def call(ws: WebSocket):
 async def image(req: Request):
     """GET /api/images/{name}: an image from a chat message (same login as everything else)."""
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     name = req.path_params["name"]
     path = IMAGES / name
     if not _IMAGE_NAME.match(name) or not path.is_file():
@@ -1183,7 +1410,7 @@ def latest_release() -> dict | None:
 
 async def app_latest(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     release = latest_release()
     if not release:
         return Response(status_code=204)
@@ -1192,7 +1419,7 @@ async def app_latest(req: Request):
 
 async def app_apk(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     release = latest_release()
     if not release:
         return JSONResponse({"error": "No version is published."}, status_code=404)
@@ -1203,7 +1430,7 @@ async def app_apk(req: Request):
 async def file_(req: Request):
     """GET /api/files/{name}: a file from a chat message, always as a download."""
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     name = req.path_params["name"]
     path = FILES / name
     if not _FILE_NAME.match(name) or not path.is_file():
@@ -1214,7 +1441,7 @@ async def file_(req: Request):
 
 async def notifications(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     try:
         after = float(req.query_params.get("after") or 0)
     except ValueError:
@@ -1239,15 +1466,24 @@ async def _mac_session(req: Request) -> dict | None:
     him about himself; a new device (his, or one that got hold of a code) is the one thing worth telling. Someone
     at the Mac's own keyboard is the guard's job (core/guard.py), not this."""
     got = _bearer(req)
-    sessions = load_sessions()
-    hit = sessions.get(_hash(got)) if got else None
+    if not got:
+        return None
+    h = _hash(got)
+    hit = load_sessions().get(h)
     if hit is None:
         return None
     if not hit.get("mac_known"):
         where = "over the internet" if public(req) else "on the home network"
         log.warning("Mac remote control: first time from %s (%s)", hit.get("device"), _client(req))
-        hit["mac_known"] = time.time()
-        _save_sessions(sessions)
+        now = time.time()
+        with _locked_sessions() as dst:
+            store = _load_session_store(dst)
+            cur = _extract_sessions(store)
+            if h in cur and not cur[h].get("mac_known"):
+                cur[h]["mac_known"] = now
+                hit = dict(cur[h])
+                _save_session_store(_build_session_store(cur, store), dst)
+        _schedule_session_push()
         await _to_telegram(f"🖥 A new device is controlling the Mac: {hit.get('device', 'a device')}, {where} ({_client(req)}). "
                            "I'll only tell you once per device. If it isn't yours, send /logoutall here: it ends every "
                            "app and website login.")
@@ -1255,7 +1491,7 @@ async def _mac_session(req: Request) -> dict | None:
 
 
 def _mac_denied(req):
-    return _deny() if not _authorized(req) else JSONResponse(
+    return _deny(req) if not _authorized(req) else JSONResponse(
         {"error": "Log in with a Telegram code to control the Mac."}, status_code=403)
 
 
@@ -1335,7 +1571,7 @@ async def mac_live(ws: WebSocket):
 
 async def workers(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     if worker_status is None:
         return JSONResponse({"count": 0, "workers": [], "waiting": "", "error": "the ticket runner isn't up"})
     usagewatch.capture_loop()
@@ -1347,7 +1583,7 @@ async def accounts_switch(req: Request):
     """POST /api/accounts/switch {account?: email|#, engine?: claude|gemini|auto}: the same switch as the
     /account, /claude, /gemini, /engine chat commands (synced to every node); {reply} is the chat-style result."""
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     try:
         data = await req.json()
     except ValueError:
@@ -1383,7 +1619,7 @@ def _column_rank(name: str) -> tuple[int, str]:
 
 async def board_view(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     if req.method == "POST":
         data = await req.json()
         project, title = data.get("project", ""), (data.get("title") or "").strip()
@@ -1407,7 +1643,7 @@ async def board_view(req: Request):
 
 async def ticket_view(req: Request):
     if not _authorized(req):
-        return _deny()
+        return _deny(req)
     ref = req.path_params["ref"].strip().lower()
     t = await board.find_any(ref)
     if not t:

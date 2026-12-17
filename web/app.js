@@ -26,7 +26,13 @@ const store = {
   drop(key) { try { localStorage.removeItem(key); } catch { /* nothing to drop */ } },
 };
 
+const AUTH_RETRY_MS = 1200;
+const AUTH_FAIL_MIN_COUNT = 3;
+const AUTH_FAIL_GRACE_MS = 20000;
+
 let session = store.get("jarvis.session");
+let authFailSince = 0;
+let authFailCount = 0;
 let projects = [];
 let chats = [];            // the chats of the project on screen
 let chatsOf = null;
@@ -138,20 +144,63 @@ class ApiError extends Error {
   }
 }
 
+function resetAuthFailures() {
+  authFailSince = 0;
+  authFailCount = 0;
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 async function request(path, { method = "GET", json, raw } = {}) {
-  const headers = {};
-  if (session) headers.Authorization = `Bearer ${session}`;
-  if (json) headers["Content-Type"] = "application/json";
+  const usedSession = session;
+  const doFetch = () => {
+    const headers = {};
+    if (session) headers.Authorization = `Bearer ${session}`;
+    if (json) headers["Content-Type"] = "application/json";
+    return fetch(path, { method, headers, body: json ? JSON.stringify(json) : raw });
+  };
   let res;
   try {
-    res = await fetch(path, { method, headers, body: json ? JSON.stringify(json) : raw });
+    res = await doFetch();
   } catch {
     throw new ApiError("Can't reach Jarvis.", 0);
   }
-  if (res.status === 401 && session) {
-    endSession();
-    throw new ApiError("Please log in again.", 401);
+  if (res.status === 401 && usedSession && session === usedSession && path !== "/api/logout" && !path.startsWith("/api/login")) {
+    const body = await res.clone().json().catch(() => null);
+    if (body?.revoked === true) {
+      endSession();
+      throw new ApiError("Please log in again.", 401);
+    }
+    await sleep(AUTH_RETRY_MS);
+    if (!session || session !== usedSession) {
+      throw new ApiError("Please log in again.", 401);
+    }
+    try {
+      res = await doFetch();
+    } catch {
+      throw new ApiError("Can't reach Jarvis.", 0);
+    }
+    if (res.status === 401) {
+      const retryBody = await res.clone().json().catch(() => null);
+      if (retryBody?.revoked === true) {
+        endSession();
+        throw new ApiError("Please log in again.", 401);
+      }
+      const now = Date.now();
+      if (!authFailSince) authFailSince = now;
+      authFailCount += 1;
+      if (authFailCount >= AUTH_FAIL_MIN_COUNT && now - authFailSince >= AUTH_FAIL_GRACE_MS) {
+        endSession();
+        throw new ApiError("Please log in again.", 401);
+      }
+      offline(true);
+      throw new ApiError("Reconnecting to Jarvis…", 401);
+    }
   }
+  if (res.status !== 401 && res.status < 500) resetAuthFailures();
+  if (res.ok) offline(false);
   return res;
 }
 
@@ -163,8 +212,10 @@ async function api(path, options) {
 }
 
 function endSession() {
+  resetAuthFailures();
   session = null;
   store.drop("jarvis.session");
+  offline(false);
   for (const url of images.values()) url.then(URL.revokeObjectURL, () => {});
   images.clear();
   waiting.clear();
@@ -230,6 +281,7 @@ function showLogin() {
     go.disabled = true;
     try {
       const res = await api("/api/login", { method: "POST", json: { code: code.value.trim(), device: device() } });
+      resetAuthFailures();
       session = res.token;
       store.set("jarvis.session", session);
       await showApp();
@@ -259,7 +311,7 @@ async function showApp() {
   try {
     projects = await api("/api/projects");
   } catch (e) {
-    if (e.status === 401) return;
+    if (e.status === 401 && !session) return;
     offline(true);
   }
   renderSide();
@@ -376,7 +428,7 @@ async function renderChats(project) {
     chats = items;
     drawChats(project);
   } catch (e) {
-    if (e.status !== 401 && chatsOf === project && !chats.length) {
+    if ((e.status !== 401 || session) && chatsOf === project && !chats.length) {
       pane.replaceChildren(chatsTop(project), h("div", { class: "empty", text: e.message }));
     }
   }
@@ -411,7 +463,7 @@ async function newChat(project) {
     location.hash = chatLink(project, chat.id);
     pollProjects();
   } catch (e) {
-    if (e.status !== 401) toast(e.message);
+    if (e.status !== 401 || session) toast(e.message);
   }
 }
 
@@ -454,7 +506,7 @@ function moveSheet(chat) {
       location.hash = chatLink(name, chat.id);
       pollProjects();
     } catch (e) {
-      if (e.status !== 401) toast(e.message);
+      if (e.status !== 401 || session) toast(e.message);
     }
   };
   const rows = projects.filter(p => p.name !== chat.project).map(p => h("button", { class: "row", onclick: () => pick(p.name) },
@@ -491,7 +543,7 @@ function deleteSheet(chat) {
       toast("Chat deleted.");
     } catch (e) {
       confirmBtn.disabled = false;
-      if (e.status !== 401) toast(e.message);
+      if (e.status !== 401 || session) toast(e.message);
     }
   } });
   const sheet = h("div", { class: "sheet", role: "dialog", "aria-label": "Delete chat", onclick: e => { if (e.target === sheet) close(); } },
@@ -780,7 +832,7 @@ async function stopJarvis(chat) {
   try {
     await api(`/api/chats/${encodeURIComponent(chat.id)}/stop`, { method: "POST" });
   } catch (e) {
-    if (e.status !== 401) toast(e.message);
+    if (e.status !== 401 || session) toast(e.message);
   } finally {
     stopping.delete(chat.id);
   }
@@ -820,7 +872,7 @@ async function openFile(file, button) {
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
   } catch (e) {
-    if (e.status !== 401) toast(e.message);
+    if (e.status !== 401 || session) toast(e.message);
   }
   button.disabled = false;
   button.textContent = label;
@@ -1582,7 +1634,7 @@ function composer(chat) {
         for (const item of pending) images.push((await api("/api/uploads", { method: "POST", raw: item.file })).name);
       } catch (e) {
         sendBtn.disabled = false;
-        if (e.status !== 401) toast(e.message);
+        if (e.status !== 401 || session) toast(e.message);
         return;                          // the images stay in the tray to try again
       }
       sendBtn.disabled = false;
@@ -1653,7 +1705,16 @@ async function send(chat, text, audio, images = [], reply = null) {
     if (res.command || res.reply?.command) pollWorkers();
   } catch (e) {
     thinking.delete(chat.id);
-    if (e.status === 401) return;
+    if (e.status === 401) {
+      if (!session) return;
+      waiting.delete(chat.id);
+      toast(e.message);
+      if (open === chat) {
+        drawMessages(chat);
+        chat.refreshComposer?.();
+      }
+      return;
+    }
     if (e.unsure) wait.lost = true;    // Jarvis may well be answering: the regular check picks it up
     else {
       waiting.delete(chat.id);
@@ -1853,7 +1914,7 @@ async function loadBoard(project) {
     if (boardOn?.project === project) drawBoard();
   } catch (e) {
     const box = document.getElementById("board");
-    if (e.status !== 401 && box && boardOn?.project === project && !boards.has(project)) box.replaceChildren(h("p", { class: "empty", text: e.message }));
+    if ((e.status !== 401 || session) && box && boardOn?.project === project && !boards.has(project)) box.replaceChildren(h("p", { class: "empty", text: e.message }));
   }
 }
 
@@ -1941,7 +2002,7 @@ function drawBoardForm() {
       drawBoardForm();
       location.hash = ticketLink(ticket.project, ticket.ref);
     } catch (e) {
-      if (e.status !== 401) toast(e.message);
+      if (e.status !== 401 || session) toast(e.message);
     }
   };
   box.replaceChildren(h("form", { class: "ticket-form", onsubmit: e => { e.preventDefault(); add(false); } }, title, text,
@@ -1965,7 +2026,7 @@ async function showTicket(project, ref) {
     if (location.hash === ticketLink(project, ref)) drawTicket(data);
   } catch (e) {
     const box = document.getElementById("ticket");
-    if (e.status !== 401 && box) box.replaceChildren(h("p", { class: "empty", text: e.message }));
+    if ((e.status !== 401 || session) && box) box.replaceChildren(h("p", { class: "empty", text: e.message }));
   }
 }
 
@@ -1974,7 +2035,7 @@ async function ticketAction(ref, json) {
     await api(`/api/tickets/${encodeURIComponent(ref)}`, { method: "POST", json });
     return true;
   } catch (e) {
-    if (e.status !== 401) toast(e.message);
+    if (e.status !== 401 || session) toast(e.message);
     return false;
   }
 }
@@ -2037,7 +2098,7 @@ let macSocket = null;      // the live view (ticket 18cf9c7b): frames in, mouse 
 
 function macInput(json) {
   if (macSocket?.readyState === WebSocket.OPEN) return macSocket.send(JSON.stringify(json));
-  api("/api/mac/input", { method: "POST", json }).catch(e => { if (e.status !== 401) toast(e.message); });
+  api("/api/mac/input", { method: "POST", json }).catch(e => { if (e.status !== 401 || session) toast(e.message); });
 }
 
 function showMac() {
@@ -2495,7 +2556,7 @@ async function pollWorkers() {
     renderSideKeepingScroll();
     drawWorkers();
   } catch (e) {
-    if (e.unsure) offline(true);
+    if (e.unsure || (e.status === 401 && session)) offline(true);
   }
 }
 
@@ -2567,16 +2628,18 @@ async function pollProjects() {
   try {
     projects = await api("/api/projects");
     renderSideKeepingScroll();
+    if (chatsOf && !chats.length) renderChats(chatsOf);
   } catch { /* the next check tries again */ }
 }
 
 function tick() {
   ticks++;
-  if (ticks % 10 === 0) { pollNews(); pollProjects(); }
+  if (ticks % 10 === 0 || (!projects.length && session)) pollProjects();
+  if (ticks % 10 === 0) pollNews();
   if (ticks % 5 === 0 && boardOn && document.getElementById("board")) loadBoard(boardOn.project);
   if (document.hidden) return;
-  if (open && (waiting.has(open.id) || thinking.has(open.id) || ticks % (open.id === UPDATES ? 2 : 4) === 0)) loadMessages(open);
-  if (document.getElementById("workers") ? ticks % 2 === 0 : ticks % 5 === 0) pollWorkers();
+  if (open && (waiting.has(open.id) || thinking.has(open.id) || !open.msgs.length || ticks % (open.id === UPDATES ? 2 : 4) === 0)) loadMessages(open);
+  if ((document.getElementById("workers") || authFailCount > 0) ? ticks % 2 === 0 : ticks % 5 === 0) pollWorkers();
 }
 
 window.addEventListener("hashchange", () => { if (session) route(); });

@@ -403,6 +403,10 @@ def unpack_state(blob: bytes) -> dict:
                     from . import accounts
                     accounts.merge_from_bytes(item.read_bytes(), target_path=dst)
                     continue
+                if rel == Path("app_sessions.json"):
+                    from . import appserver
+                    appserver.merge_sessions_from_bytes(item.read_bytes(), target_path=dst)
+                    continue
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 tmp = dst.with_name(f".{dst.name}.sync.tmp")
                 tmp.write_bytes(item.read_bytes())
@@ -671,6 +675,71 @@ async def harvest_accounts_from_peers(client: httpx.AsyncClient | None = None) -
             await c.aclose()
 
 
+async def push_sessions_to_peers(client: httpx.AsyncClient | None = None) -> list[str]:
+    """Push local app/web login sessions (and revocations) to reachable peers."""
+    peers = other_peers(NODE_NAME)
+    if not peers or not cluster_token():
+        return []
+    from . import appserver
+
+    store = await asyncio.to_thread(appserver.export_session_store)
+    if not store:
+        return []
+    headers = auth_headers()
+    own_client = client is None
+    c = httpx.AsyncClient() if own_client else client
+    synced: list[str] = []
+    try:
+        async def _push(name: str, url: str) -> None:
+            try:
+                r = await c.post(
+                    f"{url}/cluster/sessions",
+                    json={"store": store},
+                    headers=headers,
+                    timeout=REQUEST_TIMEOUT,
+                )
+                r.raise_for_status()
+                synced.append(name)
+            except Exception as e:
+                log.debug("cluster session push to %s skipped/failed: %s", name, _err_text(e))
+
+        await asyncio.gather(*(_push(name, url) for name, url in peers))
+    finally:
+        if own_client:
+            await c.aclose()
+    return synced
+
+
+async def harvest_sessions_from_peers(client: httpx.AsyncClient | None = None) -> None:
+    """Fetch app/web login sessions from reachable peers and merge into local store."""
+    peers = other_peers(NODE_NAME)
+    if not peers or not cluster_token():
+        return
+    from . import appserver
+
+    headers = auth_headers()
+    own_client = client is None
+    c = httpx.AsyncClient() if own_client else client
+    try:
+        async def _pull(name: str, url: str) -> dict | None:
+            try:
+                r = await c.get(f"{url}/cluster/sessions", headers=headers, timeout=REQUEST_TIMEOUT)
+                r.raise_for_status()
+                data = r.json()
+                return data.get("store") if isinstance(data, dict) else None
+            except Exception as e:
+                log.debug("cluster session harvest from %s skipped/failed: %s", name, _err_text(e))
+                return None
+
+        stores = await asyncio.gather(*(_pull(name, url) for name, url in peers))
+        for st in stores:
+            if isinstance(st, dict) and st:
+                await asyncio.to_thread(appserver.merge_sessions_from_cluster, st)
+    finally:
+        if own_client:
+            await c.aclose()
+
+
 async def acquire_before_start() -> str:
     """Run before Jarvis connects to Telegram/appserver whenever this node starts Jarvis.
     Yields any running lower-priority node, then pulls the newest state from whichever peer has it
@@ -753,6 +822,11 @@ async def acquire_before_start() -> str:
         with contextlib.suppress(Exception):
             await harvest_accounts_from_peers(client)
             await push_accounts_to_peers(client)
+
+        # Sync app/web login sessions across peers so failovers never drop valid sessions
+        with contextlib.suppress(Exception):
+            await harvest_sessions_from_peers(client)
+            await push_sessions_to_peers(client)
 
         # Send fast lightweight initial heartbeat so standby nodes lock our active lease immediately;
         # hot state (~2 MB) and media buckets sync asynchronously via background loops.
