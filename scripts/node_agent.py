@@ -427,6 +427,10 @@ async def supervisor_tick(ops: ClusterOps) -> str:
     for peer, st in zip(peers_to_check, peer_statuses):
         if not st:
             continue
+        if st.get("primary") and st["primary"] != order[0]:
+            # nodes that disagree on the primary (stale JARVIS_PRIMARY / nodes.json) make each other fail over in a loop
+            log.error("cluster config mismatch: %s says the primary is %s, this node (%s) says %s: fix JARVIS_PRIMARY / config/nodes.json",
+                      peer, st["primary"], node, order[0])
         ages = st.get("ages") or {}
         for h in higher:
             age = ages.get(h)
