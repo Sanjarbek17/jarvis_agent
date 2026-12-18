@@ -3,6 +3,7 @@ the fleet's SSH policy blocks most server -> server SSH, so with a theatre serve
 import asyncio
 import base64
 import io
+import subprocess
 import tarfile
 
 import pytest
@@ -114,3 +115,83 @@ def test_sync_to_remote_goes_through_the_node_agent(tmp_path, monkeypatch):
     assert (origins, non_git) == ({}, ["proj"])
     assert calls == [("namangan", "/workers/files/put", "tree"), ("namangan", "/workers/files/put", "env")]
     assert asyncio.run(remote.sync_env_files("namangan", ["proj"])) == ["proj/.env"]
+
+
+def _init_repo_with_worktree(repo, wt):
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    (repo / "a.txt").write_text("hi\n")
+    subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wt", str(wt)], check=True)
+
+
+def test_sync_env_files_skips_jarvis_repo_and_worktree(tmp_path, monkeypatch):
+    dev = tmp_path / "dev"
+    jarvis = dev / "side_project" / "projects" / "jarvis"
+    wt = dev / "side_project" / "projects" / "jarvis-wt-1"
+    _init_repo_with_worktree(jarvis, wt)
+    (jarvis / ".env").write_text("JARVIS_NODE_NAME=satira\n")
+    (jarvis / "sub").mkdir()
+    (jarvis / "sub" / ".env").write_text("SUB=1\n")
+    (wt / ".env").write_text("JARVIS_NODE_NAME=satira\n")
+    other = dev / "side_project" / "other"
+    other.mkdir(parents=True)
+    (other / ".env").write_text("OTHER=1\n")
+
+    monkeypatch.setattr(remote, "DEV", dev)
+    monkeypatch.setattr(remote, "HERE", jarvis)
+    sent = []
+
+    async def fake_call(host, method, path, payload=None, timeout=20.0):
+        sent.append((host, payload["rel"]))
+        return {"ok": True, "written": [".env"]}
+
+    monkeypatch.setattr(remote, "call_node", fake_call)
+    synced = asyncio.run(
+        remote.sync_env_files(
+            "namangan",
+            [
+                "side_project/projects/jarvis",
+                "side_project/projects/jarvis/sub",
+                "side_project/projects/jarvis-wt-1",
+                "side_project/other",
+            ],
+        )
+    )
+    assert sent == [("namangan", "side_project/other")]
+    assert synced == ["side_project/other/.env"]
+
+
+def test_worker_files_put_skips_jarvis_repo_and_refuses_tree(tmp_path, monkeypatch):
+    dev = tmp_path / "dev"
+    jarvis = dev / "side_project" / "projects" / "jarvis"
+    wt = dev / "side_project" / "projects" / "jarvis-wt-1"
+    _init_repo_with_worktree(jarvis, wt)
+    (jarvis / ".env").write_text("JARVIS_NODE_NAME=namangan\n")
+    (jarvis / "sub").mkdir()
+    (jarvis / "sub" / ".env").write_text("KEEP=1\n")
+
+    src = tmp_path / "from_madaniyat"
+    src.mkdir()
+    (src / ".env").write_text("JARVIS_NODE_NAME=madaniyat\n")
+    (src / "other.txt").write_text("overwrite\n")
+
+    monkeypatch.setattr(node_agent, "DEV", dev)
+    monkeypatch.setattr(node_agent, "HERE", jarvis)
+
+    env_b64 = filesync.pack_env(src)
+    for rel in ("side_project/projects/jarvis", "side_project/projects/jarvis/sub", "side_project/projects/jarvis-wt-1"):
+        res = node_agent.worker_files_put({"rel": rel, "mode": "env", "tar_b64": env_b64})
+        assert res == {"ok": True, "written": [], "skipped": "jarvis"}
+
+    assert (jarvis / ".env").read_text() == "JARVIS_NODE_NAME=namangan\n"
+    assert (jarvis / "sub" / ".env").read_text() == "KEEP=1\n"
+    assert not (wt / ".env").exists()
+
+    tree_res = node_agent.worker_files_put({"rel": "side_project/projects/jarvis", "mode": "tree", "tar_b64": filesync.pack_tree(src)})
+    assert tree_res["ok"] is False
+    assert (jarvis / "a.txt").read_text() == "hi\n"
+    assert not (jarvis / "other.txt").exists()
