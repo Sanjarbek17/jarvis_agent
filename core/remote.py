@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 
 from . import cluster, config, filesync, maclink
-from .config import DEV, PROJECTS, REMOTE_HOSTS, node_ssh_host, project_stopped, reload_projects, remote_hosts
+from .config import DEV, HERE, PROJECTS, REMOTE_HOSTS, node_ssh_host, project_stopped, reload_projects, remote_hosts
 from .paths import under_tests
 
 log = logging.getLogger("jarvis.remote")
@@ -187,6 +187,9 @@ async def sync_env_files(host: str, rel_folders: list[str]) -> list[str]:
     synced: list[str] = []
     for rel in rel_folders:
         local_dir = (DEV / rel).resolve()
+        if await asyncio.to_thread(filesync.is_same_repo, local_dir, HERE):
+            # Jarvis's own .env holds host-specific JARVIS_NODE_NAME / JARVIS_SESSION_NAME.
+            continue
         if not filesync.env_files(local_dir):
             continue
         try:
