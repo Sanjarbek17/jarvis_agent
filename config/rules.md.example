@@ -15,3 +15,11 @@
 ## Fix root causes, never workarounds
 - On any bug, find out why it really happens and fix it at its source. No temporary workarounds that only hide symptoms.
 - Every bug-fix report states the root cause in one plain sentence.
+
+## Never test on a live DB or in the live docker compose directory
+- Never run tests, migrations, seeds, resets, or `docker compose` test commands against a live
+  database or directly inside a live `docker compose` directory on any project.
+- Always test inside a separate isolated project folder/worktree with an isolated test database
+  (separate Compose project name, containers, volumes, ports, and test config; never pointing at
+  the live DB or live data directory). Clean up only your own test stack/folder afterwards.
+- Full checklist: `docs/WORKER_TEST_ISOLATION.md`.

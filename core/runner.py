@@ -26,9 +26,10 @@ from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis b
 from .board import Ticket
 from . import config
 from .config import (DEV, rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, never_do, NODE_NAME, POLL_SECONDS,
-                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, node_home, node_ram_gb, project_deploy_allowed,
-                     project_dirs, project_host, project_stopped, projects_version, reload_projects,
-                     remote_hosts, AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE, format_model_name)
+                     PROJECTS, REMOTE_HOSTS, SHOTS, STATE, TEST_ISOLATION_RULE, node_home, node_ram_gb,
+                     project_deploy_allowed, project_dirs, project_host, project_stopped, projects_version,
+                     reload_projects, remote_hosts, AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE,
+                     format_model_name)
 
 log = logging.getLogger("jarvis.runner")
 SESSIONS = STATE / "sessions.json"
@@ -776,6 +777,7 @@ Sanjar is away from the computer and won't approve anything, so work on your own
 - To send Sanjar a file (an APK, a PDF...), run:
   {HERE / ".venv/bin/python"} {HERE / "scripts/send_file.py"} <file> "<caption>"
 {serverdocs.PROMPT_NOTE}{_theater_preview_note(t)}
+{TEST_ISOLATION_RULE}
 - If you truly can't continue without a decision from Sanjar, stop and make the LAST line of
   your final message: {NEEDS_ME} <one short question>
 - NEEDS ME is only for a decision or something only Sanjar can give (a choice, a password, a code). Never

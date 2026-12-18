@@ -34,6 +34,7 @@ Not needed after editing config/projects.json: Jarvis reloads that by itself.
 
 ## Other rules
 - Standing rules from Sanjar are in config/rules.md (also put into every worker's prompt).
+- Isolated tests & DBs: never run tests or `docker compose` against a live DB or inside a live `docker compose` directory on any project; use an isolated folder/worktree and test DB ([docs/WORKER_TEST_ISOLATION.md](docs/WORKER_TEST_ISOLATION.md)).
 - Git: work on your own branch, then merge it into `dev` and push `dev` yourself (no asking).
   Never touch main unless this ticket was explicitly allowed to; Sanjar tests `dev`, then has it
   merged to main in one go. If you made a worktree for the ticket, remove it after the merge to
