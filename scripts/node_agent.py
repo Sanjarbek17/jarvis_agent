@@ -50,7 +50,7 @@ load_dotenv(HERE / ".env")
 
 from core import accounts, appserver, cluster, filesync, maclink, outbox, relay  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
-from scripts import host_service  # noqa: E402
+from scripts import host_service, theater_preview  # noqa: E402
 
 REMOTE_WORKERS = STATE / "remote_workers.json"
 
@@ -1203,6 +1203,17 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         items = await asyncio.to_thread(host_service.list_services)
         return JSONResponse({"ok": True, "node": runtime.node_name, "services": items})
 
+    async def theater_preview_route(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        data = await request.json()
+        try:
+            res = await asyncio.to_thread(theater_preview_action, data)
+            status_code = 200 if res.get("ok", True) else 400
+            return JSONResponse(res, status_code=status_code)
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=500)
+
     async def mac_poll(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
@@ -1321,6 +1332,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/services/start", services_start, methods=["POST"]),
             Route("/services/stop", services_stop, methods=["POST"]),
             Route("/services/list", services_list, methods=["GET"]),
+            Route("/theater/preview", theater_preview_route, methods=["POST"]),
             Route("/mac/poll", mac_poll, methods=["GET"]),
             Route("/mac/result", mac_result, methods=["POST"]),
             Route("/mac/call", mac_call, methods=["POST"]),
@@ -1333,6 +1345,28 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         ],
         lifespan=lifespan,
     )
+
+
+def theater_preview_action(data: dict) -> dict:
+    """Run Theater Tailscale preview start/status/stop on the host (outside snap confinement)."""
+    action = str(data.get("action") or "").strip().lower()
+    if action == "start":
+        bdir = Path(str(data["backend_dir"])) if data.get("backend_dir") else None
+        fdir = Path(str(data["frontend_dir"])) if data.get("frontend_dir") else None
+        return theater_preview.start_preview(
+            backend_dir=bdir,
+            frontend_dir=fdir,
+            backend_port=data.get("backend_port"),
+            frontend_port=data.get("frontend_port"),
+            bind_ip=data.get("bind_ip"),
+            rebuild=bool(data.get("rebuild", False)),
+            seed=True if data.get("seed") is None else bool(data.get("seed")),
+        )
+    if action == "status":
+        return theater_preview.status_preview()
+    if action == "stop":
+        return theater_preview.stop_preview(remove_volume=bool(data.get("remove_volume", False)))
+    return {"ok": False, "error": f"unknown theater preview action: {action}"}
 
 
 async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
@@ -1392,6 +1426,8 @@ async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
         return await asyncio.to_thread(host_service.stop_service, str(data.get("slug") or ""), remove=bool(data.get("remove", False)))
     if p == "/services/list" and method == "GET":
         return {"ok": True, "node": NODE_NAME, "services": await asyncio.to_thread(host_service.list_services)}
+    if p == "/theater/preview" and method == "POST":
+        return await asyncio.to_thread(theater_preview_action, data)
     return {"ok": False, "error": f"unsupported rpc: {method} {p}"}
 
 
