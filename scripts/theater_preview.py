@@ -54,6 +54,10 @@ RESERVED_PORTS = frozenset({3000, 5232, 8227, 8228, 8780, 8790, 8880})
 
 DEFAULT_BACKEND_DIR = DEV / "backend" / "madaniyat_backend"
 DEFAULT_FRONTEND_DIR = DEV / "frontend" / "Design system pills"
+DEFAULT_REPO_URLS = {
+    "backend": "https://github.com/bhgroupai/madaniyat_backend.git",
+    "frontend": "https://github.com/bhgroupai/madaniyat-portal.git",
+}
 
 
 def _read_state() -> dict:
@@ -72,15 +76,31 @@ def _write_state(data: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
-def _run(cmd: list[str], cwd: Path | None = None, timeout: float = 120.0, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd else None,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=check,
-    )
+def _run(
+    cmd: list[str],
+    cwd: Path | None = None,
+    timeout: float = 120.0,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
+    kwargs: dict = {
+        "cwd": str(cwd) if cwd else None,
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+        "check": check,
+    }
+    if env is not None:
+        kwargs["env"] = env
+    return subprocess.run(cmd, **kwargs)
+
+
+def _git_auth_env() -> dict[str, str] | None:
+    try:
+        from core import gitsync
+        return gitsync._git_env()
+    except Exception:
+        return None
 
 
 def detect_tailscale_ip() -> str:
@@ -180,13 +200,35 @@ def _git_branch(repo: Path) -> str:
     return ""
 
 
+def _resolve_target_sha(repo_dir: Path, target_ref: str) -> str:
+    """Resolve `target_ref` across local branch, `origin/<target_ref>`, or general ref (newest if both exist)."""
+    local_r = _run(["git", "-C", str(repo_dir), "rev-parse", "--verify", f"refs/heads/{target_ref}"], timeout=5.0, check=False)
+    remote_r = _run(["git", "-C", str(repo_dir), "rev-parse", "--verify", f"refs/remotes/origin/{target_ref}"], timeout=5.0, check=False)
+    local_sha = local_r.stdout.strip() if local_r.returncode == 0 else ""
+    remote_sha = remote_r.stdout.strip() if remote_r.returncode == 0 else ""
+    if local_sha and remote_sha:
+        if local_sha == remote_sha:
+            return local_sha
+        anc = _run(
+            ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", local_sha, remote_sha],
+            timeout=5.0,
+            check=False,
+        )
+        return remote_sha if anc.returncode == 0 else local_sha
+    if local_sha or remote_sha:
+        return local_sha or remote_sha
+    direct = _run(["git", "-C", str(repo_dir), "rev-parse", "--verify", target_ref], timeout=5.0, check=False)
+    return direct.stdout.strip() if direct.returncode == 0 else ""
+
+
 def _resolve_preview_checkout(repo_dir: Path, slot: str, target_ref: str = "dev") -> tuple[Path, str]:
     """Return `(checkout_dir, branch_label)` for previewing `target_ref` without disturbing production checkouts.
 
     On theatre servers `backend/madaniyat_backend` runs production from a detached release tag (e.g.
-    `v2026.12.25`) with a production `.env`. Using a detached worktree of `dev` keeps the preview on the
-    merged `dev` code and prevents `.env` from leaking into the preview container, unless `repo_dir` has
-    uncommitted tracked changes (explicitly testing local edits).
+    `v2026.12.25`) with a production `.env` and often has `origin/dev` without a local `dev` branch.
+    Using a detached worktree of `dev` / `origin/dev` keeps the preview on the merged `dev` code and
+    prevents `.env` from leaking into the preview container, unless `repo_dir` has uncommitted tracked
+    changes (explicitly testing local edits).
     """
     if not (repo_dir / ".git").exists():
         return repo_dir, _git_branch(repo_dir)
@@ -195,10 +237,18 @@ def _resolve_preview_checkout(repo_dir: Path, slot: str, target_ref: str = "dev"
     if dirty.returncode == 0 and dirty.stdout.strip():
         return repo_dir, _git_branch(repo_dir)
 
-    dev_r = _run(["git", "-C", str(repo_dir), "rev-parse", "--verify", target_ref], timeout=5.0, check=False)
-    if dev_r.returncode != 0 or not dev_r.stdout.strip():
+    origin_r = _run(["git", "-C", str(repo_dir), "remote", "get-url", "origin"], timeout=5.0, check=False)
+    if origin_r.returncode == 0 and origin_r.stdout.strip():
+        _run(
+            ["git", "-C", str(repo_dir), "fetch", "--prune", "origin"],
+            timeout=20.0,
+            check=False,
+            env=_git_auth_env(),
+        )
+
+    dev_sha = _resolve_target_sha(repo_dir, target_ref)
+    if not dev_sha:
         return repo_dir, _git_branch(repo_dir)
-    dev_sha = dev_r.stdout.strip()
 
     head_r = _run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], timeout=5.0, check=False)
     head_sha = head_r.stdout.strip() if head_r.returncode == 0 else ""
@@ -350,12 +400,15 @@ def _stop_backend(remove_volume: bool = False) -> None:
 
 
 def _ensure_node_modules(frontend_dir: Path) -> None:
-    express_dir = frontend_dir / "node_modules" / "express"
+    nm_path = frontend_dir / "node_modules"
+    express_dir = nm_path / "express"
     lock_file = frontend_dir / "package-lock.json"
-    installed_lock = frontend_dir / "node_modules" / ".package-lock.json"
+    installed_lock = nm_path / ".package-lock.json"
     stale = lock_file.is_file() and (not installed_lock.is_file() or lock_file.stat().st_mtime > installed_lock.stat().st_mtime)
     if express_dir.is_dir() and not stale:
         return
+    if nm_path.is_symlink():
+        nm_path.unlink()
     if shutil.which("npm"):
         _run(["npm", "ci", "--omit=dev"], cwd=frontend_dir, timeout=180.0)
     else:
@@ -403,24 +456,40 @@ def _start_frontend(frontend_dir: Path, bind_ip: str, frontend_port: int, backen
         return "systemd"
 
     _run(["docker", "rm", "-f", FRONTEND_CONTAINER], timeout=15.0, check=False)
-    _run(
-        [
-            "docker", "run", "-d",
-            "--name", FRONTEND_CONTAINER,
+    docker_cmd = [
+        "docker", "run", "-d",
+        "--name", FRONTEND_CONTAINER,
+        "--restart", "unless-stopped",
+    ]
+    if sys.platform == "darwin":
+        docker_cmd += [
+            "-p", f"{bind_ip}:{frontend_port}:{frontend_port}",
+            "-e", "HOST=0.0.0.0",
+            "-e", "BACKEND_HOST=host.docker.internal",
+        ]
+    else:
+        docker_cmd += [
             "--network", "host",
-            "--restart", "unless-stopped",
-            "-v", f"{frontend_dir}:/portal:ro",
-            "-w", "/portal",
-            "-e", "NODE_ENV=production",
             "-e", f"HOST={bind_ip}",
-            "-e", f"PORT={frontend_port}",
             "-e", "BACKEND_HOST=127.0.0.1",
-            "-e", f"BACKEND_PORT={backend_port}",
-            "node:22-alpine",
-            "node", "server.js",
-        ],
-        timeout=60.0,
-    )
+        ]
+    docker_cmd += [
+        "-v", f"{frontend_dir}:/portal:ro",
+    ]
+    nm_path = frontend_dir / "node_modules"
+    if nm_path.is_symlink():
+        nm_target = nm_path.resolve()
+        if nm_target.is_dir():
+            docker_cmd += ["-v", f"{nm_target}:/portal/node_modules:ro"]
+    docker_cmd += [
+        "-w", "/portal",
+        "-e", "NODE_ENV=production",
+        "-e", f"PORT={frontend_port}",
+        "-e", f"BACKEND_PORT={backend_port}",
+        "node:22-alpine",
+        "node", "server.js",
+    ]
+    _run(docker_cmd, timeout=60.0)
     return "docker"
 
 
@@ -474,6 +543,31 @@ def _seed_if_empty(state: dict, seed: bool) -> bool:
     return True
 
 
+def _resolve_repo_dir(explicit: Path | None, default_dir: Path, slot: str, label: str) -> Path:
+    if explicit is not None:
+        p = explicit.expanduser().resolve()
+        if not p.is_dir():
+            raise FileNotFoundError(f"{label} directory not found: {p}")
+        return p
+    if default_dir.is_dir():
+        return default_dir.resolve()
+    repo_url = DEFAULT_REPO_URLS.get(slot)
+    if repo_url:
+        default_dir.parent.mkdir(parents=True, exist_ok=True)
+        r = _run(
+            ["git", "clone", repo_url, str(default_dir)],
+            timeout=240.0,
+            check=False,
+            env=_git_auth_env(),
+        )
+        if r.returncode == 0 and default_dir.is_dir():
+            return default_dir.resolve()
+        raise FileNotFoundError(
+            f"{label} directory not found: {default_dir} (auto-clone failed: {(r.stderr or r.stdout).strip()[:240]})"
+        )
+    raise FileNotFoundError(f"{label} directory not found: {default_dir}")
+
+
 def start_preview(
     backend_dir: Path | None = None,
     frontend_dir: Path | None = None,
@@ -483,12 +577,8 @@ def start_preview(
     rebuild: bool = False,
     seed: bool = True,
 ) -> dict:
-    bdir = (backend_dir or DEFAULT_BACKEND_DIR).expanduser().resolve()
-    fdir = (frontend_dir or DEFAULT_FRONTEND_DIR).expanduser().resolve()
-    if not bdir.is_dir():
-        raise FileNotFoundError(f"Backend directory not found: {bdir}")
-    if not fdir.is_dir():
-        raise FileNotFoundError(f"Frontend directory not found: {fdir}")
+    bdir = _resolve_repo_dir(backend_dir, DEFAULT_BACKEND_DIR, "backend", "Backend")
+    fdir = _resolve_repo_dir(frontend_dir, DEFAULT_FRONTEND_DIR, "frontend", "Frontend")
 
     preview_bdir, b_branch = _resolve_preview_checkout(bdir, "backend")
     preview_fdir, f_branch = _resolve_preview_checkout(fdir, "frontend")
@@ -622,6 +712,33 @@ def stop_preview(remove_volume: bool = False) -> dict:
     return {"ok": True, "stopped": True, "removed_volume": remove_volume, "node": NODE_NAME}
 
 
+def _via_local_node_agent(action: str, payload: dict | None = None) -> dict | None:
+    """When running inside a confined snap (no `docker` binary), delegate to local node_agent."""
+    port = os.environ.get("JARVIS_NODE_PORT", "8780")
+    token = os.environ.get("JARVIS_CLUSTER_TOKEN", "").strip()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    body = json.dumps({"action": action, **(payload or {})}).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/theater/preview",
+        data=body,
+        headers=headers,
+        method="POST",
+    )
+    timeout = 620.0 if action == "start" else 30.0
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        if e.code == 404:
+            return None
+        raise RuntimeError(f"node_agent /theater/preview failed ({e.code}): {raw[:300]}") from e
+    except OSError:
+        return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="action", required=True)
@@ -641,6 +758,25 @@ def main() -> int:
     sub.add_parser("status", help="Show Theater Tailscale preview status and health")
 
     args = ap.parse_args()
+    if not shutil.which("docker"):
+        payload: dict = {}
+        if args.action == "start":
+            payload = {
+                "backend_dir": str(args.backend_dir) if args.backend_dir else None,
+                "frontend_dir": str(args.frontend_dir) if args.frontend_dir else None,
+                "backend_port": args.backend_port,
+                "frontend_port": args.frontend_port,
+                "bind_ip": args.bind,
+                "rebuild": args.rebuild,
+                "seed": not args.no_seed,
+            }
+        elif args.action == "stop":
+            payload = {"remove_volume": args.remove_volume}
+        delegated = _via_local_node_agent(args.action, payload)
+        if delegated is not None:
+            print(json.dumps(delegated, indent=2))
+            return 0 if delegated.get("ok", True) else 1
+
     if args.action == "start":
         res = start_preview(
             backend_dir=args.backend_dir,

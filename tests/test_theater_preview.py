@@ -150,3 +150,146 @@ def test_resolve_preview_checkout_uses_dev_worktree_when_repo_is_on_release_tag(
     (repo / "app.txt").write_text("dirty-local-edit\n")
     dirty_resolved, _ = theater_preview._resolve_preview_checkout(repo, "backend")
     assert dirty_resolved == repo
+
+
+def test_resolve_preview_checkout_uses_origin_dev_when_local_dev_missing_or_behind(tmp_path, monkeypatch):
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-b", "dev", str(origin)], check=True, capture_output=True)
+
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", str(origin), str(seed)], check=True, capture_output=True)
+    sgit = lambda *args: subprocess.run(["git", "-C", str(seed), *args], check=True, capture_output=True, text=True)
+    sgit("config", "user.name", "Test")
+    sgit("config", "user.email", "test@example.com")
+    (seed / "app.txt").write_text("v1\n")
+    sgit("add", "app.txt")
+    sgit("commit", "-m", "v1")
+    sgit("tag", "v1.0")
+    sgit("push", "-u", "origin", "dev", "--tags")
+
+    server_repo = tmp_path / "madaniyat_backend"
+    subprocess.run(["git", "clone", str(origin), str(server_repo)], check=True, capture_output=True)
+    rgit = lambda *args: subprocess.run(["git", "-C", str(server_repo), *args], check=True, capture_output=True, text=True)
+    rgit("checkout", "-q", "v1.0")
+    rgit("branch", "-D", "dev")  # simulate theatre server with only origin/dev, no local dev branch
+
+    # Push a newer commit to origin/dev
+    (seed / "app.txt").write_text("v2-origin-dev\n")
+    sgit("add", "app.txt")
+    sgit("commit", "-m", "v2")
+    sgit("push", "origin", "dev")
+
+    wt_root = tmp_path / "worktrees"
+    monkeypatch.setattr(theater_preview, "PREVIEW_WORKTREES_DIR", wt_root)
+
+    resolved, branch = theater_preview._resolve_preview_checkout(server_repo, "backend")
+    assert branch == "dev"
+    assert resolved == wt_root / "backend"
+    assert (resolved / "app.txt").read_text() == "v2-origin-dev\n"
+    assert (server_repo / "app.txt").read_text() == "v1\n"
+
+
+def test_docker_frontend_mounts_symlinked_node_modules_and_unlinks_when_stale(tmp_path, monkeypatch):
+    real_nm = tmp_path / "shared_nm"
+    (real_nm / "express").mkdir(parents=True)
+    (real_nm / ".package-lock.json").write_text("{}")
+
+    fdir = tmp_path / "portal_wt"
+    fdir.mkdir()
+    (fdir / "package-lock.json").write_text("{}")
+    (fdir / "server.js").write_text("// stub\n")
+    (fdir / "node_modules").symlink_to(real_nm)
+
+    # Make shared_nm look fresh relative to package-lock.json
+    import os
+    lock_mtime = (fdir / "package-lock.json").stat().st_mtime
+    os.utime(real_nm / ".package-lock.json", (lock_mtime + 10, lock_mtime + 10))
+
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(theater_preview, "_run", fake_run)
+    monkeypatch.setattr(theater_preview.shutil, "which", lambda name: None)
+
+    mode = theater_preview._start_frontend(fdir, "100.64.0.9", 8428, 8427)
+    assert mode == "docker"
+    run_cmd = next(c for c in calls if c[:3] == ["docker", "run", "-d"])
+    assert f"{real_nm.resolve()}:/portal/node_modules:ro" in run_cmd
+
+    # Now make package-lock.json newer than installed_lock -> symlink must be unlinked before npm ci
+    os.utime(fdir / "package-lock.json", (lock_mtime + 50, lock_mtime + 50))
+    npm_calls = []
+
+    def fake_npm_run(cmd, **kw):
+        npm_calls.append(cmd)
+        assert not (fdir / "node_modules").is_symlink()
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(theater_preview, "_run", fake_npm_run)
+    monkeypatch.setattr(theater_preview.shutil, "which", lambda name: "/usr/bin/npm" if name == "npm" else None)
+    theater_preview._ensure_node_modules(fdir)
+    assert ["npm", "ci", "--omit=dev"] in npm_calls
+
+
+def test_resolve_repo_dir_clones_default_when_missing_and_rejects_explicit_missing(tmp_path, monkeypatch):
+    missing_explicit = tmp_path / "explicit_missing"
+    try:
+        theater_preview._resolve_repo_dir(missing_explicit, tmp_path / "default_fe", "frontend", "Frontend")
+        assert False, "expected FileNotFoundError"
+    except FileNotFoundError:
+        pass
+
+    default_fe = tmp_path / "Design system pills"
+    cloned = []
+
+    def fake_run(cmd, **kw):
+        cloned.append(cmd)
+        if cmd[:2] == ["git", "clone"]:
+            default_fe.mkdir(parents=True, exist_ok=True)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(theater_preview, "_run", fake_run)
+    got = theater_preview._resolve_repo_dir(None, default_fe, "frontend", "Frontend")
+    assert got == default_fe.resolve()
+    assert cloned and cloned[0][2] == theater_preview.DEFAULT_REPO_URLS["frontend"]
+
+
+def test_main_delegates_to_node_agent_when_docker_unavailable(monkeypatch, capsys):
+    monkeypatch.setattr(theater_preview.shutil, "which", lambda name: None)
+    monkeypatch.setattr(
+        theater_preview,
+        "_via_local_node_agent",
+        lambda action, payload=None: {"ok": True, "url": "http://100.64.0.9:8428", "action": action},
+    )
+    monkeypatch.setattr("sys.argv", ["theater_preview.py", "status"])
+    assert theater_preview.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["url"] == "http://100.64.0.9:8428"
+
+
+def test_node_agent_theater_preview_route_auth_and_dispatch(monkeypatch):
+    from starlette.testclient import TestClient
+    from scripts import node_agent
+    from core import cluster
+
+    monkeypatch.setattr(cluster, "verify_bearer", lambda auth: auth == "Bearer secret-tok")
+    monkeypatch.setattr(node_agent.theater_preview, "status_preview", lambda: {"ok": True, "running": True, "url": "http://100.64.0.5:8428"})
+
+    class StubOps:
+        node_name = "satira"
+        started_at = 0.0
+        def is_jarvis_running(self): return False
+        def has_session(self): return True
+        def now(self): return 100.0
+
+    client = TestClient(node_agent.build_app(StubOps()))
+    unauth = client.post("/theater/preview", json={"action": "status"})
+    assert unauth.status_code == 401
+
+    ok = client.post("/theater/preview", json={"action": "status"}, headers={"Authorization": "Bearer secret-tok"})
+    assert ok.status_code == 200
+    assert ok.json()["url"] == "http://100.64.0.5:8428"
