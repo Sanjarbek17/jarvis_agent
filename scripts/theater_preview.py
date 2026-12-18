@@ -412,9 +412,12 @@ def _ensure_node_modules(frontend_dir: Path) -> None:
     if shutil.which("npm"):
         _run(["npm", "ci", "--omit=dev"], cwd=frontend_dir, timeout=180.0)
     else:
+        user_flags = ["-u", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
         _run(
             [
                 "docker", "run", "--rm", "-m", "256m",
+                *user_flags,
+                "-e", "HOME=/tmp",
                 "-v", f"{frontend_dir}:/portal", "-w", "/portal",
                 "node:22-alpine", "npm", "ci", "--omit=dev",
             ],
