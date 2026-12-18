@@ -10,6 +10,7 @@ import fnmatch
 import io
 import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
@@ -21,6 +22,24 @@ MAX_BYTES = 64 * 1024 * 1024
 
 def excluded(name: str) -> bool:
     return any(fnmatch.fnmatch(name, pat) for pat in EXCLUDES)
+
+
+def is_same_repo(path: Path, root: Path) -> bool:
+    """True when `path` is `root`, inside `root`, or a git worktree sharing `root`'s git common dir."""
+    p = path.resolve()
+    r = root.resolve()
+    if p == r or r in p.parents:
+        return True
+    if not p.exists() or not r.exists():
+        return False
+    try:
+        ra = subprocess.run(["git", "-C", str(p), "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=10)
+        rb = subprocess.run(["git", "-C", str(r), "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=10)
+    except Exception:
+        return False
+    if ra.returncode == 0 and rb.returncode == 0 and ra.stdout.strip() and rb.stdout.strip():
+        return (p / ra.stdout.strip()).resolve() == (r / rb.stdout.strip()).resolve()
+    return False
 
 
 def env_files(root: Path) -> list[Path]:

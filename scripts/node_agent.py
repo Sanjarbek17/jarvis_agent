@@ -521,11 +521,13 @@ def worker_files_put(data: dict) -> dict:
         target = _safe_dev_path(str(data.get("rel") or ""))
         if target == DEV.resolve():
             raise ValueError("refusing to write ~/dev itself")
+        if filesync.is_same_repo(target, HERE):
+            # Jarvis's own .env holds host-specific JARVIS_NODE_NAME / JARVIS_SESSION_NAME.
+            if (data.get("mode") or "env") == "tree":
+                raise ValueError("refusing to overwrite Jarvis's own repo")
+            return {"ok": True, "written": [], "skipped": "jarvis"}
         if (data.get("mode") or "env") == "tree":
             return {"ok": True, "files": filesync.mirror_tree(target, str(data.get("tar_b64") or ""))}
-        if target == HERE.resolve() or gitsync._is_same_git_repo(target, HERE):
-            # Jarvis's own .env holds host-specific JARVIS_NODE_NAME / JARVIS_SESSION_NAME.
-            return {"ok": True, "written": [], "skipped": "self"}
         return {"ok": True, "written": filesync.unpack_env(target, str(data.get("tar_b64") or ""))}
     except Exception as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
