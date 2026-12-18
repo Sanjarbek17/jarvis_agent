@@ -693,17 +693,44 @@ def _remote_hosts() -> tuple[str, ...]:
     return REMOTE_HOSTS if REMOTE_HOSTS != config.REMOTE_HOSTS else remote_hosts()
 
 
+def _theater_preview_note(t: Ticket) -> str:
+    """Theater tickets must run an isolated Tailscale local preview before any production deploy."""
+    if t.project != "Theater":
+        return ""
+    return (
+        "\n- Theater preview before deploy: NEVER deploy Theater changes to production (`hetzner-small`,\n"
+        "  `madaniyat.bhgroup.uz`, or theatre servers via `deploy/release.sh`) unless Sanjar explicitly\n"
+        "  granted deploy permission for this ticket. After finishing your changes, passing tests, and\n"
+        "  merging into `dev` (in `backend/madaniyat_backend` and/or `frontend/Design system pills`), start\n"
+        "  or update the local Tailscale preview of BOTH the updated backend and updated frontend on\n"
+        f"  whichever server runs this ticket: `{HERE / '.venv/bin/python'} {HERE / 'scripts/theater_preview.py'} start`.\n"
+        "  Wait for it to report healthy, verify the frontend `/api/v1/health-check/` proxy works, and\n"
+        "  include the `http://<tailscale-ip>:<port>` preview URL (plus the preview login from its output)\n"
+        "  in your completion summary so Sanjar can test over Tailscale before approving production deploy."
+    )
+
+
 def _remote_worker_note(t: Ticket, target_host: str) -> str:
     remote_root = str(HERE) if target_host == NODE_NAME else f"{node_home(target_host)}/dev/side_project/projects/jarvis"
     remote_shots = f"{remote_root}/var/shots/{t.ref}"
     ram_gb = node_ram_gb(target_host)
+    if t.project == "Theater":
+        preview_line = (
+            f"- For Theater previews on `{target_host}`, do NOT expose a public `sanjarbek17.uz` domain or deploy to production; "
+            f"run `{remote_root}/.venv/bin/python {remote_root}/scripts/theater_preview.py start` after merging into `dev` "
+            "and report its `http://<tailscale-ip>:<port>` preview URL and health status."
+        )
+    else:
+        preview_line = (
+            f"- If you build or run a web app, frontend preview, or backend API that Sanjar should inspect live or keep hosted continuously on `{target_host}`:\n"
+            f'  start or update it with `{remote_root}/.venv/bin/python {remote_root}/scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" --health <path> --project "{t.project}"` (use `--preview` for temporary previews; picks an isolated port in `8900-8999`, sets up systemd user unit + nginx on `https://<slug>.sanjarbek17.uz`), test its health locally, and report the live `https://<slug>.sanjarbek17.uz` URL + health status in your summary so Sanjar can keep or stop it.'
+        )
     return f"""
 
 REMOTE SERVER ENVIRONMENT ({target_host.upper()}):
 - You are executing directly on the **{target_host.upper()} Ubuntu build server** ({ram_gb} GB RAM; Python 3.12 + uv, GitHub `dev` access, and installed build tools available — run heavy builds directly without Mac `heavy.py`).
 - Synced from GitHub `dev` branch; after testing, merge your ticket branch into `dev` and run `git push origin dev`.
-- If you build or run a web app, frontend preview, or backend API that Sanjar should inspect live or keep hosted continuously on `{target_host}`:
-  start or update it with `{remote_root}/.venv/bin/python {remote_root}/scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" --health <path> --project "{t.project}"` (use `--preview` for temporary previews; picks an isolated port in `8900-8999`, sets up systemd user unit + nginx on `https://<slug>.sanjarbek17.uz`), test its health locally, and report the live `https://<slug>.sanjarbek17.uz` URL + health status in your summary so Sanjar can keep or stop it.
+{preview_line}
 - Save visual screenshots (headless Chrome/Playwright PNGs) in `{remote_shots}/` so Jarvis downloads and forwards them to Sanjar.
 - Never hand off this ticket (or add a follow-up with `--host mac`) to Sanjar's Mac: server project tickets must stay on
   `{target_host}`. If something needed on the server is unreachable or missing (SSH, credentials, or a Mac-only step),
@@ -748,7 +775,7 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   memory says to put files there, skip that step and mention it in your summary.
 - To send Sanjar a file (an APK, a PDF...), run:
   {HERE / ".venv/bin/python"} {HERE / "scripts/send_file.py"} <file> "<caption>"
-{serverdocs.PROMPT_NOTE}
+{serverdocs.PROMPT_NOTE}{_theater_preview_note(t)}
 - If you truly can't continue without a decision from Sanjar, stop and make the LAST line of
   your final message: {NEEDS_ME} <one short question>
 - NEEDS ME is only for a decision or something only Sanjar can give (a choice, a password, a code). Never

@@ -154,3 +154,23 @@ def test_autoanswer_prompt_allows_deploy_only_when_permitted(tmp_path, monkeypat
         assert "Never allow spending money, deploying to production, pushing to main" in prompts[1]
     finally:
         _restore_projects(saved)
+
+
+def test_theater_worker_prompt_requires_tailscale_preview_not_public_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(grants, "GRANTS", tmp_path / "grants.json")
+    saved = _use_temp_projects(monkeypatch, tmp_path, {
+        "Theater": {"about": "hall", "folders": ["backend/madaniyat_backend", "frontend/Design system pills"], "host": "namangan"},
+    })
+    try:
+        t = Ticket(page_id="local:9", ref="th99", project="Theater", title="Update portal chart", status="", jarvis="", note="", sprint="", url="")
+        prompt = runner._worker_prompt(t, runner.SHOTS)
+        assert "deploy to production servers" in prompt
+        assert "theater_preview.py start" in prompt
+        assert "http://<tailscale-ip>:<port>" in prompt
+
+        remote_note = runner._remote_worker_note(t, "satira")
+        assert "theater_preview.py start" in remote_note
+        assert "host_service.py" not in remote_note
+        assert "https://<slug>.sanjarbek17.uz" not in remote_note
+    finally:
+        _restore_projects(saved)
