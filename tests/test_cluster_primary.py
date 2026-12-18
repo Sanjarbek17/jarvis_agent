@@ -289,3 +289,109 @@ def test_primary_waits_for_failback_stabilization_before_reclaiming(tmp_path, mo
     assert asyncio.run(node_agent.supervisor_tick(ops)) == "promoted"
     assert running["namangan"] is True
     assert yielded == [URLS["andijon"]]
+
+
+def test_primary_resets_failback_timer_when_internet_drops_even_with_stale_peers(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_CLUSTER_NODES", "satira,madaniyat,namangan,andijon")
+    monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+    urls = {"satira": "http://satira.test", "madaniyat": "http://madaniyat.test"}
+    monkeypatch.setattr(cluster, "node_urls", lambda: dict(urls))
+    monkeypatch.setattr(node_agent, "FAILBACK_DELAY", 300)
+    _patch_cluster_dirs(monkeypatch, tmp_path / "sat", "satira")
+
+    clock, running = {"t": 1000.0}, {"satira": False}
+    inet = {"up": True}
+    peer = {"st": {"jarvis_running": True, "active_holder": "madaniyat"}}
+
+    async def check_inet():
+        return inet["up"]
+
+    ops = _ops("satira", clock, running, fetch_peer_status=AsyncMock(side_effect=lambda u: peer["st"]))
+    ops.check_internet = check_inet
+
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "failback-stabilizing"
+    clock["t"] += 150
+    inet["up"] = False
+    peer["st"] = None
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "no-internet"
+    assert cluster.load_lease()["failback_since"] == 0.0
+
+    inet["up"] = True
+    peer["st"] = {"jarvis_running": True, "active_holder": "madaniyat"}
+    clock["t"] += 200
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "failback-stabilizing"
+    peer["st"] = None
+    clock["t"] += 50
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "failback-stabilizing"
+    assert not running["satira"]
+
+
+def test_stale_reclaim_at_cleared_on_non_primary_and_expired(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_CLUSTER_NODES", "satira,madaniyat,namangan,andijon")
+    monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
+    urls = {
+        "satira": "http://satira.test",
+        "madaniyat": "http://madaniyat.test",
+        "namangan": "http://namangan.test",
+        "andijon": "http://andijon.test",
+    }
+    monkeypatch.setattr(cluster, "node_urls", lambda: dict(urls))
+    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))
+    _, state_dir, _ = _patch_cluster_dirs(monkeypatch, tmp_path / "nam", "namangan")
+    monkeypatch.setattr(node_agent, "STATE", state_dir)
+
+    lease = cluster.default_lease()
+    lease["reclaim_at"] = 100.0
+    cluster.save_lease(lease)
+
+    clock, running = {"t": 1000.0}, {"namangan": False}
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(node_agent.build_app(_ops("namangan", clock, running))) as client:
+        hb = client.post("/cluster/heartbeat", json={"holder": "andijon", "tier": 4}, headers=headers).json()
+        assert hb["need_yield"] is False and "reclaim" not in hb
+        assert cluster.load_lease()["reclaim_at"] == 0.0
+
+    _patch_cluster_dirs(monkeypatch, tmp_path / "sat", "satira")
+    monkeypatch.setattr(node_agent, "STATE", tmp_path / "sat" / "var" / "state")
+    lease = cluster.default_lease()
+    lease["reclaim_at"] = 100.0
+    cluster.save_lease(lease)
+    with TestClient(node_agent.build_app(_ops("satira", clock, {"satira": False}))) as client:
+        hb = client.post("/cluster/heartbeat", json={"holder": "madaniyat", "tier": 2}, headers=headers).json()
+        assert hb["need_yield"] is False and "reclaim" not in hb
+        assert cluster.load_lease()["reclaim_at"] == 0.0
+
+
+def test_primary_without_session_clears_reclaim_and_never_reclaims(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_CLUSTER_NODES", "satira,madaniyat,namangan,andijon")
+    monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
+    urls = {"satira": "http://satira.test", "madaniyat": "http://madaniyat.test"}
+    monkeypatch.setattr(cluster, "node_urls", lambda: dict(urls))
+    _, state_dir, _ = _patch_cluster_dirs(monkeypatch, tmp_path / "sat", "satira")
+    monkeypatch.setattr(node_agent, "STATE", state_dir)
+
+    clock, running = {"t": 1000.0}, {"satira": False}
+    lease = cluster.default_lease()
+    lease["active_holder"] = "mac"
+    lease["last_seen"]["mac"] = 990.0
+    lease["reclaim_at"] = 995.0
+    lease["failback_since"] = 950.0
+    cluster.save_lease(lease)
+
+    ops = _ops("satira", clock, running, fetch_peer_status=AsyncMock(return_value=None))
+    ops.has_session = lambda: False
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "missing-session"
+    saved = cluster.load_lease()
+    assert saved["reclaim_at"] == 0.0 and saved["failback_since"] == 0.0
+
+    # Even if reclaim_at were set, /cluster/heartbeat refuses reclaim without a session
+    saved["reclaim_at"] = 995.0
+    cluster.save_lease(saved)
+    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))
+    with TestClient(node_agent.build_app(ops)) as client:
+        hb = client.post("/cluster/heartbeat", json={"holder": "madaniyat", "tier": 2},
+                         headers={"Authorization": "Bearer tok"}).json()
+        assert hb["need_yield"] is False and "reclaim" not in hb
+        assert cluster.load_lease()["reclaim_at"] == 0.0

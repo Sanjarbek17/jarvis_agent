@@ -566,3 +566,159 @@ def test_node_agent_ask_timeout_returns_clean_error(monkeypatch):
         assert proc.killed is True
 
     asyncio.run(_run())
+
+
+def test_heartbeat_loop_ignores_reclaim_from_lower_tier_peer(tmp_path, monkeypatch):
+    async def _run():
+        monkeypatch.setenv("JARVIS_CLUSTER_NODES", "satira,madaniyat,namangan,andijon")
+        monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+        monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+        monkeypatch.setattr(cluster, "node_urls", lambda: {
+            "satira": "http://satira.test",
+            "madaniyat": "http://madaniyat.test",
+            "namangan": "http://namangan.test",
+        })
+        monkeypatch.setattr(cluster, "HEARTBEAT_EVERY", 0)
+        monkeypatch.setattr(cluster, "SLEEP_CHECK_EVERY", 0.01)
+        monkeypatch.setattr(cluster, "_state_sync_loop", AsyncMock())
+        monkeypatch.setattr(cluster, "_file_sync_loop", AsyncMock())
+        _patch_cluster_dirs(monkeypatch, tmp_path / "mad", "madaniyat")
+
+        calls = []
+        hb_count = 0
+
+        async def fake_push(client, base_url, blob, seq, state_ts, sync_files=False):
+            nonlocal hb_count
+            calls.append(base_url)
+            if base_url == "http://namangan.test":
+                hb_count += 1
+                if hb_count >= 2:
+                    raise asyncio.CancelledError()
+                # Bogus reclaim from a lower-priority peer (tier 3 > tier 2) must be ignored
+                return {"ok": True, "need_yield": True, "reclaim": True, "active_holder": "satira"}
+            return {"ok": True, "need_yield": False}
+
+        monkeypatch.setattr(cluster, "push_heartbeat_and_state", fake_push)
+        lost = []
+
+        async def on_lost(why: str):
+            lost.append(why)
+
+        try:
+            await cluster.heartbeat_loop(on_lost)
+        except asyncio.CancelledError:
+            pass
+
+        assert lost == []
+        assert "http://namangan.test" in calls
+
+    asyncio.run(_run())
+
+
+def test_hand_back_sets_yield_until_cooldown(tmp_path, monkeypatch):
+    async def _run():
+        monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+        monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+        monkeypatch.setattr(cluster, "node_urls", lambda: {
+            "satira": "http://satira.test",
+            "madaniyat": "http://madaniyat.test",
+        })
+        _, state_dir, _ = _patch_cluster_dirs(monkeypatch, tmp_path / "mad", "madaniyat")
+        (state_dir / "note.txt").write_text("from-mad")
+        cluster.save_lease({**cluster.default_lease(), "active_holder": "madaniyat"})
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path == "/cluster/files/manifest":
+                return httpx.Response(200, json={"files": {}})
+            return httpx.Response(200, json={"ok": True, "need_yield": False})
+
+        before = time.time()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            ok = await cluster.hand_back(c, "satira", "http://satira.test", seq=10)
+        assert ok is True
+        lease = cluster.load_lease()
+        assert lease["yield_until"] >= before + cluster.YIELD_HOLD - 1
+        assert lease["active_holder"] == "satira"
+
+    asyncio.run(_run())
+
+
+def test_check_internet_requires_dns_resolution(monkeypatch):
+    async def _run():
+        hosts_tried = []
+
+        async def fake_open(host, port):
+            hosts_tried.append((host, port))
+            raise OSError("[Errno -2] Name or service not known")
+
+        monkeypatch.setattr(cluster.asyncio, "open_connection", fake_open)
+        assert await cluster.check_internet(timeout=0.5) is False
+        assert all(not h.replace(".", "").isdigit() for h, _ in hosts_tried)
+
+    asyncio.run(_run())
+
+
+def test_startup_online_message_never_alerts_on_standby_even_with_recovered_from(monkeypatch):
+    monkeypatch.setenv("JARVIS_CLUSTER_NODES", "satira,madaniyat,namangan,andijon")
+    monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+    monkeypatch.setattr(cluster, "node_urls", lambda: {
+        "satira": "http://satira.test",
+        "madaniyat": "http://madaniyat.test",
+    })
+    assert cluster.startup_online_message("madaniyat", "satira", recovered_from="satira") is None
+    assert cluster.startup_online_message("madaniyat", "satira", recovered_from="") is None
+    assert "back online on Satira" in (cluster.startup_online_message("satira", "satira", recovered_from="madaniyat") or "")
+    assert "Jarvis is online" in (cluster.startup_online_message("satira", "satira", recovered_from="") or "")
+
+
+def test_node_agent_follow_dev_pulls_clean_checkout(tmp_path, monkeypatch):
+    import subprocess
+
+    def _git(repo: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    seed = tmp_path / "seed"
+    (seed / "core").mkdir(parents=True)
+    _git(tmp_path, "init", "-q", "-b", "dev", str(seed))
+    _git(seed, "config", "user.email", "t@t"), _git(seed, "config", "user.name", "t")
+    (seed / "core" / "cluster.py").write_text("v = 1\n")
+    _git(seed, "add", "-A"), _git(seed, "commit", "-qm", "init")
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(seed), str(origin))
+
+    dev_dir = tmp_path / "dev"
+    local_repo = dev_dir / "side_project" / "projects" / "jarvis"
+    local_repo.parent.mkdir(parents=True)
+    _git(tmp_path, "clone", "-q", "-b", "dev", str(origin), str(local_repo))
+    _git(local_repo, "config", "user.email", "t@t"), _git(local_repo, "config", "user.name", "t")
+
+    # Advance origin/dev with a runtime file change
+    (seed / "core" / "cluster.py").write_text("v = 2\n")
+    _git(seed, "add", "-A"), _git(seed, "commit", "-qm", "fix failover")
+    _git(seed, "push", "-q", str(origin), "dev")
+
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+    _, state_dir, _ = _patch_cluster_dirs(monkeypatch, local_repo, "madaniyat")
+    monkeypatch.setattr(node_agent, "HERE", local_repo)
+    monkeypatch.setattr(node_agent, "DEV", dev_dir)
+    monkeypatch.setattr(node_agent, "STATE", state_dir)
+    monkeypatch.setattr(node_agent, "REMOTE_WORKERS", state_dir / "remote_workers.json")
+    monkeypatch.setattr(node_agent.gitsync, "DEV", dev_dir)
+    monkeypatch.setattr(node_agent.gitsync, "github_remote_url", lambda repo: "https://github.com/Sanjarbek17/jarvis.git")
+    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))
+
+    restarts = []
+    ops = node_agent.ClusterOps(
+        node_name="madaniyat",
+        is_jarvis_running=lambda: False,
+        check_internet=AsyncMock(return_value=True),
+        restart_node_agent=lambda: restarts.append(True),
+    )
+    with TestClient(node_agent.build_app(ops)) as client:
+        r = client.post("/cluster/follow_dev", json={"folders": ["side_project/projects/jarvis"]},
+                        headers={"Authorization": "Bearer cluster-tok"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["repos"] == {"side_project/projects/jarvis": "pulled"}
+        assert body["restart_scheduled"] is True
+        assert (local_repo / "core" / "cluster.py").read_text() == "v = 2\n"

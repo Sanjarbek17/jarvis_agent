@@ -114,3 +114,41 @@ def test_sync_to_remote_goes_through_the_node_agent(tmp_path, monkeypatch):
     assert (origins, non_git) == ({}, ["proj"])
     assert calls == [("namangan", "/workers/files/put", "tree"), ("namangan", "/workers/files/put", "env")]
     assert asyncio.run(remote.sync_env_files("namangan", ["proj"])) == ["proj/.env"]
+
+
+def test_sync_env_files_and_worker_files_put_protect_jarvis_own_env(tmp_path, monkeypatch):
+    dev = tmp_path / "dev"
+    jarvis_dir = dev / "side_project" / "projects" / "jarvis"
+    jarvis_dir.mkdir(parents=True)
+    (jarvis_dir / ".env").write_text("JARVIS_NODE_NAME=namangan\n")
+    other_dir = dev / "side_project" / "projects" / "other"
+    other_dir.mkdir(parents=True)
+    (other_dir / ".env").write_text("API=1\n")
+
+    monkeypatch.setattr(remote, "DEV", dev)
+    monkeypatch.setattr(remote.config, "HERE", jarvis_dir)
+    sent = []
+
+    async def fake_call(host, method, path, payload=None, timeout=20.0):
+        sent.append((host, path, payload["rel"]))
+        return {"ok": True, "written": [".env"]}
+
+    monkeypatch.setattr(remote, "call_node", fake_call)
+    synced = asyncio.run(remote.sync_env_files("namangan", ["side_project/projects/jarvis", "side_project/projects/other"]))
+    assert synced == ["side_project/projects/other/.env"]
+    assert sent == [("namangan", "/workers/files/put", "side_project/projects/other")]
+
+    # Defense in depth on receiving node_agent: refuse mode="env" targeting Jarvis's own repo
+    src = tmp_path / "foreign"
+    src.mkdir()
+    (src / ".env").write_text("JARVIS_NODE_NAME=satira\n")
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+    monkeypatch.setattr(node_agent, "DEV", dev)
+    monkeypatch.setattr(node_agent, "HERE", jarvis_dir)
+    ops = node_agent.ClusterOps(node_name="namangan", is_jarvis_running=lambda: False)
+    with TestClient(node_agent.build_app(ops)) as client:
+        h = {"Authorization": "Bearer cluster-tok"}
+        res = client.post("/workers/files/put", json={"rel": "side_project/projects/jarvis", "mode": "env", "tar_b64": filesync.pack_env(src)}, headers=h)
+        assert res.status_code == 200
+        assert res.json()["skipped"] == "self"
+    assert (jarvis_dir / ".env").read_text() == "JARVIS_NODE_NAME=namangan\n"

@@ -328,6 +328,34 @@ def test_sync_folder_runs_ssh_git_and_secret_sync(tmp_path, monkeypatch):
     assert ("namangan", None, True) in ssh_calls
 
 
+def test_sync_folder_falls_back_to_node_agent_when_ssh_fails(tmp_path, monkeypatch):
+    dev = tmp_path / "dev"
+    monkeypatch.setattr(gitsync, "DEV", dev)
+    monkeypatch.setattr(gitsync, "HERE", tmp_path / "other_here")
+    proj = dev / "side_project" / "demo"
+    _init_committed_repo(proj, {"app.py": "ok\n"})
+    _git(proj, "branch", "dev", "main")
+    _git(proj, "remote", "add", "origin", "https://github.com/Sanjarbek17/demo.git")
+
+    monkeypatch.setattr(gitsync, "sync_dev_local", lambda repo: {"status": "up_to_date"})
+    monkeypatch.setattr(
+        gitsync,
+        "_ssh_run",
+        lambda *a, **kw: SimpleNamespace(returncode=255, stdout=b"", stderr=b"ssh: Connection timed out"),
+    )
+    called = []
+    monkeypatch.setattr(
+        gitsync,
+        "follow_dev_on_node_agent",
+        lambda host, rel: called.append((host, rel)) or {"ok": True, "status": "agent:pulled", "via": "node_agent"},
+    )
+
+    res = gitsync.sync_folder(proj, project="Demo", hosts=("madaniyat",))
+    assert called == [("madaniyat", "side_project/demo")]
+    assert res["hosts"]["madaniyat"]["git"]["ok"] is True
+    assert res["hosts"]["madaniyat"]["git"]["via"] == "node_agent"
+
+
 def test_auto_enabled_respects_env(monkeypatch):
     monkeypatch.delenv("JARVIS_AUTO_GITSYNC", raising=False)
     # Inside pytest, default is False

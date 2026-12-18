@@ -786,6 +786,31 @@ echo "OK $pick $sha"
     return {"ok": True, "status": out or "OK"}
 
 
+def follow_dev_on_node_agent(host: str, rel_path: str) -> dict | None:
+    """Fall back to a node's HTTPS `/cluster/follow_dev` when Headscale blocks SSH between servers."""
+    from . import cluster
+    if not cluster.cluster_token():
+        return None
+    url = cluster.node_urls().get(host)
+    if not url:
+        return None
+    try:
+        import httpx
+        r = httpx.post(
+            f"{url}/cluster/follow_dev",
+            json={"folders": [rel_path]},
+            headers=cluster.auth_headers(),
+            timeout=30.0,
+        )
+        r.raise_for_status()
+        data = r.json()
+        repos = data.get("repos") or {}
+        return {"ok": True, "status": f"agent:{repos.get(rel_path, 'ok')}", "via": "node_agent",
+                "restart_scheduled": bool(data.get("restart_scheduled"))}
+    except Exception as e:
+        return {"ok": False, "status": "agent_error", "detail": f"{type(e).__name__}: {e}"[:200]}
+
+
 def sync_secrets_to_ssh_host(host: str, rel_path: str, repo: Path, files: list[Path]) -> dict:
     """Securely stream .env / secret files over SSH stdin tar without touching git or CLI args."""
     if not files:
@@ -846,7 +871,11 @@ def sync_folder(
     for host in hosts:
         host_info: dict = {}
         if not secrets_only and remote_url:
-            host_info["git"] = sync_repo_on_ssh_host(host, rel_path, remote_url, branch="dev")
+            git_res = sync_repo_on_ssh_host(host, rel_path, remote_url, branch="dev")
+            if not git_res.get("ok"):
+                if agent_res := follow_dev_on_node_agent(host, rel_path):
+                    git_res = agent_res
+            host_info["git"] = git_res
         if secret_files:
             host_info["secrets"] = sync_secrets_to_ssh_host(host, rel_path, root, secret_files)
         res["hosts"][host] = host_info

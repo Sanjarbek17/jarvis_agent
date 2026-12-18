@@ -84,6 +84,18 @@ def primary_node() -> str:
 def is_primary(node: str | None = None) -> bool:
     return (node or NODE_NAME).lower() == primary_node()
 
+
+def startup_online_message(node: str, primary: str, recovered_from: str = "", standby_end: str = "") -> str | None:
+    """Message for Sanjar when Jarvis comes up; routine standby failovers only log (ticket 62a81522)."""
+    if not is_primary(node):
+        log.info("failed over to %s (%s is offline%s%s)", node, primary,
+                 f", {standby_end}" if standby_end else "",
+                 f", state synced from {recovered_from}" if recovered_from else "")
+        return None
+    if recovered_from:
+        return f"🟢 Jarvis is back online on {node.capitalize()} (state synced from {recovered_from.capitalize()})."
+    return "🟢 Jarvis is online. Call me, message me, or /status."
+
 DEFAULT_URLS: dict[str, str] = {
     "andijon": "https://node-andijon.sanjarbek17.uz",
     "namangan": "https://node-namangan.sanjarbek17.uz",
@@ -263,8 +275,8 @@ def save_local_meta(data: dict) -> None:
 
 
 async def check_internet(timeout: float = 4.0) -> bool:
-    """True if this host can reach Telegram (or public internet)."""
-    for host, port in (("api.telegram.org", 443), ("1.1.1.1", 443)):
+    """True if this host can resolve DNS and reach Telegram (or public internet)."""
+    for host, port in (("api.telegram.org", 443), ("one.one.one.one", 443)):
         try:
             _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
             writer.close()
@@ -1005,6 +1017,13 @@ async def hand_back(client: httpx.AsyncClient, name: str, url: str, seq: int) ->
         await client.post(f"{url}/cluster/heartbeat",
                           json={"holder": NODE_NAME, "tier": tier_of(), "ts": time.time(), "released": True},
                           headers=headers, timeout=REQUEST_TIMEOUT)
+    # Give the receiving higher-priority node time to start Jarvis before our supervisor tries to re-promote
+    if not is_primary():
+        lease = load_lease()
+        lease["yield_until"] = max(float(lease.get("yield_until") or 0.0), time.time() + YIELD_HOLD)
+        if lease.get("active_holder") == NODE_NAME:
+            lease["active_holder"] = name
+        save_lease(lease)
     log.info("cluster: handed Jarvis back to %s (state %s)", name, "sent" if ok else "NOT sent")
     return ok
 
@@ -1061,6 +1080,10 @@ async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> Non
                     if res and res.get("need_yield"):
                         holder = res.get("active_holder") or name
                         if res.get("reclaim"):
+                            if tier_of(name) >= tier_of():
+                                log.warning("cluster: ignoring reclaim from %s (tier %d >= our tier %d)",
+                                            name, tier_of(name), tier_of())
+                                continue
                             state_sync_task.cancel()      # no later push may re-claim the lease we release
                             file_sync_task.cancel()
                             url = dict(peers)[name]
