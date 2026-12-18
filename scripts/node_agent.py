@@ -64,6 +64,7 @@ PORT = int(os.environ.get("JARVIS_NODE_PORT", "8780"))
 HOST = os.environ.get("JARVIS_NODE_HOST", "127.0.0.1")
 BOOT_GRACE = int(os.environ.get("JARVIS_BOOT_GRACE", "90"))
 NAMANGAN_EXTRA_WAIT = int(os.environ.get("JARVIS_TIER3_EXTRA_WAIT", "45"))
+FAILBACK_DELAY = int(os.environ.get("JARVIS_FAILBACK_DELAY", "300"))
 SUPERVISOR_TICK = 10
 GRACEFUL_SHUTDOWN_TIMEOUT = int(os.environ.get("JARVIS_NODE_SHUTDOWN_TIMEOUT", "5"))
 JARVIS_HEALTH_URL = f"http://127.0.0.1:{os.environ.get('JARVIS_APP_PORT', '8790')}/api/health"
@@ -364,6 +365,7 @@ async def _promote(ops: ClusterOps, node: str, now: float, why: str, reclaim_fro
         lease["last_seen"][node] = now
         lease["server_authored_ts"] = now
         lease["reclaim_at"] = 0.0
+        lease["failback_since"] = 0.0
         cluster.save_lease(lease)
         return "promoted"
     return "start-failed"
@@ -391,6 +393,7 @@ async def supervisor_tick(ops: ClusterOps) -> str:
         lease["active_holder"] = node
         lease["server_authored_ts"] = max(float(lease.get("server_authored_ts") or 0.0), now)
         lease["reclaim_at"] = 0.0
+        lease["failback_since"] = 0.0
         cluster.save_lease(lease)
         return "holding-active"
 
@@ -405,13 +408,39 @@ async def supervisor_tick(ops: ClusterOps) -> str:
     if not higher:                                    # the primary
         holder = str(lease.get("active_holder") or "")
         held = float(last_seen.get(holder) or 0.0) if holder else 0.0
+        active_standby = holder if (holder and holder != node and held and now - held <= cluster.LEASE_TTL) else ""
+        lower_peers = [peer for peer in order if peer != node and peer in urls]
+        lower_active: list[str] = []
+        if lower_peers:
+            peer_statuses = await asyncio.gather(*(ops.fetch_peer_status(urls[p]) for p in lower_peers))
+            for peer, st in zip(lower_peers, peer_statuses):
+                if not st:
+                    continue
+                if st.get("jarvis_running") or st.get("active_holder") == peer:
+                    lower_active.append(urls[peer])
+                    active_standby = active_standby or peer
+        if active_standby and FAILBACK_DELAY > 0:
+            if not await ops.check_internet():
+                if float(lease.get("failback_since") or 0.0):
+                    lease["failback_since"] = 0.0
+                    cluster.save_lease(lease)
+                return "no-internet"
+            since = float(lease.get("failback_since") or 0.0)
+            if not since:
+                lease["failback_since"] = now
+                cluster.save_lease(lease)
+                log.info("primary %s is back: stabilizing for %ds before reclaiming from %s",
+                         node, FAILBACK_DELAY, active_standby)
+                return "failback-stabilizing"
+            if now - since < FAILBACK_DELAY:
+                return "failback-stabilizing"
         if holder and holder != node and holder not in urls and held and now - held <= cluster.LEASE_TTL:
             if not float(lease.get("reclaim_at") or 0.0):
                 lease["reclaim_at"] = now
                 cluster.save_lease(lease)
                 log.info("primary %s is back: asking %s to hand Jarvis back", node, holder)
             return "reclaiming"
-        return await _promote(ops, node, now, "primary")
+        return await _promote(ops, node, now, "primary", lower_active)
 
     extra = NAMANGAN_EXTRA_WAIT * (my_tier - 2)       # tier 2 waits LEASE_TTL, tier 3 a bit longer
     if all(not float(last_seen.get(h) or 0.0) for h in higher) and (now - ops.started_at) < BOOT_GRACE:

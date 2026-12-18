@@ -234,6 +234,7 @@ def default_lease() -> dict:
         "server_authored_ts": 0.0,
         "yield_until": 0.0,
         "reclaim_at": 0.0,     # the primary is back and asked the (unreachable) lower holder to hand back
+        "failback_since": 0.0, # primary must stay continuously online this long before reclaiming from standby
     }
 
 

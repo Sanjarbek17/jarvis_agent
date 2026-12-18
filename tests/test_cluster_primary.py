@@ -54,6 +54,7 @@ def _ops(node, clock, running, **kw):
 def test_primary_namangan_reclaims_from_mac_through_heartbeats(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_PRIMARY", "namangan")
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
+    monkeypatch.setattr(node_agent, "FAILBACK_DELAY", 0)
     monkeypatch.setattr(cluster, "node_urls", lambda: dict(URLS))
     _, state_dir, _ = _patch_cluster_dirs(monkeypatch, tmp_path / "nam", "namangan")
     monkeypatch.setattr(node_agent, "STATE", state_dir)
@@ -92,6 +93,7 @@ def test_primary_namangan_reclaims_from_mac_through_heartbeats(tmp_path, monkeyp
 
 def test_primary_namangan_starts_at_once_and_reclaim_times_out(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_PRIMARY", "namangan")
+    monkeypatch.setattr(node_agent, "FAILBACK_DELAY", 0)
     monkeypatch.setattr(cluster, "node_urls", lambda: dict(URLS))
     _patch_cluster_dirs(monkeypatch, tmp_path / "nam", "namangan")
     clock, running = {"t": 10.0}, {"namangan": False}
@@ -110,6 +112,7 @@ def test_primary_namangan_starts_at_once_and_reclaim_times_out(tmp_path, monkeyp
 
 def test_andijon_is_second_behind_namangan(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_PRIMARY", "namangan")
+    monkeypatch.setattr(node_agent, "FAILBACK_DELAY", 0)
     monkeypatch.setattr(cluster, "node_urls", lambda: dict(URLS))
     monkeypatch.setattr(node_agent, "BOOT_GRACE", 90)
     _patch_cluster_dirs(monkeypatch, tmp_path / "and", "andijon")
@@ -234,3 +237,55 @@ def test_primary_refuses_yield_from_lower_tier_requester(tmp_path, monkeypatch):
     assert denied.status_code == 409
     assert denied.json()["error"] == "higher_priority_active"
     assert running["namangan"] is True
+
+
+def test_primary_waits_for_failback_stabilization_before_reclaiming(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_PRIMARY", "namangan")
+    monkeypatch.setattr(cluster, "node_urls", lambda: dict(URLS))
+    monkeypatch.setattr(node_agent, "FAILBACK_DELAY", 300)
+    _patch_cluster_dirs(monkeypatch, tmp_path / "nam", "namangan")
+    clock, running = {"t": 1000.0}, {"namangan": False}
+    inet = {"up": True}
+    yielded = []
+
+    async def check_inet():
+        return inet["up"]
+
+    async def fetch_peer(url):
+        if url == URLS["andijon"]:
+            return {"jarvis_running": True, "active_holder": "andijon"}
+        return None
+
+    async def yield_peer(url):
+        yielded.append(url)
+        return True
+
+    ops = _ops(
+        "namangan",
+        clock,
+        running,
+        fetch_peer_status=fetch_peer,
+        yield_and_pull_peer=yield_peer,
+    )
+    ops.check_internet = check_inet
+
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "failback-stabilizing"
+    assert not running["namangan"] and not yielded
+
+    clock["t"] += 200
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "failback-stabilizing"
+
+    # A brief internet drop resets the stabilization timer
+    inet["up"] = False
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "no-internet"
+    assert cluster.load_lease()["failback_since"] == 0.0
+
+    inet["up"] = True
+    clock["t"] += 10
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "failback-stabilizing"
+    clock["t"] += 299
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "failback-stabilizing"
+    clock["t"] += 1
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "promoted"
+    assert running["namangan"] is True
+    assert yielded == [URLS["andijon"]]
