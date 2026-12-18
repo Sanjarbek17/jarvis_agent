@@ -163,6 +163,7 @@ flowchart TD
 - **Autonomous Ticket Execution**:
   - Tasks marked as `Queued` on project boards are picked up automatically by `core/runner.py`.
   - Workers run in isolated project directories and git worktrees without requiring interactive human confirmation.
+  - All workers must keep tests and test stacks isolated from live databases and live `docker compose` directories; see [docs/WORKER_TEST_ISOLATION.md](docs/WORKER_TEST_ISOLATION.md).
   - Automatic resolution of blocking questions: `core/autoanswer.py` inspects project documentation, memories, and rules to answer worker questions without waking the user unless human judgment is truly required.
 - **Safe Git Workflow**:
   - Workers always branch from `dev`, run tests, and merge back into `dev` autonomously.

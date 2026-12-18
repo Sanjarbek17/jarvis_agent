@@ -224,6 +224,14 @@ GIT_FLOW = """When your ticket changes code in a git repo:
 - Other workers may work on the same project at the same time, each on its own branch (the extra ones in
   their own worktree). Never touch another ticket's branch or worktree. If `git checkout dev` says dev is
   already checked out somewhere else, another worker is merging right now: wait a minute and try again."""
+TEST_ISOLATION_DOC = HERE / "docs" / "WORKER_TEST_ISOLATION.md"
+TEST_ISOLATION_RULE = (
+    "- Isolated test folder and DB (every project): NEVER run tests, migrations, seeds, resets, or\n"
+    "  `docker compose` commands against a live/production DB or directly inside a live `docker compose`\n"
+    "  directory. Always use a separate isolated test folder/worktree and an isolated test DB (separate\n"
+    "  Compose project name, containers, volumes, ports, and test config; never the live DB or data\n"
+    f"  directory), and clean up only your own test stack/folder afterwards (see `{TEST_ISOLATION_DOC}`)."
+)
 # the Mac worker (core/mac.py) may do anything on the Mac except these
 MAC_NEVER_DO = """Never, even if asked in this task: erase or format disks, turn off SIP / FileVault /
 the firewall, delete user folders or large sets of files (move to the Trash instead, never `rm -rf`

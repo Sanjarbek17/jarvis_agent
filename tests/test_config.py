@@ -45,3 +45,24 @@ def test_gitignore_contains_private_configs():
     assert "config/projects.json" in gitignore_text
     assert "config/rules.md" in gitignore_text
     assert ".env" in gitignore_text
+
+
+def test_worker_test_isolation_doc_and_prompt_rule():
+    from core import runner
+    from core.board import Ticket
+
+    doc = config.TEST_ISOLATION_DOC
+    assert doc.is_file()
+    doc_text = doc.read_text().lower()
+    assert "live" in doc_text and "docker compose" in doc_text
+    assert "isolated" in doc_text
+
+    example_text = config.RULES_EXAMPLE.read_text().lower()
+    assert "live db" in example_text or "live database" in example_text
+    assert "docker compose" in example_text
+
+    t = Ticket(page_id="local:1", ref="iso1", project="AnyProj", title="Test", status="", jarvis="", note="", sprint="", url="")
+    prompt = runner._worker_prompt(t, runner.SHOTS)
+    assert str(doc) in prompt
+    assert "live `docker compose`" in prompt or "live docker compose" in prompt.lower()
+    assert "isolated test db" in prompt.lower()
