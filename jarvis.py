@@ -1396,15 +1396,7 @@ async def main():
     await calls.start()
     me = await tg.get_me()
     log.info("Jarvis is up on %s as @%s", NODE_NAME, me.username)
-    if recovered_from:
-        online_msg = f"🟢 Jarvis is back online on {NODE_NAME.capitalize()} (state synced from {recovered_from.capitalize()})."
-    elif not cluster.is_primary():
-        # failing over is routine: log it, don't message Sanjar (ticket 62a81522)
-        log.info("failed over to %s (%s is offline%s)", NODE_NAME, cluster.primary_node(),
-                 f", {standby_end}" if standby_end else "")
-        online_msg = None
-    else:
-        online_msg = "🟢 Jarvis is online. Call me, message me, or /status."
+    online_msg = cluster.startup_online_message(NODE_NAME, cluster.primary_node(), recovered_from, standby_end)
     if online_msg:
         await tg.send_message(OWNER_ID, online_msg, silent=True)
     if IS_MAC:

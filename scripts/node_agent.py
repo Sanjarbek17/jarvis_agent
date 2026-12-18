@@ -48,7 +48,7 @@ if str(HERE) not in sys.path:
 
 load_dotenv(HERE / ".env")
 
-from core import accounts, appserver, cluster, filesync, maclink, outbox, relay  # noqa: E402
+from core import accounts, appserver, cluster, codewatch, filesync, gitsync, maclink, outbox, relay  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service, theater_preview  # noqa: E402
 
@@ -307,6 +307,7 @@ class ClusterOps:
     has_session: Callable[[], bool] = _local_session_exists
     fetch_peer_status: Callable[[str], Awaitable[dict | None]] = None
     yield_and_pull_peer: Callable[[str], Awaitable[bool]] = None
+    restart_node_agent: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         if self.fetch_peer_status is None:
@@ -406,11 +407,25 @@ async def supervisor_tick(ops: ClusterOps) -> str:
     higher = list(order[:my_tier - 1])
 
     if not higher:                                    # the primary
+        reclaim_at = float(lease.get("reclaim_at") or 0.0)
+        if reclaim_at and (now - reclaim_at > cluster.LEASE_TTL or now < reclaim_at):
+            lease["reclaim_at"] = 0.0
+            cluster.save_lease(lease)
+
+        if not ops.has_session():
+            if float(lease.get("reclaim_at") or 0.0) or float(lease.get("failback_since") or 0.0):
+                lease["reclaim_at"] = 0.0
+                lease["failback_since"] = 0.0
+                cluster.save_lease(lease)
+            log.warning("cannot promote %s: Telethon session %s.session missing (run scripts/mint_node_sessions.py from Mac)", node, SESSION)
+            return "missing-session"
+
         holder = str(lease.get("active_holder") or "")
         held = float(last_seen.get(holder) or 0.0) if holder else 0.0
         active_standby = holder if (holder and holder != node and held and now - held <= cluster.LEASE_TTL) else ""
         lower_peers = [peer for peer in order if peer != node and peer in urls]
         lower_active: list[str] = []
+        peer_statuses: list[dict | None] = []
         if lower_peers:
             peer_statuses = await asyncio.gather(*(ops.fetch_peer_status(urls[p]) for p in lower_peers))
             for peer, st in zip(lower_peers, peer_statuses):
@@ -419,21 +434,28 @@ async def supervisor_tick(ops: ClusterOps) -> str:
                 if st.get("jarvis_running") or st.get("active_holder") == peer:
                     lower_active.append(urls[peer])
                     active_standby = active_standby or peer
-        if active_standby and FAILBACK_DELAY > 0:
+        any_peer_responded = any(st is not None for st in peer_statuses)
+        since = float(lease.get("failback_since") or 0.0)
+        need_stabilize = bool(active_standby) or (since > 0.0 and bool(lower_peers) and not any_peer_responded)
+        if since or active_standby or float(lease.get("reclaim_at") or 0.0):
             if not await ops.check_internet():
-                if float(lease.get("failback_since") or 0.0):
+                if since or float(lease.get("reclaim_at") or 0.0):
                     lease["failback_since"] = 0.0
+                    lease["reclaim_at"] = 0.0
                     cluster.save_lease(lease)
                 return "no-internet"
-            since = float(lease.get("failback_since") or 0.0)
+        if need_stabilize and FAILBACK_DELAY > 0:
             if not since:
                 lease["failback_since"] = now
                 cluster.save_lease(lease)
                 log.info("primary %s is back: stabilizing for %ds before reclaiming from %s",
-                         node, FAILBACK_DELAY, active_standby)
+                         node, FAILBACK_DELAY, active_standby or "standby")
                 return "failback-stabilizing"
             if now - since < FAILBACK_DELAY:
                 return "failback-stabilizing"
+        elif since and not need_stabilize:
+            lease["failback_since"] = 0.0
+            cluster.save_lease(lease)
         if holder and holder != node and holder not in urls and held and now - held <= cluster.LEASE_TTL:
             if not float(lease.get("reclaim_at") or 0.0):
                 lease["reclaim_at"] = now
@@ -441,6 +463,12 @@ async def supervisor_tick(ops: ClusterOps) -> str:
                 log.info("primary %s is back: asking %s to hand Jarvis back", node, holder)
             return "reclaiming"
         return await _promote(ops, node, now, "primary", lower_active)
+
+    if float(lease.get("reclaim_at") or 0.0) or float(lease.get("failback_since") or 0.0):
+        # Never carry a primary's reclaim/stabilization state while running as a non-primary standby.
+        lease["reclaim_at"] = 0.0
+        lease["failback_since"] = 0.0
+        cluster.save_lease(lease)
 
     extra = NAMANGAN_EXTRA_WAIT * (my_tier - 2)       # tier 2 waits LEASE_TTL, tier 3 a bit longer
     if all(not float(last_seen.get(h) or 0.0) for h in higher) and (now - ops.started_at) < BOOT_GRACE:
@@ -974,17 +1002,34 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             lease["last_seen"][holder] = 0.0
             if lease.get("active_holder") == holder:
                 lease["active_holder"] = ""
+            lease["reclaim_at"] = 0.0
             cluster.save_lease(lease)
             return JSONResponse({"ok": True, "need_yield": False, "active_holder": lease["active_holder"]})
 
         if holder:
             lease["last_seen"][holder] = now
 
-        # We're the higher-priority node back from an outage and want Jarvis back (supervisor set reclaim_at):
-        # tell the lower holder to hand us its state and stop.
-        if float(lease.get("reclaim_at") or 0.0) and holder_tier > my_tier and holder != runtime.node_name:
-            cluster.save_lease(lease)
-            return JSONResponse({"ok": True, "need_yield": True, "reclaim": True, "active_holder": runtime.node_name})
+        # Only the primary node with a valid session and fresh reclaim_at may tell a known lower-tier holder to hand back.
+        reclaim_at = float(lease.get("reclaim_at") or 0.0)
+        if reclaim_at:
+            reclaim_valid = (
+                cluster.is_primary(runtime.node_name)
+                and runtime.has_session()
+                and 0.0 <= (now - reclaim_at) <= cluster.LEASE_TTL
+                and holder in cluster.tier_order()
+                and holder_tier > my_tier
+                and holder != runtime.node_name
+            )
+            if reclaim_valid:
+                cluster.save_lease(lease)
+                return JSONResponse({"ok": True, "need_yield": True, "reclaim": True, "active_holder": runtime.node_name})
+            if (
+                not cluster.is_primary(runtime.node_name)
+                or not runtime.has_session()
+                or (now - reclaim_at) > cluster.LEASE_TTL
+                or now < reclaim_at
+            ):
+                lease["reclaim_at"] = 0.0
 
         # If this node currently has Jarvis running and a peer starts heartbeating without yielding first,
         # tell the caller `need_yield` so it safely disconnects, yields us, and pulls state via acquire_before_start().
@@ -1115,6 +1160,54 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         relpaths = [str(x) for x in body.get("files", [])]
         chunks = await asyncio.to_thread(cluster.pack_files, relpaths, 512 * 1024 * 1024)
         return Response(content=chunks[0] if chunks else b"", media_type="application/gzip")
+
+    def _default_restart_node_agent() -> None:
+        with contextlib.suppress(Exception):
+            env = dict(os.environ)
+            env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+            subprocess.Popen(
+                ["systemctl", "--user", "--no-block", "restart", "jarvis-node.service"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+
+    def _any_remote_worker_alive() -> bool:
+        for w in _load_json_dict(REMOTE_WORKERS).values():
+            if _remote_pid_alive(int((w or {}).get("pid") or 0)):
+                return True
+        return False
+
+    async def cluster_follow_dev(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        body = {}
+        with contextlib.suppress(Exception):
+            body = await request.json()
+        folders = [str(f) for f in (body.get("folders") or []) if str(f).strip()]
+        before_head = await asyncio.to_thread(codewatch.head, HERE)
+        if folders:
+            repos = await asyncio.to_thread(gitsync.follow_dev_folders, folders)
+        else:
+            repos = {"jarvis": await asyncio.to_thread(gitsync.follow_dev, HERE)}
+        after_head = await asyncio.to_thread(codewatch.head, HERE)
+        restart_scheduled = False
+        if before_head[0] and after_head[0] and before_head[0] != after_head[0]:
+            changed = await asyncio.to_thread(
+                lambda: _git_cmd(HERE, "diff", "--name-only", before_head[0], after_head[0], timeout=15.0).stdout.splitlines()
+            )
+            need_restart = any(
+                p == "scripts/node_agent.py" or p.startswith("core/") or p == "jarvis.py"
+                for p in changed
+            )
+            if need_restart and not runtime.is_jarvis_running() and not _any_remote_worker_alive():
+                restart_fn = runtime.restart_node_agent or _default_restart_node_agent
+                asyncio.get_running_loop().call_later(1.5, restart_fn)
+                restart_scheduled = True
+                log.info("follow_dev updated jarvis (%s -> %s); scheduled jarvis-node restart",
+                         before_head[0][:8], after_head[0][:8])
+        return JSONResponse({"ok": True, "node": runtime.node_name, "repos": repos, "restart_scheduled": restart_scheduled})
 
     async def workers_prepare(request: Request) -> JSONResponse:
         if not _auth_ok(request):
@@ -1326,6 +1419,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/cluster/files/manifest", cluster_files_manifest, methods=["GET"]),
             Route("/cluster/files/upload", cluster_files_upload, methods=["POST"]),
             Route("/cluster/files/pull", cluster_files_pull, methods=["POST"]),
+            Route("/cluster/follow_dev", cluster_follow_dev, methods=["POST"]),
             Route("/workers/prepare", workers_prepare, methods=["POST"]),
             Route("/workers/files/put", workers_files_put, methods=["POST"]),
             Route("/workers/files/get", workers_files_get, methods=["POST"]),
