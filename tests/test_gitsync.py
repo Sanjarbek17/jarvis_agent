@@ -410,3 +410,21 @@ def test_runner_calls_gitsync_hooks_when_enabled(tmp_path, monkeypatch):
     card = Ticket(page_id="p1", ref="ref1", project="Demo", title="Test", status="", jarvis="Queued", note="", sprint="", url="")
     asyncio.run(r._work(card))
     assert seen == [("ensure", "Demo"), ("sync", "Demo")]
+
+
+def test_ssh_run_quotes_args_with_spaces(monkeypatch):
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        seen_cmds.append(cmd)
+        return SimpleNamespace(returncode=0, stdout=b"ok", stderr=b"")
+
+    monkeypatch.setattr(gitsync.subprocess, "run", fake_run)
+    monkeypatch.setattr(gitsync, "node_ssh_host", lambda h: h)
+    gitsync._ssh_run("satira", "echo $1", ["https://github.com/a/b.git", "game/Echoes of the Valley", "dev"])
+    assert len(seen_cmds) == 1
+    assert seen_cmds[0][-3:] == [
+        "https://github.com/a/b.git",
+        "'game/Echoes of the Valley'",
+        "dev",
+    ]

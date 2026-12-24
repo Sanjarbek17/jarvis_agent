@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -717,7 +718,7 @@ def _ssh_run(
         "bash",
         "-s",
         "--",
-        *(args or []),
+        *(shlex.quote(a) for a in (args or [])),
     ]
     payload = script.encode() + (b"\n" if input_bytes is None else b"")
     if input_bytes is not None:
