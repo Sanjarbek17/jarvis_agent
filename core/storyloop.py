@@ -217,7 +217,14 @@ def commit_and_push_dev(repo: Path, message: str, paths: list[str] | None = None
         raise RuntimeError(f"git add failed: {add.stderr.strip()}")
     diff = _git(repo, "diff", "--cached", "--quiet")
     if diff.returncode != 0:
-        c = _git(repo, "commit", "-m", message)
+        has_name = bool(_git(repo, "config", "user.name").stdout.strip())
+        has_email = bool(_git(repo, "config", "user.email").stdout.strip())
+        cfg_args = []
+        if not has_name:
+            cfg_args += ["-c", "user.name=Sanjarbek17"]
+        if not has_email:
+            cfg_args += ["-c", "user.email=sanjarsaidov173@gmail.com"]
+        c = _git(repo, *cfg_args, "commit", "-m", message)
         if c.returncode != 0:
             raise RuntimeError(f"git commit failed: {c.stderr.strip()}")
     branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
