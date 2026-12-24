@@ -980,6 +980,60 @@ def make_server(source: str) -> MCPServer:
             server=server, action=action, slug=service, cwd=cwd, cmd=cmd, continuous=not preview
         )
 
+    @server.tool()
+    async def story_loop(
+        action: str = "status",
+        project: str = "Echoes of the Valley",
+        max_rounds: int = 5,
+        min_rounds: int = 2,
+        focus: str = "",
+        ctx: Context = None,
+    ) -> str:
+        """Inspect, start, or stop the Writer-Critic story loop for Echoes of the Valley.
+        action: "status", "start", or "stop".
+        max_rounds: hard round safeguard (1..10, default 5).
+        min_rounds: minimum rounds before EXTRAORDINARY can pass (default 2).
+        focus: optional focus note for the Writer."""
+        from . import storyloop
+        act = (action or "status").strip().lower()
+        repo = storyloop.default_repo(project)
+        if act == "status":
+            return storyloop.status_text(repo, project=project)
+        if act == "start":
+            if project not in board.boards():
+                return f"Unknown project {project!r}."
+            if why := project_stopped(project):
+                return f"{project} is stopped ({why}). Resume it first."
+            try:
+                res = await asyncio.to_thread(
+                    storyloop.start_loop,
+                    repo,
+                    project=project,
+                    max_rounds=max_rounds,
+                    min_rounds=min_rounds,
+                    focus=focus,
+                )
+            except Exception as e:
+                return f"Couldn't start story loop: {e}"
+            origin.set(res["ticket_ref"], origin.from_ctx(ctx))
+            return (
+                f"Started {project} Writer-Critic story loop (Round 1/{res['max_rounds']}, "
+                f"min {min_rounds} rounds before EXTRAORDINARY). Queued Writer ticket {res['ticket_ref']}."
+            )
+        if act == "stop":
+            res = storyloop.stop_loop(repo, project=project, reason="stopped via Jarvis tool")
+            stopped_refs: list[str] = []
+            for t in await board.all_tickets(project):
+                if t.title.startswith(storyloop.TITLE_PREFIX) and t.jarvis in ("Queued", "Working"):
+                    if t.jarvis == "Working" and hooks.runner:
+                        hooks.runner.stop_project(t.ref, "story loop stopped")
+                    else:
+                        await board.unqueue(t, "story loop stopped")
+                    stopped_refs.append(t.ref)
+            extra = f" Stopped/unqueued {', '.join(stopped_refs)}." if stopped_refs else ""
+            return f"Stopped {project} story loop at round {res['round']}.{extra}"
+        return f"Unknown story_loop action {action!r}: use status, start, or stop."
+
     return server
 
 
