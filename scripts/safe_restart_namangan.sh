@@ -13,6 +13,72 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 UNIT=${JARVIS_RESTART_UNIT:-jarvis-safe-restart.service}   # tests use their own unit
 LOG="$ROOT/var/logs/restart.log"
 
+is_worker_pid() {
+  [ -r "/proc/$1/cmdline" ] || return 1
+  cmd=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null)
+  exe=${cmd%% *}
+  exe=${exe##*/}
+  case "$exe" in
+    agy|claude)
+      case " $cmd " in
+        *" -p "*) return 0 ;;
+      esac
+      ;;
+  esac
+  return 1
+}
+
+resolve_worker_pid() {
+  p=$1
+  case "$p" in
+    ''|*[!0-9]*) printf '%s\n' "$p"; return ;;
+  esac
+  [ -d "/proc/$p" ] || { printf '%s\n' "$p"; return; }
+  if is_worker_pid "$p"; then
+    printf '%s\n' "$p"
+    return
+  fi
+  cur=$p
+  hops=0
+  while [ "$hops" -lt 16 ]; do
+    ppid=$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ')
+    case "$ppid" in
+      ''|0|1|*[!0-9]*) break ;;
+    esac
+    if is_worker_pid "$ppid"; then
+      printf '%s\n' "$ppid"
+      return
+    fi
+    [ "$ppid" = "$cur" ] && break
+    cur=$ppid
+    hops=$((hops + 1))
+  done
+  printf '%s\n' "$p"
+}
+
+pos_idx=0
+n_args=0
+for arg in "$@"; do
+  if [ "$arg" != "--now-ish" ]; then
+    pos_idx=$((pos_idx + 1))
+    if [ "$pos_idx" -eq 2 ]; then
+      arg=$(resolve_worker_pid "$arg")
+    fi
+  fi
+  n_args=$((n_args + 1))
+  eval "arg_$n_args=\$arg"
+done
+
+if [ "$n_args" -gt 0 ]; then
+  set --
+  i=1
+  while [ "$i" -le "$n_args" ]; do
+    eval "val=\$arg_$i"
+    set -- "$@" "$val"
+    i=$((i + 1))
+  done
+fi
+
 if [ "$(systemctl --user is-active "$UNIT" 2>/dev/null)" = "active" ]; then
   echo "a safe restart is already waiting ($UNIT); it will pick up the new code too"
   exit 0
