@@ -26,8 +26,10 @@ happens (ticket afbdc95d's fix stayed offline that way, ticket 21aaab29). Only r
 if the wrapper printed "safe restart scheduled".
 
 It restarts Jarvis safely without waiting for running ticket workers on the Mac (they run detached and
-are adopted by the new instance); on Namangan it waits for active local workers in `jarvis.service`'s
-cgroup, active calls, and active chat answers, then restarts `jarvis-node.service` and `jarvis.service`.
+are adopted by the new instance); on Namangan it waits for active local and remote workers
+(`workers.json`, `remote_workers.json`, and `jarvis.service` / `jarvis-node.service` cgroups),
+active calls, and active chat answers, then restarts `jarvis-node.service` and `jarvis.service`
+(resolving a subshell PID like `$$` to the enclosing worker PID).
 Only one can wait at a time (a second one exits). Check `var/logs/restart.log`.
 
 Not needed after editing config/projects.json: Jarvis reloads that by itself.

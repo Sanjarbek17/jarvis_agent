@@ -13,8 +13,10 @@ HERE = Path(__file__).resolve().parent.parent
 LOG = HERE / "var" / "logs" / "restart.log"
 FLAG = HERE / "var" / "restart_pending"
 WORKERS = HERE / "var" / "state" / "workers.json"
+REMOTE_WORKERS = HERE / "var" / "state" / "remote_workers.json"
 ANSWERING = HERE / "var" / "state" / "answering"
 CGROUP_PROCS = Path("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/jarvis.service/cgroup.procs")
+NODE_CGROUP_PROCS = Path("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/jarvis-node.service/cgroup.procs")
 
 # Must exceed systemd's default TimeoutStopSec=90s so systemctl restart never aborts early.
 SYSTEMCTL_RESTART_TIMEOUT = 120
@@ -58,6 +60,38 @@ def cmdline(pid: int) -> str:
         return ""
 
 
+def parent_pid(pid: int) -> int:
+    """Return the Linux PPID from /proc/<pid>/stat, or 0 if unavailable."""
+    if pid <= 0:
+        return 0
+    try:
+        txt = Path(f"/proc/{pid}/stat").read_text()
+        rp = txt.rfind(")")
+        if rp == -1:
+            return 0
+        fields = txt[rp + 2 :].split()
+        return int(fields[1]) if len(fields) >= 2 else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def is_worker_cmdline(cmd: str) -> bool:
+    """Return True if cmdline represents an agy or claude -p ticket worker."""
+    parts = cmd.strip().split()
+    if not parts:
+        return False
+    exe = Path(parts[0]).name
+    return exe in ("agy", "claude") and "-p" in parts[1:]
+
+
+def _load_json_dict(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
 def jarvis_main_pid() -> int:
     r = subprocess.run(
         ["systemctl", "--user", "show", "jarvis.service", "-p", "MainPID", "--value"],
@@ -70,6 +104,7 @@ def jarvis_main_pid() -> int:
 
 
 def resolve_cgroup_procs(unit: str = "jarvis.service") -> Path:
+    fallback = NODE_CGROUP_PROCS if unit == "jarvis-node.service" else CGROUP_PROCS
     try:
         r = subprocess.run(
             ["systemctl", "--user", "show", unit, "-p", "ControlGroup", "--value"],
@@ -80,42 +115,91 @@ def resolve_cgroup_procs(unit: str = "jarvis.service") -> Path:
             return Path("/sys/fs/cgroup" + cg) / "cgroup.procs"
     except Exception:
         pass
-    return CGROUP_PROCS
+    return fallback
 
 
 def worker_entry_present(ref: str) -> bool:
-    try:
-        data = json.loads(WORKERS.read_text())
-        return ref in data
-    except Exception:
+    if not ref:
         return False
+    if ref in _load_json_dict(WORKERS):
+        return True
+    return ref in _load_json_dict(REMOTE_WORKERS)
+
+
+def _tracked_worker_pid(ref: str) -> int:
+    if not ref:
+        return 0
+    remote = _load_json_dict(REMOTE_WORKERS).get(ref)
+    if isinstance(remote, dict):
+        rpid = int(remote.get("pid") or 0)
+        if pid_alive(rpid):
+            return rpid
+    local = _load_json_dict(WORKERS).get(ref)
+    if isinstance(local, dict):
+        host = (local.get("host") or NODE_NAME).lower()
+        lpid = int(local.get("pid") or 0)
+        if host == NODE_NAME and pid_alive(lpid):
+            return lpid
+    return 0
+
+
+def resolve_worker_pid(my_ref: str, my_pid: int) -> int:
+    """Resolve the actual worker PID (from state files or ancestor agy/claude process) instead of a subshell PID."""
+    tracked = _tracked_worker_pid(my_ref)
+    if tracked > 0:
+        return tracked
+    if my_pid <= 0 or not pid_alive(my_pid):
+        return my_pid
+    cmd = cmdline(my_pid)
+    if cmd and not is_worker_cmdline(cmd):
+        cur = my_pid
+        seen: set[int] = set()
+        for _ in range(16):
+            if cur in seen:
+                break
+            seen.add(cur)
+            ppid = parent_pid(cur)
+            if ppid <= 1:
+                break
+            if pid_alive(ppid) and is_worker_cmdline(cmdline(ppid)):
+                return ppid
+            cur = ppid
+    return my_pid
 
 
 def busy_reason(jpid: int, calls: bool = True) -> str:
     # 1. Active local workers in workers.json
-    try:
-        data = json.loads(WORKERS.read_text())
-        for ref, info in data.items():
-            host = (info.get("host") or NODE_NAME).lower()
-            pid = int(info.get("pid") or 0)
-            if host == NODE_NAME and pid_alive(pid):
-                return f"local worker {ref} (pid {pid}) still active"
-    except Exception:
-        pass
+    for ref, info in _load_json_dict(WORKERS).items():
+        if not isinstance(info, dict):
+            continue
+        host = (info.get("host") or NODE_NAME).lower()
+        pid = int(info.get("pid") or 0)
+        if host == NODE_NAME and pid_alive(pid):
+            return f"local worker {ref} (pid {pid}) still active"
 
-    # 2. Any ticket worker process still inside jarvis.service cgroup (KillMode=control-group)
-    cgroup_procs = resolve_cgroup_procs("jarvis.service")
-    if cgroup_procs.exists():
+    # 2. Active remote workers in remote_workers.json (started by jarvis-node.service)
+    for ref, info in _load_json_dict(REMOTE_WORKERS).items():
+        if not isinstance(info, dict):
+            continue
+        pid = int(info.get("pid") or 0)
+        if pid_alive(pid):
+            return f"remote worker {ref} (pid {pid}) still active"
+
+    # 3. Any ticket worker process still inside jarvis.service or jarvis-node.service cgroup (KillMode=control-group)
+    for unit in ("jarvis.service", "jarvis-node.service"):
+        cgroup_procs = resolve_cgroup_procs(unit)
+        if not cgroup_procs.exists():
+            continue
+        skip_pid = jpid if unit == "jarvis.service" else 0
         try:
             for raw in cgroup_procs.read_text().splitlines():
                 if not raw.strip().isdigit():
                     continue
                 pid = int(raw.strip())
-                if pid == jpid or not pid_alive(pid):
+                if pid == skip_pid or not pid_alive(pid):
                     continue
-                cmd = cmdline(pid)
-                if ("/agy " in cmd or "/claude " in cmd) and " -p " in cmd:
-                    return f"worker process pid {pid} still in jarvis.service cgroup"
+                if is_worker_cmdline(cmdline(pid)):
+                    return f"worker process pid {pid} still in {unit} cgroup"
         except OSError:
             pass
 
@@ -224,17 +308,41 @@ def parse_args(argv: list[str]) -> tuple[str, int, bool]:
     return my_ref, my_pid, calls
 
 
-def main(argv: list[str] | None = None, *, self_exit_grace: float = 5.0) -> int:
-    my_ref, my_pid, calls = parse_args(sys.argv[1:] if argv is None else argv)
-    log(f"scheduled safe restart on {NODE_NAME} after {my_ref or 'manual'} (pid {my_pid})")
+def main(
+    argv: list[str] | None = None,
+    *,
+    self_exit_grace: float = 5.0,
+    post_exit_cleanup_timeout: float = 60.0,
+    poll_interval: float = 2.0,
+) -> int:
+    my_ref, given_pid, calls = parse_args(sys.argv[1:] if argv is None else argv)
+    my_pid = resolve_worker_pid(my_ref, given_pid)
+    if given_pid and my_pid != given_pid:
+        log(f"scheduled safe restart on {NODE_NAME} after {my_ref or 'manual'} (pid {my_pid}, resolved from {given_pid})")
+    else:
+        log(f"scheduled safe restart on {NODE_NAME} after {my_ref or 'manual'} (pid {my_pid})")
 
     if my_ref and my_pid > 0:
-        # Wait for this worker to exit and be cleared by runner
+        # Wait for this worker to exit and be cleared by runner / node_agent cleanup
         deadline_self = time.monotonic() + 600
+        dead_since: float | None = None
         while time.monotonic() < deadline_self:
-            if not pid_alive(my_pid) and not worker_entry_present(my_ref):
-                break
-            time.sleep(2)
+            alive = pid_alive(my_pid)
+            present = worker_entry_present(my_ref)
+            if not alive:
+                if not present:
+                    break
+                if dead_since is None:
+                    dead_since = time.monotonic()
+                elif time.monotonic() - dead_since >= post_exit_cleanup_timeout:
+                    log(
+                        f"worker {my_ref} exited (pid {my_pid}); state entry still present "
+                        f"after {post_exit_cleanup_timeout:.0f}s, continuing"
+                    )
+                    break
+            else:
+                dead_since = None
+            time.sleep(poll_interval)
         if self_exit_grace > 0:
             time.sleep(self_exit_grace)
         log(f"worker {my_ref} exited; setting restart_pending and checking idle state")

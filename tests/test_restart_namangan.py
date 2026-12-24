@@ -84,8 +84,15 @@ def _patch_restart_paths(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(restart_namangan, "LOG", tmp_path / "var" / "logs" / "restart.log")
     monkeypatch.setattr(restart_namangan, "FLAG", tmp_path / "var" / "restart_pending")
     monkeypatch.setattr(restart_namangan, "WORKERS", tmp_path / "var" / "state" / "workers.json")
+    monkeypatch.setattr(restart_namangan, "REMOTE_WORKERS", tmp_path / "var" / "state" / "remote_workers.json")
     monkeypatch.setattr(restart_namangan, "ANSWERING", tmp_path / "var" / "state" / "answering")
     monkeypatch.setattr(restart_namangan, "CGROUP_PROCS", tmp_path / "cgroup.procs")
+    monkeypatch.setattr(restart_namangan, "NODE_CGROUP_PROCS", tmp_path / "node_cgroup.procs")
+    monkeypatch.setattr(
+        restart_namangan,
+        "resolve_cgroup_procs",
+        lambda unit="jarvis.service": (tmp_path / "node_cgroup.procs") if unit == "jarvis-node.service" else (tmp_path / "cgroup.procs"),
+    )
 
 
 def test_restart_namangan_runs_both_units_with_full_timeout(tmp_path, monkeypatch):
@@ -181,3 +188,129 @@ def test_restart_namangan_busy_reason_checks(tmp_path, monkeypatch):
 
     ans.unlink()
     assert restart_namangan.busy_reason(0) == ""
+
+
+def test_restart_namangan_busy_reason_checks_remote_workers_and_node_cgroup(tmp_path, monkeypatch):
+    _patch_restart_paths(monkeypatch, tmp_path)
+    (tmp_path / "var" / "state").mkdir(parents=True)
+    remote = tmp_path / "var" / "state" / "remote_workers.json"
+    remote.write_text(json.dumps({
+        "stale1": {"pid": 11111, "host": "namangan"},
+        "540bfe44": {"pid": 22222, "host": "namangan"},
+    }))
+    monkeypatch.setattr(restart_namangan, "pid_alive", lambda pid: pid in (22222, 33333, 44444))
+    assert "remote worker 540bfe44 (pid 22222)" in restart_namangan.busy_reason(0)
+
+    # Dead remote worker entry is ignored, and jarvis-node.service cgroup active workers still block
+    remote.write_text(json.dumps({"stale1": {"pid": 11111, "host": "namangan"}}))
+    node_cg = tmp_path / "node_cgroup.procs"
+    node_cg.write_text("44444\n33333\n")
+    monkeypatch.setattr(
+        restart_namangan,
+        "cmdline",
+        lambda pid: {
+            44444: "bash -c echo /agy -p fake",
+            33333: "/home/namangan/.local/bin/agy -p Ticket 540bfe44",
+        }.get(pid, ""),
+    )
+    reason = restart_namangan.busy_reason(0)
+    assert "33333" in reason and "jarvis-node.service" in reason
+
+    node_cg.write_text("44444\n")
+    assert restart_namangan.busy_reason(0) == ""
+
+
+def test_resolve_cgroup_procs_uses_unit_specific_fallback(monkeypatch):
+    monkeypatch.setattr(
+        restart_namangan.subprocess,
+        "run",
+        lambda *a, **kw: MagicMock(returncode=1, stdout=""),
+    )
+    assert restart_namangan.resolve_cgroup_procs("jarvis.service") == restart_namangan.CGROUP_PROCS
+    assert restart_namangan.resolve_cgroup_procs("jarvis-node.service") == restart_namangan.NODE_CGROUP_PROCS
+
+
+def test_resolve_worker_pid_prefers_state_or_ancestor_over_subshell(tmp_path, monkeypatch):
+    _patch_restart_paths(monkeypatch, tmp_path)
+    (tmp_path / "var" / "state").mkdir(parents=True)
+    remote = tmp_path / "var" / "state" / "remote_workers.json"
+    remote.write_text(json.dumps({"edb39945": {"pid": 7001, "host": "namangan"}}))
+    monkeypatch.setattr(restart_namangan, "pid_alive", lambda pid: pid in (7001, 7002, 8001, 8002))
+
+    # Tracked remote worker PID wins over passed subshell PID or omitted PID
+    assert restart_namangan.resolve_worker_pid("edb39945", 7002) == 7001
+    assert restart_namangan.resolve_worker_pid("edb39945", 0) == 7001
+
+    # Untracked subshell PID walks up parent_pid to enclosing agy/claude -p worker
+    monkeypatch.setattr(
+        restart_namangan,
+        "cmdline",
+        lambda pid: {
+            8002: "bash -c scripts/safe_restart_namangan.sh other $$",
+            8001: "/home/namangan/.local/bin/claude -p Ticket other",
+        }.get(pid, ""),
+    )
+    monkeypatch.setattr(restart_namangan, "parent_pid", lambda pid: {8002: 8001, 8001: 1}.get(pid, 0))
+    assert restart_namangan.resolve_worker_pid("other", 8002) == 8001
+
+
+def test_restart_namangan_waits_for_actual_remote_worker_pid_and_cleanup(tmp_path, monkeypatch):
+    _patch_restart_paths(monkeypatch, tmp_path)
+    (tmp_path / "var" / "state").mkdir(parents=True)
+    remote = tmp_path / "var" / "state" / "remote_workers.json"
+    remote.write_text(json.dumps({"edb39945": {"pid": 9001, "host": "namangan"}}))
+
+    # Subshell PID 9002 is already dead, while real worker 9001 stays alive for 2 polls then exits,
+    # and cleanup removes remote_workers.json entry on poll 4.
+    polls = {"n": 0}
+
+    def fake_alive(pid: int) -> bool:
+        if pid == 9002:
+            return False
+        if pid == 9001:
+            polls["n"] += 1
+            if polls["n"] == 3:
+                remote.write_text("{}")
+            return polls["n"] < 3
+        return False
+
+    monkeypatch.setattr(restart_namangan, "pid_alive", fake_alive)
+    monkeypatch.setattr(restart_namangan, "jarvis_main_pid", lambda: 0)
+    monkeypatch.setattr(restart_namangan, "wait_http", lambda _url, _timeout=20.0: True)
+    monkeypatch.setattr(
+        restart_namangan.subprocess,
+        "run",
+        lambda cmd, **kwargs: MagicMock(returncode=3 if "is-active" in cmd else 0, stdout="inactive\n" if "is-active" in cmd else "", stderr=""),
+    )
+
+    rc = restart_namangan.main(["edb39945", "9002"], self_exit_grace=0, poll_interval=0.01)
+    assert rc == 0
+    assert polls["n"] >= 3
+    log_text = (tmp_path / "var" / "logs" / "restart.log").read_text()
+    assert "pid 9001, resolved from 9002" in log_text
+
+
+def test_restart_namangan_post_exit_cleanup_timeout_does_not_hang(tmp_path, monkeypatch):
+    _patch_restart_paths(monkeypatch, tmp_path)
+    (tmp_path / "var" / "state").mkdir(parents=True)
+    remote = tmp_path / "var" / "state" / "remote_workers.json"
+    remote.write_text(json.dumps({"edb39945": {"pid": 9101, "host": "namangan"}}))
+
+    monkeypatch.setattr(restart_namangan, "pid_alive", lambda _pid: False)
+    monkeypatch.setattr(restart_namangan, "jarvis_main_pid", lambda: 0)
+    monkeypatch.setattr(restart_namangan, "wait_http", lambda _url, _timeout=20.0: True)
+    monkeypatch.setattr(
+        restart_namangan.subprocess,
+        "run",
+        lambda cmd, **kwargs: MagicMock(returncode=3 if "is-active" in cmd else 0, stdout="inactive\n" if "is-active" in cmd else "", stderr=""),
+    )
+
+    rc = restart_namangan.main(
+        ["edb39945", "9101"],
+        self_exit_grace=0,
+        post_exit_cleanup_timeout=0.05,
+        poll_interval=0.01,
+    )
+    assert rc == 0
+    log_text = (tmp_path / "var" / "logs" / "restart.log").read_text()
+    assert "state entry still present after" in log_text
