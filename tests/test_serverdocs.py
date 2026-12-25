@@ -154,6 +154,105 @@ def test_treesync_rejects_paths_outside_the_root(tmp_path):
     assert not (tmp_path / "evil.md").exists()
 
 
+def test_unreadable_drive_files_do_not_trigger_false_deletions(env, monkeypatch):
+    drive, mirror, sync = env
+    for i in range(20):
+        write(drive / f"d{i}.md", f"v1-{i}")
+    sync()
+    saved = serverdocs._load()
+    saved["cache"].clear()                                       # simulate cache miss so Drive must be read again
+    serverdocs._save(saved)
+
+    real_hash = treesync.file_hash
+    blocked = {str(drive / f"d{i}.md") for i in range(1, 20)}    # 19 of 20 files unreadable (cloud-only / timeout)
+
+    def flaky_hash(path):
+        if path in blocked:
+            raise TimeoutError("Drive file hydration timed out")
+        return real_hash(path)
+
+    monkeypatch.setattr(treesync, "file_hash", flaky_hash)
+    write(drive / "d0.md", "v2-0")                               # the 1 readable file still syncs normally
+    r = sync()
+    assert "skipped" not in r and "delete_theirs" not in r
+    assert r["push"] == ["d0.md"] and r["unreadable"] == 19
+    assert len(files(mirror)) == 20
+    assert (mirror / "d0.md").read_text() == "v2-0"
+
+    # even when ALL 20 files are unreadable (e.g. cache evicted/mtime changed), base is preserved and nothing is warned
+    blocked.add(str(drive / "d0.md"))
+    saved = serverdocs._load()
+    saved["cache"].clear()
+    serverdocs._save(saved)
+    r2 = sync()
+    assert "skipped" not in r2 and r2["unreadable"] == 20
+    assert len(files(mirror)) == 20
+
+    # once Drive recovers, a server-side edit on a previously unreadable file still pulls cleanly
+    blocked.clear()
+    write(mirror / "d5.md", "server-edit-5")
+    r3 = sync()
+    assert r3 == {"pull": ["d5.md"]}
+    assert (drive / "d5.md").read_text() == "server-edit-5"
+    assert sync() == {}
+
+
+def test_unreadable_dir_and_lstat_error_preserve_cache_and_mirror(env, monkeypatch):
+    drive, mirror, sync = env
+    for i in range(15):
+        write(drive / "sub" / f"f{i}.md", f"s{i}")
+    write(drive / "root.md", "r1")
+    sync()
+
+    # 1) lstat EIO on one file keeps both its cache entry and mirror file
+    real_lstat = os.lstat
+    fail_path = str(drive / "root.md")
+
+    def flaky_lstat(path, *args, **kwargs):
+        if str(path) == fail_path:
+            raise OSError(5, "Input/output error")
+        return real_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "lstat", flaky_lstat)
+        r = sync()
+    assert "skipped" not in r and r["unreadable"] == 1
+    assert "root.md" in serverdocs._load()["cache"]
+    assert (mirror / "root.md").read_text() == "r1"
+
+    # 2) unreadable subdirectory (scandir PermissionError) does not delete its 15 files
+    subdir = drive / "sub"
+    subdir.chmod(0o000)
+    try:
+        r2 = sync()
+    finally:
+        subdir.chmod(0o755)
+    assert "skipped" not in r2 and r2["unreadable"] == 15
+    assert len(files(mirror)) == 16
+    assert len(serverdocs._load()["cache"]) == 16
+    assert sync() == {}
+
+
+def test_process_results_stays_quiet_on_unreadable_and_dedupes_real_pauses():
+    sent = []
+    errors, told, unreadable = {}, set(), {}
+    serverdocs._process_results({"skipped": "no Google Drive Servers folder on this Mac"}, errors, told, unreadable,
+                                tell=sent.append)
+    serverdocs._process_results({"namangan": {"unreadable": 196}}, errors, told, unreadable, tell=sent.append)
+    assert sent == []
+
+    # genuine mass-delete pause warns once per host even if count shifts, and resets after normal sync
+    serverdocs._process_results({"namangan": {"skipped": "would delete 0 Drive / 15 namangan files at once",
+                                              "plan": {"delete_theirs": ["a"]}}},
+                                errors, told, unreadable, tell=sent.append)
+    serverdocs._process_results({"namangan": {"skipped": "would delete 0 Drive / 16 namangan files at once",
+                                              "plan": {"delete_theirs": ["a", "b"]}}},
+                                errors, told, unreadable, tell=sent.append)
+    assert len(sent) == 1
+    serverdocs._process_results({"namangan": {}}, errors, told, unreadable, tell=sent.append)
+    assert "namangan" not in told
+
+
 def test_worker_prompt_says_where_the_docs_are():
     assert "~/dev/servers-docs" in serverdocs.PROMPT_NOTE
     assert "{serverdocs.PROMPT_NOTE}" in Path(runner.__file__).read_text()
