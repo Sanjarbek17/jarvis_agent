@@ -18,7 +18,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, grants, localboard, macjobs, maclink, memory, origin, remote
+from . import board, cluster, coremem, grants, localboard, macjobs, maclink, memory, origin, remote, websearch
 from . import runner as runner_mod
 from .config import (TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
@@ -189,6 +189,18 @@ def make_server(source: str) -> MCPServer:
             return (f"Jarvis's work:\n{await board.status_text(GROUP_PROJECT)}\n\n"
                     f"Board:\n{await board.project_board(GROUP_PROJECT)}")
         return server
+
+    @server.tool()
+    async def web_search(query: str) -> str:
+        """Search the internet (runs on the server, never on the Mac). Returns titles, links and snippets;
+        use web_fetch to read a page. Use this for any "look it up / find online" question instead of mac_task."""
+        return await websearch.search(query)
+
+    @server.tool()
+    async def web_fetch(url: str) -> str:
+        """Download a web page (from web_search results or a link Sanjar gave) and return its text. Runs on the
+        server, never on the Mac."""
+        return await websearch.fetch(url)
 
     @server.tool()
     async def remember(fact: str, kind: str = "fact", key: str = "") -> str:

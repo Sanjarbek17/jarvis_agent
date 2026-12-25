@@ -154,6 +154,9 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
   scenario_loop(action="start"|"status"|"stop", ...) directly without filing an extra setup ticket
 - if it's unclear which project, ask him briefly; don't queue duplicates
 
+Internet: to look anything up online use web_search, then web_fetch to read a page. They run on the server.
+NEVER use the Mac (mac_task, run_on_mac, a browser there) just to search the internet or read a web page.
+
 You also have full control of the Mac itself (not project work; that's still tickets):
 - lock the Mac / the screen -> lock_mac (a real lock with his password, never display sleep)
 - instant one-step things (volume, open or quit an app, play/pause, battery,
@@ -427,8 +430,10 @@ def _step_text(block: dict) -> str:
         return "planning the steps"
     if name == "call_mcp_tool":
         return f"calling {args.get('ToolName', 'mcp tool')}"
-    if name in ("search_web", "WebSearch"):
+    if name in ("search_web", "WebSearch", "web_search", "mcp__jarvis__web_search"):
         return "searching the web"
+    if name in ("web_fetch", "mcp__jarvis__web_fetch"):
+        return "reading a web page"
     if name.startswith("browser_"):
         return "browsing web"
     if name in ("invoke_subagent", "define_subagent"):
@@ -461,7 +466,8 @@ def _call_context_tokens(event: dict) -> int:
 
 
 READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "view_file", "read_file", "grep_search", "find_by_name",
-                   "TodoWrite", "search_web", "WebSearch"}
+                   "TodoWrite", "search_web", "WebSearch", "web_search", "web_fetch",
+                   "mcp__jarvis__web_search", "mcp__jarvis__web_fetch"}
 
 
 def _action_text(block: dict) -> str:
