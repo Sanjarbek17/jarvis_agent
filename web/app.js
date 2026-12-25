@@ -2285,33 +2285,7 @@ function drawWorkers() {
   document.getElementById("workers-sub").textContent = n ? `${n} running` : "Nobody is working";
   const note = workers.error || (workers.waiting ? `Next in line: ${workers.waiting}` : n ? "" : "No tickets are being worked on right now.");
 
-  const elements = [];
-  const limits = workers.limits || {};
-  const engine = workers.active_engine || limits.engine || "";
-  if (engine || workers.active_model || workers.active_account) {
-    elements.push(activeStatusCard(workers));
-  }
-
-  // Limit status cards: the engine in use first, then the other one (ticket 32b91210: Claude always shows too)
-  const models = limits.models || {};
-  const cards = [
-    ["Claude", limits.claude, {
-      isActive: engine === "claude",
-      fallbackModelLabel: models.claude?.worker_model_label || "",
-      fallbackAccount: limits.claude_account || workers.claude_account || "",
-    }],
-    ["Gemini", limits.gemini, {
-      isActive: engine === "antigravity",
-      fallbackModelLabel: models.antigravity?.worker_model_label || "",
-      fallbackAccount: limits.antigravity_account || workers.antigravity_account || "",
-    }],
-  ];
-  if (engine === "antigravity") cards.reverse();
-  for (const [modelName, lim, opts] of cards) {
-    if (lim && lim.remaining !== undefined) elements.push(limitCard(modelName, lim, opts));
-  }
-
-  elements.push(accountsCard(workers));
+  const elements = [usageCard(workers)].filter(Boolean);
 
   if (note) elements.push(h("p", { class: "muted", text: note }));
   for (const w of workers.workers) {
@@ -2334,9 +2308,7 @@ function drawWorkers() {
   box.replaceChildren(...elements);
 }
 
-// Other accounts with their usage, and buttons to switch account or engine (tickets 984496e8, ff9f2959).
-// The active/chosen account is already shown at the top ("Using right now" and its Limit Status card),
-// so it is omitted here instead of being duplicated.
+// Every account with what it has left, and buttons to switch account or engine (tickets 984496e8, ff9f2959).
 let switchMsg = "";
 let switching = false;
 
@@ -2356,15 +2328,15 @@ async function switchTo(body) {
   drawWorkers();
 }
 
-function pctBar(label, remaining, resetText = "") {
-  if (remaining == null) return null;
-  const left = Math.round(remaining * 100);
-  const used = Math.min(100, Math.max(0, 100 - left));
-  const level = left <= 0 ? "danger" : used >= 80 ? "warning" : "ok";
-  const suffix = resetText ? ` · resets ${resetText}` : "";
-  return h("div", { class: "acct-quota" },
-    h("span", { class: "muted small", text: `${label}: ${left}% left${suffix}` }),
-    h("div", { class: "limit-bar-bg" }, h("div", { class: `limit-bar-fill ${level}`, style: `width: ${used}%` })));
+// One limit: how much is LEFT (text and bar say the same thing) and when it comes back.
+function quota(label, remaining, reset = "") {
+  const left = remaining == null ? null : Math.min(100, Math.max(0, Math.round(remaining * 100)));
+  const level = left == null ? "" : left <= 0 ? "danger" : left <= 20 ? "warning" : "ok";
+  return h("div", { class: "quota" },
+    h("div", { class: "quota-text small" },
+      h("span", { class: `quota-left ${level}`.trim(), text: `${label}: ${left == null ? "no reading" : `${left}% left`}` }),
+      reset ? h("span", { class: "muted", text: `resets ${reset}` }) : null),
+    h("div", { class: "limit-bar-bg" }, h("div", { class: `limit-bar-fill ${level}`, style: `width: ${left || 0}%` })));
 }
 
 function accountState(a, nowSec = Date.now() / 1000) {
@@ -2388,165 +2360,77 @@ function accountState(a, nowSec = Date.now() / 1000) {
   };
 }
 
-function accountsCard(w) {
+function accountRow({ name, inUse, blocked, use, quotas }) {
+  return h("div", { class: `acct-row${inUse ? " active" : ""}` },
+    h("div", { class: "acct-head" },
+      h("span", { class: "acct-name", text: name }),
+      blocked ? h("span", { class: "limit-badge danger", text: blocked }) : null,
+      inUse ? h("span", { class: "limit-active-pill acct-end", text: "In use" })
+        : h("button", { class: "acct-btn acct-end", disabled: switching, text: "Use", onclick: use })),
+    h("div", { class: "quotas" }, ...quotas));
+}
+
+function usageCard(w) {
   const limits = w.limits || {};
   const engine = w.active_engine || limits.engine || "";
   const list = Array.isArray(w.accounts) ? w.accounts : [];
-  const rows = [];
-  const claudeAcct = limits.claude_account || w.claude_account || "";
-  const cl = limits.claude;
-  const clWeeklyReset = cl ? (cl.weekly_resets_str || (cl.weekly_resets_at ? whenStr(cl.weekly_resets_at) : "")) : "";
-  if ((claudeAcct || w.claude_available || (cl && cl.remaining !== undefined)) && engine !== "claude") {
-    rows.push(h("div", { class: "acct-row" },
-      h("div", { class: "acct-head" },
-        h("span", { class: "acct-name", text: `Claude · ${claudeAcct || "shared login"}${limits.claude_org ? ` (${limits.claude_org})` : ""}` }),
-        h("button", { class: "acct-btn", disabled: switching, text: "Use Claude", onclick: () => switchTo({ engine: "claude" }) })),
-      cl && cl.remaining !== undefined ? pctBar("5h", cl.remaining) : null,
-      cl && cl.weekly_remaining != null ? pctBar("Weekly", cl.weekly_remaining, clWeeklyReset) : null));
-  }
   const nowSec = Date.now() / 1000;
+  const reset = (ts, str) => (ts > nowSec ? whenStr(ts) : str || "");
+  const rows = [];
+
+  const cl = limits.claude || {};
+  const claudeAcct = limits.claude_account || w.claude_account || "";
+  if (claudeAcct || w.claude_available || cl.remaining !== undefined) {
+    rows.push(accountRow({
+      name: `Claude · ${claudeAcct || "shared login"}`,
+      inUse: engine === "claude",
+      blocked: cl.limited_by ? `${cl.limited_by === "weekly" ? "Weekly" : "5-hour"} limit used up` : "",
+      use: () => switchTo({ engine: "claude" }),
+      quotas: [quota("5-hour", cl.remaining, reset(cl.resets_at, cl.resets_at_str)),
+               quota("Week", cl.weekly_remaining, reset(cl.weekly_resets_at, cl.weekly_resets_str))],
+    }));
+  }
   list.forEach((a) => {
-    if (engine === "antigravity" && a.active) return;
-    const cur = a.active;
     const st = accountState(a, nowSec);
-    const badge = st.limited
-      ? h("span", { class: "limit-badge danger", text: `Limited${st.limitedUntil ? ` · until ${whenStr(st.limitedUntil)}` : ""}` })
-      : h("span", { class: "limit-badge ok", text: "Available" });
-    const bar5h = st.q5 != null
-      ? pctBar("5h", st.q5)
-      : (st.q5Reset ? h("div", { class: "acct-quota" }, h("span", { class: "muted small", text: "5h: Reset" })) : null);
-    rows.push(h("div", { class: "acct-row" },
-      h("div", { class: "acct-head" },
-        h("span", { class: "acct-name", text: `Gemini · ${a.email}` }),
-        cur ? h("span", { class: "limit-active-pill", text: "Selected" }) : null,
-        badge,
-        h("button", { class: "acct-btn", disabled: switching, text: "Use", onclick: () => switchTo({ account: a.email }) })),
-      bar5h,
-      pctBar("Weekly", st.qw, st.weeklyResetStr)));
+    const inUse = engine === "antigravity" && a.active;
+    const live = inUse ? limits.gemini || {} : {};        // the tracker's own, newer reading of the account in use
+    rows.push(accountRow({
+      name: `Gemini · ${a.email}`,
+      inUse,
+      blocked: st.limited ? `Limited${st.limitedUntil ? ` until ${whenStr(st.limitedUntil)}` : ""}` : "",
+      use: () => switchTo({ account: a.email }),
+      quotas: [quota("5-hour", st.q5 ?? (st.q5Reset ? 1 : live.remaining), reset(a.quota_5h_resets_at, live.resets_at_str)),
+               quota("Week", st.qw ?? live.weekly_remaining, st.weeklyResetStr || live.weekly_resets_str || "")],
+    }));
   });
   if (!rows.length && !switchMsg) return null;
-  const mode = limits.manual_engine ? "manual" : "auto";
-  return h("div", { class: "limit-card accounts-card" },
+
+  const brain = limits.brain_model_label || w.active_model_label || limits.active_model_label || limits.active_model || w.active_model
+    || (engine === "claude" ? "Claude" : engine === "antigravity" ? "Gemini" : "");
+  const worker = limits.worker_model_label || brain;
+  const fb = w.fallback || limits.fallback_info || {};
+  const fallback = Boolean(limits.fallback || fb.active);
+  const mode = fallback ? `Auto fallback${fb.until ? ` until ${whenStr(fb.until)}` : ""}` : limits.manual_engine ? "Picked by you" : "";
+  const now = [brain ? (worker !== brain ? `Brain: ${brain} · Workers: ${worker}` : brain) : "", mode].filter(Boolean).join(" · ");
+  const paused = cl.paused;
+  return h("div", { class: `limit-card usage-card${fallback || paused ? " warning" : ""}` },
     h("div", { class: "limit-header" },
-      h("span", { class: "limit-title", text: "All accounts" }),
+      h("span", { class: "limit-title", text: "Usage" }),
       h("div", { class: "acct-engines" },
-        h("button", { class: "acct-btn", disabled: switching, text: "Gemini", onclick: () => switchTo({ engine: "gemini" }) }),
-        h("button", { class: "acct-btn", disabled: switching, text: "Claude", onclick: () => switchTo({ engine: "claude" }) }),
-        h("button", { class: "acct-btn", disabled: switching || mode === "auto", text: "Auto", onclick: () => switchTo({ engine: "auto" }) }))),
+        ...[["Gemini", "gemini"], ["Claude", "claude"], ["Auto", "auto"]].map(([text, to]) =>
+          h("button", { class: "acct-btn", disabled: switching || (to === "auto" && !limits.manual_engine), text, onclick: () => switchTo({ engine: to }) })))),
+    now ? h("div", { class: "muted small", text: now }) : null,
+    paused ? h("div", { class: "limit-paused small", text: `Workers paused at ${Math.round((paused.util || 0) * 100)}% · they continue after ${paused.until_str || "the reset"}` }) : null,
     ...rows,
     switchMsg ? h("div", { class: "muted small", text: switchMsg }) : null);
-}
-
-function activeStatusCard(w) {
-  const limits = w.limits || {};
-  const engine = w.active_engine || limits.engine || "";
-  const brainModel = limits.brain_model_label || w.active_model_label || limits.active_model_label || limits.active_model || w.active_model || "";
-  const workerModel = limits.worker_model_label || brainModel;
-  const rawModel = limits.active_model || w.active_model || "";
-  const modelText = (workerModel && brainModel && workerModel !== brainModel)
-    ? `Brain: ${brainModel} · Workers: ${workerModel}`
-    : (brainModel || (engine === "claude" ? "Claude" : engine === "antigravity" ? "Gemini" : "—"));
-
-  const acct = w.active_account || limits.active_account || "";
-  const org = limits.claude_org || "";
-  const acctList = Array.isArray(w.accounts) ? w.accounts : [];
-  const nowSec = Date.now() / 1000;
-  const readyCount = acctList.filter(a => !accountState(a, nowSec).limited).length;
-  let acctText = "—";
-  if (acct) {
-    if (engine === "antigravity" && acctList.length > 0) acctText = `${acct} (${readyCount}/${acctList.length} available)`;
-    else if (engine === "claude" && org) acctText = `${acct} (${org})`;
-    else acctText = acct;
-  } else if (engine === "claude") {
-    acctText = org ? `Claude login (${org})` : "Claude login";
-  }
-
-  const fb = w.fallback || limits.fallback_info || {};
-  const isFallback = Boolean(limits.fallback || fb.active);
-  let modeLabel = "Active";
-  let modeClass = "ok";
-  if (isFallback) {
-    const until = fb.until ? whenStr(fb.until) : "";
-    modeLabel = until ? `Auto fallback · until ${until}` : "Auto fallback";
-    modeClass = "warning";
-  } else if (limits.manual_engine) {
-    modeLabel = "Manual";
-    modeClass = "";
-  }
-
-  return h("div", { class: `limit-card status-card ${isFallback ? "warning" : "active"}` },
-    h("div", { class: "limit-header" },
-      h("div", { class: "limit-title-wrap" },
-        h("span", { class: `limit-dot ${isFallback ? "warning" : "ok"}` }),
-        h("span", { class: "limit-title", text: "Using right now" })
-      ),
-      h("span", { class: `limit-badge ${modeClass}`.trim(), text: modeLabel })
-    ),
-    h("div", { class: "status-grid" },
-      h("div", { class: "status-item" },
-        h("span", { class: "status-label", text: "Model" }),
-        h("span", { class: "status-value", ...(rawModel ? { title: rawModel } : {}), text: modelText })
-      ),
-      h("div", { class: "status-item" },
-        h("span", { class: "status-label", text: "Account" }),
-        h("span", { class: "status-value", text: acctText })
-      )
-    )
-  );
 }
 
 // "21:04" today, "Sun 02:57" on another day: a fallback can last until a weekly reset (ticket 0f7d5ebb).
 function whenStr(ts) {
   const d = new Date(ts * 1000);
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   return d.toDateString() === new Date().toDateString()
     ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
-}
-
-function limitCard(modelName, lim, opts = {}) {
-  const remPct = Math.round(lim.remaining * 100);
-  const usedPct = Math.min(100, Math.max(0, Math.round((lim.util ?? (1 - lim.remaining)) * 100)));
-  const weekLeft = lim.weekly_remaining == null ? null : Math.round(lim.weekly_remaining * 100);
-  // the tracker's own verdict: the weekly bucket can block it while the 5-hour one still has room
-  const blockedBy = lim.limited_by || "";
-  const isDanger = Boolean(blockedBy) || lim.remaining <= 0 || weekLeft === 0;
-  // workers paused at Claude's 80% mark until the window resets (ticket b9f896e7)
-  const paused = lim.paused || null;
-  const pausedText = paused
-    ? `Workers paused: ${paused.kind ? `${paused.kind} usage` : "usage"} at ${Math.round((paused.util || 0) * 100)}%`
-      + ` (limit ${Math.round((paused.at || 0.8) * 100)}%) · they continue after ${paused.until_str || "the reset"}`
-    : "";
-  const isWarn = Boolean(paused) || usedPct >= 80 || (weekLeft !== null && weekLeft <= 20);
-  const levelClass = isDanger ? "danger" : isWarn ? "warning" : "ok";
-  const resetStr = lim.resets_at_str ? ` · resets at ${lim.resets_at_str}` : "";
-  const weeklyStr = weekLeft === null ? ""
-    : `Weekly: ${weekLeft}% left${lim.weekly_resets_str ? ` · resets ${lim.weekly_resets_str}` : ""}`;
-  const modelLabel = lim.model_label || lim.model || opts.fallbackModelLabel || "";
-  const accountLabel = lim.account || opts.fallbackAccount || "";
-  const accountText = accountLabel && lim.org ? `${accountLabel} (${lim.org})` : accountLabel;
-  const metaText = [modelLabel, accountText].filter(Boolean).join(" · ");
-  return h("div", { class: `limit-card ${levelClass}${opts.isActive ? " active" : ""}` },
-    h("div", { class: "limit-header" },
-      h("div", { class: "limit-title-wrap" },
-        h("span", { class: `limit-dot ${levelClass}` }),
-        h("span", { class: "limit-title", text: `${modelName} Limit Status` }),
-        opts.isActive ? h("span", { class: "limit-active-pill", text: "Active" }) : null
-      ),
-      h("span", { class: `limit-badge ${levelClass}`, text: blockedBy === "weekly"
-        ? `Weekly limit used up${lim.weekly_resets_str ? ` · until ${lim.weekly_resets_str}` : ""}`
-        : blockedBy ? "5-hour limit used up"
-        : paused ? `Workers paused${paused.until_str ? ` · until ${paused.until_str}` : ""}` : `${remPct}% remaining` })
-    ),
-    metaText ? h("div", { class: "limit-meta muted small", text: metaText }) : null,
-    pausedText ? h("div", { class: "limit-paused small", text: pausedText }) : null,
-    h("div", { class: "limit-bar-bg" },
-      h("div", { class: `limit-bar-fill ${levelClass}`, style: `width: ${usedPct}%` })
-    ),
-    h("div", { class: "limit-details" },
-      h("span", { class: "muted small", text: `${usedPct}% used (5-hour window)${resetStr}` }),
-      weeklyStr ? h("span", { class: "muted small", text: weeklyStr }) : null
-    )
-  );
 }
 
 async function pollWorkers() {

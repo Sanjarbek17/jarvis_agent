@@ -183,7 +183,6 @@ def test_web_app_js_syntax_and_rendering():
     res = subprocess.run([node, "--check", str(app_js)], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     src = app_js.read_text()
-    assert "activeStatusCard" in src
+    assert "usageCard" in src
     assert "activeStatusSummary" in src
-    assert "Using right now" in src
     assert "limit-active-pill" in src
