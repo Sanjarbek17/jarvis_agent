@@ -203,6 +203,19 @@ def blocked_question(result: str) -> str:
 Notify = Callable[[Ticket, str, str, list[Path]], Awaitable[None]]
 
 
+def keep_real_result(prev: str, new: str) -> str:
+    """A worker that already gave its final summary can be woken again (a stopped wait loop, a background
+    task ending) and answer with a short note like "the summary above stands". That note must not replace
+    the real summary Sanjar needs (ticket 8cf1da37: Bot Factory 69a3bcda). Keep the earlier summary and put
+    the later short note after it; a later NEEDS ME line stays the last line."""
+    prev, new = (prev or "").strip(), (new or "").strip()
+    if not prev or not new or len(new) >= len(prev) * 0.6:
+        return new
+    if new.splitlines()[-1].strip().upper().startswith(NEEDS_ME):
+        return prev + "\n\n" + new
+    return prev + "\n\nLater note: " + new
+
+
 def passing_cause(result: str) -> str:
     """Why a worker's failure will pass by itself (a restart, an overloaded or rate-limited API, the
     network), or "" for a real failure that needs a look. Only the end of the result is read: that's
@@ -2004,8 +2017,9 @@ class Runner:
                             cid = res.get("conversation_id")
                             if cid:
                                 _save_session(engine_session_key(run_engine), cid)
-                            result = res.get("response", "") or res.get("error", "")
                             is_error = res.get("status") != "SUCCESS"
+                            result = (res.get("response", "") or res.get("error", "")) if is_error else \
+                                keep_real_result(result, res.get("response", "") or res.get("error", ""))
                             handle.set_step("finishing up")
                             handle.end_by = time.time() + BG_AFTER_RESULT if bg else 0.0
                         if replayed:
@@ -2045,7 +2059,8 @@ class Runner:
                         if info.get("status") == "rejected":
                             rejected_until = float(info.get("resetsAt") or 0) or time.time() + LIMIT_FALLBACK
                     elif kind == "result":
-                        result, is_error = event.get("result") or "", bool(event.get("is_error"))
+                        is_error = bool(event.get("is_error"))
+                        result = (event.get("result") or "") if is_error else keep_real_result(result, event.get("result") or "")
                         handle.set_step("finishing up")
                         # still alive only for its background work: that may finish it off shortly, but never
                         # keeps the slot (or a waiting restart) for hours, like a watcher for an evening post
