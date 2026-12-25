@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 
 from . import cluster, config, filesync, maclink
-from .config import DEV, HERE, PROJECTS, REMOTE_HOSTS, node_ssh_host, project_stopped, reload_projects, remote_hosts
+from .config import DEV, HERE, REMOTE_HOSTS, node_ssh_host, project_stopped, remote_hosts
 from .paths import under_tests
 
 log = logging.getLogger("jarvis.remote")

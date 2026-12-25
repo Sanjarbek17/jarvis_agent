@@ -67,12 +67,6 @@ def projects_of(text: str) -> list[str]:
     return hits or (list(PROJECTS) if BOTH.search(text or "") else [])
 
 
-async def brief_for(project: str, text: str) -> str:
-    """The live-stats block to put in front of this message, or "" (not a status question / no live data here).
-    project: the app chat's project ("" or General: worked out from the words)."""
-    return (await live_for(project, text))[0]
-
-
 async def live_for(project: str, text: str) -> tuple[str, dict | None]:
     """brief_for, and what the answer will be a report on (ticket 0a97efa8): {"about": [projects], "read_at": when
     the oldest of its numbers was read}, or None. The chat keeps it with the answer, so a later report on the same

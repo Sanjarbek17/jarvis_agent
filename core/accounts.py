@@ -1428,31 +1428,6 @@ async def check_available_after_limit(probe_early: bool = False, probe_all: bool
         return None
 
 
-async def remove_account(spec: str, switch_to: str = "") -> tuple[bool, str]:
-    """Take an account out of the pool on every node. If it is the active one, switch away first (to `switch_to`,
-    or the best other account). Returns (ok, message)."""
-    async with _get_lock():
-        await asyncio.to_thread(reconcile_local, False)
-    store = load_store()
-    target, err = resolve_account(spec, store)
-    if err:
-        return False, err
-    if len(store["accounts"]) < 2:
-        return False, "it is the only saved account"
-    if _norm_email(store.get("active_email")) == target:
-        res = await switch_to_account(switch_to)
-        if not res.switched or res.new_email == target:
-            return False, f"couldn't switch away from it first ({res.reason or 'no other account'})"
-    async with _get_lock():
-        store = load_store()
-        store["accounts"].pop(target, None)
-        store["removed"][target] = time.time()
-        save_store(store)
-        _bump_generation()
-    synced = await _sync_to_cluster()
-    return True, f"removed {target}" + sync_note(synced)
-
-
 def resolve_account(spec: str, store: dict | None = None) -> tuple[str, str]:
     """Resolve an email, 1-based index, or unique prefix/substring to a saved account email."""
     st = load_store() if store is None else store

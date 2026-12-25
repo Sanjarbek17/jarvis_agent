@@ -111,7 +111,6 @@ def watched_group(chat_id: int, title: str = "") -> bool:
 FLATMATES_GROUP_ID = -1004352387104
 FLATMATES_TOPIC = "new flat options"
 FLATMATES_VIEW = Path.home() / "dev/side_project/projects/apartment_search/data/group_view.json"
-CALL_ON = {"needs_me", "failed"}  # runner results worth a phone call (done ones only go to Telegram)
 DAILY_CALL_AT = (20, 0)           # daily summary call, Mac local time
 SOFT_SKILLS_REMINDER_AT = (16, 0) # daily Telegram nudge to continue soft skills, Mac local time
 QUIET_HOURS = (23, 8)             # no calls from 23:00 to 08:00, Telegram only
@@ -247,7 +246,6 @@ down or restarting the Mac (that also stops Jarvis until he's back)."""
 DEFAULT_HOST = "namangan"
 DEFAULT_REMOTE_HOSTS = ("andijon", "namangan")
 NODES_FILE = HERE / "config" / "nodes.json"
-NODES_EXAMPLE = HERE / "config" / "nodes.json.example"
 NODES: dict[str, dict] = {}
 _nodes = {"mtime": 0.0}
 

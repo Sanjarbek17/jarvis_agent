@@ -200,10 +200,6 @@ def daily(text: str) -> str:
     return style2("🗓", "Today", "", summary=short, details=rest)
 
 
-def section(label: str, body: str) -> str:
-    return f"<b>{esc(label)}</b>\n{md(_cut(body))}" if body.strip() else ""
-
-
 def chunks(html_text: str, limit: int = LIMIT) -> list[str]:
     """Split at paragraph / line breaks so each part fits; never inside a <pre> block if avoidable."""
     if len(html_text) <= limit:

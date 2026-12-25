@@ -11,13 +11,12 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import board, localboard, origin, relay
+from . import localboard, origin, relay
 from .config import DEV, HERE, PROJECTS, STATE, reload_projects
 
 DEFAULT_PROJECT = "Echoes of the Valley"
 DEFAULT_REL_REPO = "game/Echoes of the Valley"
 STATE_REL = Path("game-design/story-loop.json")
-RUBRIC_REL = Path("game-design/rubric.md")
 REVIEWS_DIR_REL = Path("game-design/reviews")
 REQUIRED_MD_FILES = (
     "game-design/00-overview.md",

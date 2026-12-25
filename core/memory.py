@@ -395,10 +395,6 @@ def _when(ts: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
 
 
-def format_items(hits: list[tuple[float, dict]]) -> str:
-    return "\n".join(f"- [{it['kind']} {_when(it['ts'])} id={it['id']}] {it['text'][:700]}" for _, it in hits)
-
-
 _INTERNAL_PREFIXES = (
     "[DAILY SUMMARY]",
     "[WORKER REPORT",

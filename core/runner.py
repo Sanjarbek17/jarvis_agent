@@ -37,7 +37,7 @@ MAX_PER_PROJECT = 3   # workers on one project at once (projects.json "max_worke
 
 
 def project_cap(project: str) -> int:
-    from .config import PROJECTS, reload_projects
+    from .config import PROJECTS
     reload_projects()
     try:
         return max(1, int(PROJECTS.get(project, {}).get("max_workers", MAX_PER_PROJECT)))
@@ -312,7 +312,6 @@ class WorkerProc:
         now = time.monotonic()
         self.last_activity = now - max(0.0, initial_idle)
         self.current_step = "starting"
-        self.step_started_at = self.last_activity
         self.stalled = False
         self.stall_idle_s = 0.0
         self.terminate_at = 0.0
@@ -332,7 +331,6 @@ class WorkerProc:
     def set_step(self, step: str) -> None:
         if step and step != self.current_step:
             self.current_step = step
-            self.step_started_at = self.last_activity
 
     def kill_grace(self) -> float:
         return STALL_KILL_GRACE
@@ -1296,9 +1294,11 @@ class Runner:
                     await board.append_log(card.page_id, p["log"])
             except Exception:
                 continue
-            pending.pop(ref)
+            latest = _load_json(PENDING)     # re-read: a worker may have saved a result while we were writing
+            if latest.get(ref) == p:
+                latest.pop(ref)
+                PENDING.write_text(json.dumps(latest, ensure_ascii=False))
             log.info("%s: saved result written to the board", ref)
-        PENDING.write_text(json.dumps(pending, ensure_ascii=False))
 
     def _write_runner_status(self, now_mono: float | None = None) -> None:
         now_mono = time.monotonic() if now_mono is None else now_mono
@@ -1518,6 +1518,8 @@ class Runner:
         a long queue can't keep the slots from the others."""
         heads: dict[str, tuple[int, Ticket]] = {}
         for i, t in enumerate(queued):
+            if t.ref in self.running:          # its worker is starting; a slow board still says Queued
+                continue
             n = self.count(t.project)
             if n and (n >= project_cap(t.project) or not can_parallel(t.project)):
                 continue

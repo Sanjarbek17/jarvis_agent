@@ -8,8 +8,8 @@ import asyncio
 import contextlib
 import time
 
-from . import accounts, cluster, runner, usagewatch
-from .config import JARVIS_ENGINE, NODE_NAME
+from . import accounts, runner, usagewatch
+from .config import JARVIS_ENGINE
 
 ENGINE_COMMANDS = frozenset({
     "/engine",

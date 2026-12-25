@@ -729,7 +729,6 @@ async def dm_members(tg, flats: list[str], photos: list[str] = (), reprompt: boo
         sent_ids = []
         try:
             if valid_photos:
-                album_ok = False
                 try:
                     if len(text) <= 1024:
                         res = await tg.send_file(u.id, valid_photos, caption=text)
@@ -740,7 +739,6 @@ async def dm_members(tg, flats: list[str], photos: list[str] = (), reprompt: boo
                         msg = await tg.send_message(u.id, text)
                         if getattr(msg, "id", 0):
                             sent_ids.append(msg.id)
-                    album_ok = True
                 except Exception as img_err:
                     log.warning("Flatmates: album send failed to %s (%r), sending individual photos/documents and text", u.id, img_err)
                     for photo in valid_photos:
