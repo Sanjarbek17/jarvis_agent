@@ -57,3 +57,13 @@ def test_no_login_falls_back_to_stream_readings():
     usagewatch.observe({"status": "allowed", "rateLimitType": "five_hour", "resetsAt": now + 7200, "utilization": 0.35})
     stat = usagewatch.current_status(force=True)
     assert stat["claude"]["util"] == 0.35 and "live" not in stat["claude"]
+
+
+def test_gemini_reading_never_replaces_claudes(tmp_path, monkeypatch):
+    monkeypatch.setattr(usagewatch, "FILE", tmp_path / "usage.json")
+    now = time.time()
+    usagewatch.observe({"unifiedWindows": {"five_hour": {"utilization": 0.42, "resetsAt": now + 3600}}})
+    usagewatch.observe_gemini({"gemini_5h": {"utilization": 0.0, "remaining": 1.0, "resets_at": now + 18000}})
+    usagewatch.reset_for_account_switch("a@b.c")
+    s = usagewatch._load()
+    assert s["engine"] == "claude" and s["util"] == 0.42 and s["window"] == int(now + 3600)
