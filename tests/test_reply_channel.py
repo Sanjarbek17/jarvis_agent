@@ -39,15 +39,15 @@ def test_app_brain_sends_its_chat_in_the_tool_header(tmp_path, monkeypatch):
     started = {}
 
     async def fake_exec(*cmd, **kw):
-        started["mcp"] = json.loads(cmd[cmd.index("--mcp-config") + 1])
+        started["mcp"] = json.loads(Path(cmd[cmd.index("--mcp-config") + 1]).read_text())
         return NS(pid=1)
 
     monkeypatch.setattr(brain, "JARVIS_ENGINE", "claude")
     monkeypatch.setattr(brain.asyncio, "create_subprocess_exec", fake_exec)
     asyncio.run(b.start())
-    assert started["mcp"]["mcpServers"]["jarvis"]["headers"] == {"X-Jarvis-Origin": f"app:{chat['id']}"}
+    assert started["mcp"]["mcpServers"]["jarvis"]["headers"]["X-Jarvis-Origin"] == f"app:{chat['id']}"
     asyncio.run(brain.Brain("chat").start())                   # Telegram's brain: no header
-    assert "headers" not in started["mcp"]["mcpServers"]["jarvis"]
+    assert "X-Jarvis-Origin" not in started["mcp"]["mcpServers"]["jarvis"]["headers"]
     appserver._brains.clear()
 
 

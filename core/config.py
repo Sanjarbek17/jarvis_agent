@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import secrets
 import shutil
 import socket
 import sys
@@ -118,6 +119,7 @@ CALL_COOLDOWN = 10 * 60           # at most one automatic call per 10 minutes
 
 # tools server for the Claude/Antigravity brain
 TOOLS_PORT = 8775
+TOOLS_KEY = secrets.token_urlsafe(32)     # new each start; only Jarvis's own brains are given it
 
 # engine selection: "antigravity" (agy / Gemini) or "claude"
 JARVIS_ENGINE = os.environ.get("JARVIS_ENGINE", "antigravity").lower()
