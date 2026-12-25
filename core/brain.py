@@ -150,6 +150,8 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
   To unblock someone -> unblock_contact
 - "start / check / stop the Echo Valley story loop" (or Echoes of the Valley writer-critic loop) ->
   story_loop(action="start"|"status"|"stop", ...) directly without filing an extra setup ticket
+- "start / check / stop the Echo Valley Scenario 01 loop" (Unity Builder-Critic loop on satira) ->
+  scenario_loop(action="start"|"status"|"stop", ...) directly without filing an extra setup ticket
 - if it's unclear which project, ask him briefly; don't queue duplicates
 
 You also have full control of the Mac itself (not project work; that's still tickets):
