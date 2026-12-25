@@ -27,3 +27,13 @@ try:
 except ValueError as e:
     sys.exit(f"error: {e}")
 print(f"saved to {accounts.CLAUDE_TOKEN_FILE}; it syncs to the servers within a minute or so")
+
+# hand it to the servers right away: otherwise the lease holder's older copy could win (merge keeps the newest)
+import asyncio  # noqa: E402
+from core import cluster  # noqa: E402
+
+try:
+    sent = asyncio.run(cluster.push_accounts_to_peers())
+    print("pushed to: " + (", ".join(sent) if sent else "nobody reachable (it syncs later)"))
+except Exception as e:
+    print(f"push skipped ({type(e).__name__}); it syncs later")

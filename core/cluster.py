@@ -416,6 +416,10 @@ def unpack_state(blob: bytes) -> dict:
                     from . import accounts
                     accounts.merge_from_bytes(item.read_bytes(), target_path=dst)
                     continue
+                if rel == Path("claude_token.json"):
+                    from . import accounts
+                    accounts.merge_claude_token_bytes(item.read_bytes())
+                    continue
                 if rel == Path("app_sessions.json"):
                     from . import appserver
                     appserver.merge_sessions_from_bytes(item.read_bytes(), target_path=dst)

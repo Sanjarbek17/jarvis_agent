@@ -633,19 +633,21 @@ def merge_stores(local: dict, incoming: dict) -> dict:
 
 def export_store() -> dict:
     reconcile_local(allow_initial_claim=True)
-    return load_store()
+    return _with_claude_token(load_store())
 
 
 def export_for_cluster(is_active_host: bool = False) -> dict:
     """Export account pool for a peer. Standby hosts share discovered tokens without claiming active switch."""
     reconcile_local(allow_initial_claim=is_active_host)
-    return load_store()
+    return _with_claude_token(load_store())
 
 
 def merge_from_cluster(incoming: dict, apply: bool = True) -> dict:
     """Merge an incoming cluster account payload into local store and optionally apply to OS."""
     if not isinstance(incoming, dict):
         return {"active_email": active_email(), "switched_at": 0.0, "applied": False}
+    incoming = dict(incoming)
+    merge_claude_token(incoming.pop("claude_token", None))
     reconcile_local(allow_initial_claim=False)
     local = load_store()
     before_email = _norm_email(local.get("active_email"))
@@ -1017,6 +1019,44 @@ def _backfill_claude_token_meta() -> None:
     if fill:
         with contextlib.suppress(OSError):
             _write_json_0600(CLAUDE_TOKEN_FILE, {**data, **fill})
+
+
+def _with_claude_token(store: dict) -> dict:
+    """The account payload sent to peers also carries the shared Claude token (never saved into agy_accounts.json)."""
+    data = _read_json(CLAUDE_TOKEN_FILE, {})
+    if isinstance(data, dict) and str(data.get("token") or "").strip():
+        return {**store, "claude_token": data}
+    return store
+
+
+def merge_claude_token(incoming: object) -> bool:
+    """Keep the newer of the local and incoming shared Claude token (by `saved_at`). A token saved on any node
+    must win over the older copy the lease holder pushes, or it is overwritten within a minute. True if replaced."""
+    if not isinstance(incoming, dict):
+        return False
+    token = str(incoming.get("token") or "").strip()
+    if not token.startswith("sk-ant-"):
+        return False
+    local = _read_json(CLAUDE_TOKEN_FILE, {})
+    local_at = float(local.get("saved_at") or 0.0) if isinstance(local, dict) else 0.0
+    try:
+        incoming_at = float(incoming.get("saved_at") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if incoming_at <= local_at:
+        return False
+    _write_json_0600(CLAUDE_TOKEN_FILE, incoming)
+    apply_claude_token()
+    return True
+
+
+def merge_claude_token_bytes(raw: bytes) -> bool:
+    """Same as merge_claude_token for a synced `claude_token.json` file's bytes (cluster state unpack)."""
+    try:
+        incoming = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return merge_claude_token(incoming)
 
 
 def claude_token_saved() -> bool:
