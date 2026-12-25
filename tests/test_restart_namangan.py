@@ -314,3 +314,11 @@ def test_restart_namangan_post_exit_cleanup_timeout_does_not_hang(tmp_path, monk
     assert rc == 0
     log_text = (tmp_path / "var" / "logs" / "restart.log").read_text()
     assert "state entry still present after" in log_text
+
+
+def test_an_idle_chat_brain_is_not_a_worker():
+    """A brain is `claude -p` too and lives for hours: the restart waited for it (live on satira)."""
+    brain = "claude -p --input-format stream-json --output-format stream-json --model m"
+    assert not restart_namangan.is_worker_cmdline(brain)
+    assert not restart_namangan.is_worker_cmdline("agy -p --input-format stream-json --output-format stream-json")
+    assert restart_namangan.is_worker_cmdline("claude -p do-the-ticket --model m --output-format stream-json")
