@@ -381,6 +381,21 @@ def make_server(source: str) -> MCPServer:
         return f"Switched Antigravity account from {sw.old_email or 'none'} to {sw.new_email}.{peers}"
 
     @server.tool()
+    async def claude_token_status() -> str:
+        """Check whether a shared Claude token is saved on this node, which account it belongs to, when it was
+        saved and whether it is in use here. Never reveals the token. Use this BEFORE telling Sanjar a token
+        is missing or asking him to redo anything."""
+        from datetime import datetime
+        from . import accounts
+        st = accounts.claude_token_status()
+        if not st["saved"]:
+            return f"No Claude token is saved on this node ({st['file']} is missing or empty)."
+        when = datetime.fromtimestamp(st["saved_at"]).strftime("%Y-%m-%d %H:%M") if st["saved_at"] else "unknown time"
+        return (f"A Claude token is saved (ends …{st['last4']}), saved {when}, account: "
+                f"{st['email'] or 'email unknown'}{' / ' + st['org'] if st['org'] else ''}; "
+                f"{'in use here' if st['in_env'] else 'not yet applied in this process'}.")
+
+    @server.tool()
     async def switch_engine(engine: str = "") -> str:
         """Switch the active AI engine ('claude', 'antigravity'/'gemini', 'auto', or '' to toggle)
         and sync the change across Mac and all connected server nodes."""

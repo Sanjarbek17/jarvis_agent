@@ -22,18 +22,10 @@ elif sys.stdin.isatty():
     token = getpass.getpass("Paste your Claude token (sk-ant-...) and press Enter: ")
 else:
     token = sys.stdin.read()
-try:
-    accounts.save_claude_token(token)
-except ValueError as e:
-    sys.exit(f"error: {e}")
-print(f"saved to {accounts.CLAUDE_TOKEN_FILE}; it syncs to the servers within a minute or so")
-
-# hand it to the servers right away: otherwise the lease holder's older copy could win (merge keeps the newest)
 import asyncio  # noqa: E402
-from core import cluster  # noqa: E402
 
 try:
-    sent = asyncio.run(cluster.push_accounts_to_peers())
-    print("pushed to: " + (", ".join(sent) if sent else "nobody reachable (it syncs later)"))
+    # the same one step as pasting it into the app chat: check it, save it, switch to Claude, sync the servers
+    print(asyncio.run(accounts.capture_claude_token(token)) or "error: not a Claude token (expected sk-ant-...)")
 except Exception as e:
-    print(f"push skipped ({type(e).__name__}); it syncs later")
+    sys.exit(f"error: {type(e).__name__}: {e}")

@@ -1082,6 +1082,86 @@ def apply_claude_token() -> bool:
     return True
 
 
+CLAUDE_TOKEN_RE = re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")
+
+
+def find_claude_token(text: str) -> str:
+    """The sk-ant token pasted anywhere in `text` ('' if none); the longest match wins."""
+    found = CLAUDE_TOKEN_RE.findall(text or "")
+    return max(found, key=len) if found else ""
+
+
+def claude_token_status() -> dict:
+    """Non-secret facts about the saved shared Claude token: saved, email, org, saved_at, last4, applied here.
+    Jarvis reads this instead of guessing (and never tells Sanjar to redo a step without checking it)."""
+    data = _read_json(CLAUDE_TOKEN_FILE, {})
+    token = str(data.get("token") or "").strip() if isinstance(data, dict) else ""
+    info = claude_account_info()
+    return {
+        "saved": bool(token),
+        "email": info["email"],
+        "org": info["org"],
+        "saved_at": float(data.get("saved_at") or 0.0) if token else 0.0,
+        "last4": token[-4:] if token else "",
+        "in_env": bool(token) and (IS_MAC or os.environ.get(CLAUDE_TOKEN_ENV) == token),
+        "file": str(CLAUDE_TOKEN_FILE),
+    }
+
+
+async def verify_claude_token(token: str, timeout: float = 90.0) -> tuple[bool, str]:
+    """Make one tiny real call with this token. (ok, detail): the token is never part of detail."""
+    cli = claude_cli()
+    if not cli:
+        return False, "the claude CLI isn't installed on this node"
+    env = {**os.environ, CLAUDE_TOKEN_ENV: token}
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            cli, "-p", "Reply with the single word: ok", "--max-turns", "1",
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(Exception):
+            proc.kill()
+        return False, "the check call timed out"
+    except OSError as e:
+        return False, f"couldn't run claude ({type(e).__name__})"
+    text = out.decode("utf-8", "replace").strip()
+    if proc.returncode == 0 and text:
+        return True, "a test call worked"
+    return False, (text.replace(token, "[secret]")[:200] or f"claude exited with {proc.returncode}")
+
+
+async def capture_claude_token(text: str) -> str:
+    """Sanjar pasted a message holding an sk-ant token (app chat or Telegram DM): check it with a real call,
+    save it straight into the token store, switch the engine to Claude, sync it to the servers, and return a
+    plain confirmation with no secret in it. '' if `text` holds no token. Call this BEFORE the text is
+    redacted, or no one can ever read the token again."""
+    token = find_claude_token(text)
+    if not token:
+        return ""
+    ok, detail = await verify_claude_token(token)
+    if not ok:
+        return (f"That token didn't work ({detail}), so I did not save it. Run `claude setup-token` again "
+                "and paste the new one.")
+    try:
+        save_claude_token(token)
+    except (ValueError, OSError) as e:
+        return f"Couldn't save the token: {e}"
+    st = claude_token_status()
+    who = st["email"] or "an account whose email I couldn't read"
+    lines = [f"✅ Claude token saved for {who} (ends …{st['last4']}); a test call worked."]
+    try:
+        sw = await switch_engine("claude")
+        lines.append("✅ Engine is now Claude." if sw.switched else f"⚠️ Saved, but didn't switch the engine ({sw.reason}).")
+    except Exception as e:
+        log.warning("engine switch after token capture failed: %s", type(e).__name__)
+        lines.append("⚠️ Saved, but switching the engine failed; say 'switch to claude'.")
+    synced = await _sync_to_cluster()
+    lines.append("✅ Servers:" + (sync_note(synced).replace(" Synced to:", " synced to", 1) or " no peers reachable (it syncs later)."))
+    return "\n".join(lines)
+
+
 def claude_fallback_enabled() -> bool:
     """True if falling back to Claude when all Antigravity accounts hit quota is enabled & available."""
     raw = os.environ.get("JARVIS_CLAUDE_FALLBACK", "1").strip().lower()
