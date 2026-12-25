@@ -1034,6 +1034,64 @@ def make_server(source: str) -> MCPServer:
             return f"Stopped {project} story loop at round {res['round']}.{extra}"
         return f"Unknown story_loop action {action!r}: use status, start, or stop."
 
+    @server.tool()
+    async def scenario_loop(
+        action: str = "status",
+        project: str = "Echoes of the Valley",
+        host: str = "satira",
+        max_rounds: int = 6,
+        min_rounds: int = 2,
+        focus: str = "",
+        ctx: Context = None,
+    ) -> str:
+        """Inspect, start, or stop the Scenario 01 Unity Builder-Critic loop for Echoes of the Valley.
+        action: "status", "start", or "stop".
+        host: execution server pinned for Unity 6 HDRP tickets (default "satira").
+        max_rounds: hard round safeguard (1..10, default 6).
+        min_rounds: minimum Critic rounds before EXTRAORDINARY can pass (default 2).
+        focus: optional focus note for Round 1 Critic."""
+        from . import scenarioloop
+        act = (action or "status").strip().lower()
+        repo = scenarioloop.default_repo(project)
+        if act == "status":
+            return scenarioloop.status_text(repo, project=project)
+        if act == "start":
+            if project not in board.boards():
+                return f"Unknown project {project!r}."
+            if why := project_stopped(project):
+                return f"{project} is stopped ({why}). Resume it first."
+            try:
+                res = await asyncio.to_thread(
+                    scenarioloop.start_loop,
+                    repo,
+                    project=project,
+                    host=host,
+                    max_rounds=max_rounds,
+                    min_rounds=min_rounds,
+                    focus=focus,
+                )
+            except Exception as e:
+                return f"Couldn't start Scenario 01 loop: {e}"
+            origin.set(res["ticket_ref"], origin.from_ctx(ctx))
+            return (
+                f"Started {project} Scenario 01 Builder-Critic loop on {res['host']} "
+                f"(Round 1/{res['max_rounds']} Critic, min {min_rounds} rounds before EXTRAORDINARY). "
+                f"Queued Critic ticket {res['ticket_ref']}."
+            )
+        if act == "stop":
+            res = scenarioloop.stop_loop(repo, project=project, reason="stopped via Jarvis tool")
+            stopped_refs: list[str] = []
+            for t in await board.all_tickets(project):
+                if t.title.startswith(scenarioloop.TITLE_PREFIX) and t.jarvis in ("Queued", "Working"):
+                    if t.jarvis == "Working" and hooks.runner:
+                        hooks.runner.stop_project(t.ref, "scenario 01 loop stopped")
+                    else:
+                        await board.unqueue(t, "scenario 01 loop stopped")
+                    stopped_refs.append(t.ref)
+            extra = f" Stopped/unqueued {', '.join(stopped_refs)}." if stopped_refs else ""
+            return f"Stopped {project} Scenario 01 loop at round {res['round']}.{extra}"
+        return f"Unknown scenario_loop action {action!r}: use status, start, or stop."
+
     return server
 
 
