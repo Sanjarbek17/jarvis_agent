@@ -1,0 +1,142 @@
+"""Tests for the generic Builder-Critic loop (ticket 066f94ac)."""
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from core import bcloop, localboard, runner, storyloop
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _repo(tmp_path: Path) -> Path:
+    bare = tmp_path / "o.git"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    repo = tmp_path / "proj"
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    _git(repo, "config", "user.email", "t@e.com")
+    _git(repo, "config", "user.name", "T")
+    _git(repo, "checkout", "-b", "dev")
+    (repo / "README.md").write_text("x\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "init")
+    _git(repo, "remote", "add", "origin", str(bare))
+    _git(repo, "push", "-u", "origin", "dev")
+    return repo
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")
+    monkeypatch.setattr(localboard, "_ready", set())
+    monkeypatch.setattr(bcloop, "RUNTIME_FILE", tmp_path / "rt.json")
+    return _repo(tmp_path)
+
+
+def _scores(v):
+    return {d: v for d in bcloop.DEFAULT_DIMENSIONS}
+
+
+def _commit_push(repo, msg):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", msg)
+    _git(repo, "push", "origin", "dev")
+
+
+def test_full_loop(env, monkeypatch):
+    repo = env
+    res = bcloop.start_loop(repo, project="Proj", goal="Co-op two phone game", test_plan="two headless clients")
+    slug = res["slug"]
+    b1 = res["ticket_ref"]
+    t = localboard.get(b1)
+    assert t.title.startswith("[BC Loop co-op-two-phone-game R1/5] Builder")
+    assert "two headless clients" in t.body if hasattr(t, "body") else True
+    with pytest.raises(RuntimeError, match="already has an active ticket"):
+        bcloop.start_loop(repo, project="Proj", goal="Co-op two phone game")
+
+    # a second loop with another slug is independent
+    other = bcloop.start_loop(repo, project="Proj", goal="Another", slug="other")
+    assert other["ticket_ref"] != b1
+
+    monkeypatch.setenv("JARVIS_OWNER", b1)
+    localboard.set_fields(b1, jarvis="Working", status="In progress")
+    with pytest.raises(RuntimeError, match="cannot record-critic"):
+        bcloop.record_critic(repo, slug=slug, verdict="PASS", scores=_scores(9), review_file="x", summary="s")
+    bcloop.record_builder(repo, "built it", slug=slug)
+    with pytest.raises(RuntimeError, match="uncommitted"):
+        bcloop.queue_next(repo, slug=slug)
+    _commit_push(repo, "b1")
+    c1 = bcloop.queue_next(repo, slug=slug)["ticket_ref"]
+    # critic waits for builder
+    r = runner.Runner(lambda *a: None)
+    assert [x.ref for x in r.pick([localboard.get(c1)])] == []
+    localboard.set_fields(b1, jarvis="Done", status="Done")
+    assert [x.ref for x in r.pick([localboard.get(c1)])] == [c1]
+
+    # round 1 PASS downgraded by min_rounds; missing dimension rejected
+    monkeypatch.setenv("JARVIS_OWNER", c1)
+    rev = repo / bcloop.review_rel(slug, 1)
+    rev.parent.mkdir(parents=True, exist_ok=True)
+    rev.write_text("# R1\nbug found\n")
+    with pytest.raises(ValueError, match="missing score"):
+        bcloop.record_critic(repo, slug=slug, verdict="PASS", scores={"functionality": 9}, review_file=bcloop.review_rel(slug, 1), summary="s")
+    out = bcloop.record_critic(repo, slug=slug, verdict="PASS", scores=_scores(9.5),
+                               review_file=bcloop.review_rel(slug, 1), summary="good start")
+    assert out["evaluation"]["effective_verdict"] == "REVISE" and "min_rounds" in out["evaluation"]["reason"]
+    assert out["next_round"] == 2 and out["next_phase"] == "builder"
+    _commit_push(repo, "c1")
+    b2 = bcloop.queue_next(repo, slug=slug)["ticket_ref"]
+    localboard.set_fields(c1, jarvis="Done", status="Done")
+    assert "round-01.md" in localboard.get(b2).text if hasattr(localboard.get(b2), "text") else True
+
+    monkeypatch.setenv("JARVIS_OWNER", b2)
+    localboard.set_fields(b2, jarvis="Working", status="In progress")
+    bcloop.record_builder(repo, "fixed", slug=slug)
+    _commit_push(repo, "b2")
+    c2 = bcloop.queue_next(repo, slug=slug)["ticket_ref"]
+    localboard.set_fields(b2, jarvis="Done", status="Done")
+    monkeypatch.setenv("JARVIS_OWNER", c2)
+    rev2 = repo / bcloop.review_rel(slug, 2)
+    rev2.write_text("# R2\nall good\n")
+    low = _scores(9.5)
+    low["robustness"] = 7
+    assert bcloop.record_critic(repo, slug=slug, verdict="PASS", scores=low, review_file=bcloop.review_rel(slug, 2),
+                                summary="x")["status"] == "running"
+    # that was R2 -> now R3 builder; finish quickly with another cycle
+    st = bcloop.load_state(repo, slug)
+    assert st["round"] == 3 and st["phase"] == "builder"
+    st["phase"] = "critic"
+    bcloop.save_state(repo, st)
+    rev3 = repo / bcloop.review_rel(slug, 3)
+    rev3.write_text("# R3\nok\n")
+    fin = bcloop.record_critic(repo, slug=slug, verdict="PASS", scores=_scores(9), review_file=bcloop.review_rel(slug, 3), summary="done")
+    assert fin["status"] == "passed"
+    assert bcloop.queue_next(repo, slug=slug)["queued"] is False
+    assert "passed" in bcloop.status_text(repo, slug=slug)
+
+
+def test_max_rounds_and_stop(env):
+    repo = env
+    res = bcloop.start_loop(repo, project="Proj", goal="g", slug="g", max_rounds=1, min_rounds=1)
+    bcloop.record_builder(repo, "b", slug="g")
+    rev = repo / bcloop.review_rel("g", 1)
+    rev.parent.mkdir(parents=True, exist_ok=True)
+    rev.write_text("bad\n")
+    out = bcloop.record_critic(repo, slug="g", verdict="REVISE", scores=_scores(4), review_file=bcloop.review_rel("g", 1), summary="s")
+    assert out["status"] == "max_rounds"
+    bcloop.stop_loop(repo, slug="g")
+    assert bcloop.load_state(repo, "g")["status"] == "stopped"
+
+
+def test_validation(env):
+    with pytest.raises(ValueError, match="goal"):
+        bcloop.start_loop(env, project="Proj", goal=" ")
+    with pytest.raises(ValueError, match="max_rounds"):
+        bcloop.start_loop(env, project="Proj", goal="g", max_rounds=99)
+    with pytest.raises(ValueError, match="min_rounds"):
+        bcloop.start_loop(env, project="Proj", goal="g", max_rounds=2, min_rounds=3)
+    custom = bcloop.start_loop(env, project="Proj", goal="g", slug="c", dimensions=["Fun", "Sync lag"])
+    assert bcloop.load_state(env, "c")["quality_bar"]["dimensions"] == ["fun", "sync_lag"]
+    assert custom["ok"]

@@ -1064,6 +1064,78 @@ def make_server(source: str) -> MCPServer:
         return f"Unknown story_loop action {action!r}: use status, start, or stop."
 
     @server.tool()
+    async def builder_critic_loop(
+        action: str = "status",
+        project: str = "",
+        goal: str = "",
+        slug: str = "",
+        test_plan: str = "",
+        max_rounds: int = 5,
+        min_rounds: int = 2,
+        focus: str = "",
+        host: str = "",
+        dimensions: str = "",
+        min_score: float = 8.0,
+        min_average: float = 8.5,
+        ctx: Context = None,
+    ) -> str:
+        """Generic Builder-Critic loop for ANY project: a Builder worker builds/fixes, then a SEPARATE Critic
+        worker (fresh context) really runs/plays/tests it and writes concrete findings; repeat until the pass bar
+        or max_rounds. Each side is its own board ticket chained after the other.
+        action: "start", "status" or "stop".
+        project: board project name. goal: what to build (start). slug: loop id (default from goal; needed
+        to pick one when a project has several loops). test_plan: how the Critic must run/play/test it
+        (e.g. "open on two phones, play a full round"). max_rounds 1..10, min_rounds before PASS is allowed.
+        host: optional machine for the tickets. dimensions: optional comma-separated rubric names.
+        min_score/min_average: pass bar per dimension / average (1-10)."""
+        from . import bcloop
+        act = (action or "status").strip().lower()
+        if not project:
+            return "project is required."
+        try:
+            repo = bcloop.default_repo(project)
+        except ValueError as e:
+            return str(e)
+        if act == "status":
+            return bcloop.status_text(repo, slug=slug)
+        if act == "start":
+            if project not in board.boards():
+                return f"Unknown project {project!r}."
+            if why := project_stopped(project):
+                return f"{project} is stopped ({why}). Resume it first."
+            dims = [d.strip() for d in dimensions.split(",") if d.strip()] or None
+            try:
+                res = await asyncio.to_thread(
+                    bcloop.start_loop, repo, project=project, goal=goal, slug=slug, test_plan=test_plan,
+                    focus=focus, host=host, max_rounds=max_rounds, min_rounds=min_rounds,
+                    dimensions=dims, min_score=min_score, min_average=min_average,
+                )
+            except Exception as e:
+                return f"Couldn't start builder-critic loop: {e}"
+            origin.set(res["ticket_ref"], origin.from_ctx(ctx))
+            return (
+                f"Started Builder-Critic loop {res['slug']} on {project} (round 1/{res['max_rounds']}, "
+                f"min {min_rounds}). Queued Builder ticket {res['ticket_ref']}."
+            )
+        if act == "stop":
+            try:
+                res = bcloop.stop_loop(repo, slug=slug, reason="stopped via Jarvis tool")
+            except Exception as e:
+                return f"Couldn't stop: {e}"
+            tag = f"{bcloop.TITLE_PREFIX} {res['slug']}"
+            stopped_refs: list[str] = []
+            for t in await board.all_tickets(project):
+                if t.title.startswith(tag) and t.jarvis in ("Queued", "Working"):
+                    if t.jarvis == "Working" and hooks.runner:
+                        hooks.runner.stop_project(t.ref, "builder-critic loop stopped")
+                    else:
+                        await board.unqueue(t, "builder-critic loop stopped")
+                    stopped_refs.append(t.ref)
+            extra = f" Stopped/unqueued {', '.join(stopped_refs)}." if stopped_refs else ""
+            return f"Stopped loop {res['slug']} at round {res['round']}.{extra}"
+        return f"Unknown builder_critic_loop action {action!r}: use status, start, or stop."
+
+    @server.tool()
     async def scenario_loop(
         action: str = "status",
         project: str = "Echoes of the Valley",
