@@ -772,6 +772,10 @@ Sanjar is away from the computer and won't approve anything, so work on your own
 - Never touch ~/Documents, ~/Desktop or ~/Downloads (not even `ls`): macOS asks for permission
   there and the command hangs forever, since nobody is at the Mac to click Allow. If a note or
   memory says to put files there, skip that step and mention it in your summary.
+- Never run anything that makes macOS show a password, Touch ID, keychain or permission prompt (sudo, `security`
+  keychain reads, Accessibility/Screen Recording/Automation/Full Disk Access, installers, system settings, a first
+  access to a protected folder or app) without asking first: nobody is at the Mac to click, so it hangs forever.
+  Pick another way if there is one; otherwise stop and end with {NEEDS_ME} <what needs the prompt and why>.
 - To send Sanjar a file (an APK, a PDF...), run:
   {HERE / ".venv/bin/python"} {HERE / "scripts/send_file.py"} <file> "<caption>"
 {serverdocs.PROMPT_NOTE}{_theater_preview_note(t)}
