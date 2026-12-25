@@ -143,23 +143,51 @@ def _save(data: dict) -> None:
     os.replace(tmp, SAVED)
 
 
+def _unreadable_set(manifest: dict, candidates: set[str]) -> set[str]:
+    bad = set(manifest.get("unreadable", ())) & candidates
+    dirs = set(manifest.get("unreadable_dirs", ()))
+    if not dirs:
+        return bad
+    if "" in dirs:
+        return set(candidates)
+    prefixes = tuple(d + "/" for d in dirs)
+    return bad | {r for r in candidates if r in dirs or r.startswith(prefixes)}
+
+
 def sync_host(remote: Remote, root: Path, base: dict, cache: dict, now: float | None = None) -> tuple[dict, dict]:
     """One round of Drive <-> one server's mirror. Returns (the new base, a report)."""
     now = now or time.time()
     mine_m = treesync.manifest(str(root), cache)
     theirs_m = remote.manifest(MIRROR)
-    if base and not mine_m["files"]:
-        return base, {"skipped": "the Drive folder looks empty (not synced yet?)"}
     if not theirs_m["exists"]:
         base = {}                                # a new or wiped server: copy everything there, delete nothing
     mine = {r: v[0] for r, v in mine_m["files"].items()}
     theirs = {r: v[0] for r, v in theirs_m["files"].items()}
-    p = plan(base, mine, theirs)
-    if too_many_deletes(len(p["delete_mine"]), len(mine)) or too_many_deletes(len(p["delete_theirs"]), len(theirs)):
+    candidates = set(base) | set(mine) | set(theirs)
+    unreadable_mine = _unreadable_set(mine_m, candidates)
+    unreadable_theirs = _unreadable_set(theirs_m, candidates)
+    skip_rels = unreadable_mine | unreadable_theirs
+    if base and not mine_m["files"] and not skip_rels:
+        return base, {"skipped": "the Drive folder looks empty (not synced yet?)"}
+    p = plan(
+        {r: h for r, h in base.items() if r not in skip_rels},
+        {r: h for r, h in mine.items() if r not in skip_rels},
+        {r: h for r, h in theirs.items() if r not in skip_rels},
+    )
+    mine_total = len(set(mine) | (unreadable_mine & set(base)))
+    theirs_total = len(set(theirs) | (unreadable_theirs & set(base)))
+    if too_many_deletes(len(p["delete_mine"]), mine_total) or too_many_deletes(len(p["delete_theirs"]), theirs_total):
         return base, {"skipped": f"would delete {len(p['delete_mine'])} Drive / {len(p['delete_theirs'])} "
                                  f"{remote.host} files at once", "plan": p}
+    unreadable_count = len(skip_rels | set(mine_m.get("unreadable", ())) | set(theirs_m.get("unreadable", ())))
+    if not unreadable_count and (mine_m.get("unreadable_dirs") or theirs_m.get("unreadable_dirs")):
+        unreadable_count = len(mine_m.get("unreadable_dirs", ())) + len(theirs_m.get("unreadable_dirs", ()))
     if not any(p.values()):
-        return {r: h for r, h in mine.items() if theirs.get(r) == h}, {}
+        new_base = {r: h for r, h in mine.items() if theirs.get(r) == h}
+        for r in skip_rels:
+            if r in base:
+                new_base[r] = base[r]
+        return new_base, ({"unreadable": unreadable_count} if unreadable_count else {})
 
     extra: dict[str, tuple[bytes, float]] = {}   # files for the server that aren't in Drive as they are
     wanted = p["pull"] + p["conflicts"]
@@ -194,12 +222,14 @@ def sync_host(remote: Remote, root: Path, base: dict, cache: dict, now: float | 
     mine = {r: v[0] for r, v in treesync.manifest(str(root), cache)["files"].items()}
     theirs = {r: v[0] for r, v in remote.manifest(MIRROR)["files"].items()}
     new_base = {r: h for r, h in mine.items() if theirs.get(r) == h}
-    for r, h in base.items():                    # changed again meanwhile: next round decides from the old base
-        if r not in new_base and (r in mine or r in theirs):
+    for r, h in base.items():                    # changed again meanwhile (or unreadable this round): keep old base
+        if r not in new_base and (r in mine or r in theirs or r in skip_rels):
             new_base[r] = h
     report = {k: v for k, v in p.items() if v}
     if conflicts:
         report["conflicts"] = conflicts
+    if unreadable_count:
+        report["unreadable"] = unreadable_count
     return new_base, report
 
 
@@ -265,32 +295,49 @@ def _tell(text: str) -> None:
         log.warning("server docs: couldn't tell Sanjar: %s", e)
 
 
+def _process_results(results: dict, errors: dict[str, str], told: set[str],
+                     unreadable: dict[str, int], tell=_tell) -> None:
+    for host, r in results.items():
+        if not isinstance(r, dict):
+            continue
+        if r.get("error"):
+            if errors.get(host) != r["error"]:
+                log.warning("server docs: %s: %s", host, r["error"])
+            errors[host] = r["error"]
+            continue
+        errors.pop(host, None)
+        n_unreadable = r.get("unreadable", 0)
+        if n_unreadable != unreadable.get(host, 0):
+            if n_unreadable:
+                log.warning("server docs: %s: %d unreadable file(s) skipped", host, n_unreadable)
+            unreadable[host] = n_unreadable
+        logged = {k: v for k, v in r.items() if k != "unreadable"}
+        if logged:
+            log.info("server docs: %s: %s", host, json.dumps(logged)[:600])
+        if r.get("conflicts"):
+            pairs = "; ".join(f"{a} (other version kept as {Path(b).name})" for a, b in r["conflicts"])
+            tell(f"📄 Server docs were edited both in Drive and on "
+                 f"{host.capitalize()} at once: {pairs}. The newer one stays.")
+        if r.get("skipped") and r.get("plan"):
+            if host not in told:
+                told.add(host)
+                tell(f"⚠️ Server docs sync with {host.capitalize()} paused: it "
+                     f"{r['skipped']}. Check the Servers folder in Drive.")
+        else:
+            told.discard(host)
+
+
 async def run_forever(interval: float = INTERVAL) -> None:
     """On the Mac, for as long as its Jarvis runs (standby or primary)."""
     if not IS_MAC:
         return
     errors: dict[str, str] = {}
     told: set[str] = set()                       # a paused sync is said once, not every round
+    unreadable: dict[str, int] = {}
     while True:
         try:
             results = await asyncio.to_thread(sync_once)
-            for host, r in results.items():
-                if r.get("error"):
-                    if errors.get(host) != r["error"]:
-                        log.warning("server docs: %s: %s", host, r["error"])
-                    errors[host] = r["error"]
-                    continue
-                errors.pop(host, None)
-                if r:
-                    log.info("server docs: %s: %s", host, json.dumps(r)[:600])
-                if r.get("conflicts"):
-                    pairs = "; ".join(f"{a} (other version kept as {Path(b).name})" for a, b in r["conflicts"])
-                    await asyncio.to_thread(_tell, f"📄 Server docs were edited both in Drive and on "
-                                                   f"{host.capitalize()} at once: {pairs}. The newer one stays.")
-                if r.get("skipped") and r.get("plan") and f"{host}:{r['skipped']}" not in told:
-                    told.add(f"{host}:{r['skipped']}")
-                    await asyncio.to_thread(_tell, f"⚠️ Server docs sync with {host.capitalize()} paused: it "
-                                                   f"{r['skipped']}. Check the Servers folder in Drive.")
+            await asyncio.to_thread(_process_results, results, errors, told, unreadable)
         except Exception:
             log.exception("server docs sync failed")
         await asyncio.sleep(interval)

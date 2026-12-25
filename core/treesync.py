@@ -9,10 +9,12 @@ Commands (root may start with ~):
   get <root>           stdin: JSON list of relpaths; stdout: tar.gz of those that exist
   apply <root>         stdin: tar.gz of files to write (+ optional DELETES member, a JSON list); prints counts
 """
+import errno
 import hashlib
 import io
 import json
 import os
+import stat
 import sys
 import tarfile
 import tempfile
@@ -44,24 +46,66 @@ def file_hash(path):
     return h.hexdigest()
 
 
+def _under_dir(rel, dirs):
+    return "" in dirs or rel in dirs or any(rel.startswith(d + "/") for d in dirs)
+
+
 def manifest(root, cache=None, follow=False):
-    """{"exists", "files": {rel: [sha256, size, mtime]}}. cache: {rel: [size, mtime_ns, sha256]}, reused when the
-    size and mtime still match and updated in place (Drive files are only hashed again when they change)."""
+    """{"exists", "files": {rel: [sha256, size, mtime]}} (plus optional "unreadable" / "unreadable_dirs").
+    cache: {rel: [size, mtime_ns, sha256]}, reused when the size and mtime still match and updated in place
+    (Drive files are only hashed again when they change). Files/dirs that fail with OSError (e.g. cloud-only
+    Drive files that cannot be hydrated) are reported separately so callers do not treat them as deletions."""
     root = os.path.expanduser(root)
     if not os.path.isdir(root):
         return {"exists": False, "files": {}}
     files = {}
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=follow):   # follow: skills can be symlinked
+    unreadable = []
+    unreadable_dirs = []
+
+    def on_err(err):
+        if getattr(err, "errno", None) in (errno.ENOENT, errno.ENOTDIR):
+            return
+        fname = getattr(err, "filename", None)
+        if not fname:
+            unreadable_dirs.append("")
+            return
+        rel_dir = os.path.relpath(fname, root).replace(os.sep, "/")
+        if rel_dir == ".":
+            unreadable_dirs.append("")
+        elif not skipped(rel_dir):
+            unreadable_dirs.append(rel_dir)
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=follow, onerror=on_err):   # follow: skills can be symlinked
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for name in sorted(filenames):
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root).replace(os.sep, "/")
-            if skipped(rel) or not os.path.isfile(full) or (os.path.islink(full) and not follow):
+            if skipped(rel):
                 continue
             try:
-                st = os.stat(full)
-                if st.st_size > MAX_FILE:
+                lst = os.lstat(full)
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                    unreadable.append(rel)
+                continue
+            if stat.S_ISDIR(lst.st_mode):
+                # os.walk places an entry in filenames when entry.is_dir() raises OSError
+                unreadable_dirs.append(rel)
+                continue
+            if stat.S_ISLNK(lst.st_mode):
+                if not follow:
                     continue
+                try:
+                    st = os.stat(full)
+                except OSError as e:
+                    if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                        unreadable.append(rel)
+                    continue
+            else:
+                st = lst
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE:
+                continue
+            try:
                 hit = (cache or {}).get(rel)
                 if hit and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
                     digest = hit[2]
@@ -70,12 +114,20 @@ def manifest(root, cache=None, follow=False):
                     if cache is not None:
                         cache[rel] = [st.st_size, st.st_mtime_ns, digest]
             except OSError:
+                unreadable.append(rel)
                 continue                    # vanished or unreadable right now: next round sees it
             files[rel] = [digest, st.st_size, int(st.st_mtime)]
     if cache is not None:
-        for rel in [r for r in cache if r not in files]:
+        bad = set(unreadable)
+        bad_dirs = set(unreadable_dirs)
+        for rel in [r for r in cache if r not in files and r not in bad and not _under_dir(r, bad_dirs)]:
             del cache[rel]
-    return {"exists": True, "files": files}
+    out = {"exists": True, "files": files}
+    if unreadable:
+        out["unreadable"] = unreadable
+    if unreadable_dirs:
+        out["unreadable_dirs"] = unreadable_dirs
+    return out
 
 
 def pack(root, rels, extra=None, deletes=None):
