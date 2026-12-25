@@ -21,6 +21,7 @@ is_worker_pid() {
   case "$exe" in
     agy|claude)
       case " $cmd " in
+        *" --input-format "*) return 1 ;;   # Jarvis's own chat brain, not a ticket worker
         *" -p "*) return 0 ;;
       esac
       ;;

@@ -76,12 +76,14 @@ def parent_pid(pid: int) -> int:
 
 
 def is_worker_cmdline(cmd: str) -> bool:
-    """Return True if cmdline represents an agy or claude -p ticket worker."""
+    """Return True if cmdline represents an agy or claude -p ticket worker. Jarvis's own chat brains are
+    `claude -p` too, and stay alive while idle: only they read their messages from stdin (--input-format).
+    Counting them as workers left a restart waiting for as long as the brain lived."""
     parts = cmd.strip().split()
     if not parts:
         return False
     exe = Path(parts[0]).name
-    return exe in ("agy", "claude") and "-p" in parts[1:]
+    return exe in ("agy", "claude") and "-p" in parts[1:] and "--input-format" not in parts
 
 
 def _load_json_dict(path: Path) -> dict:
