@@ -1,4 +1,4 @@
-"""Ticket 984496e8, ff9f2959: the website switches account / engine and hides the active account from All accounts."""
+"""Ticket 984496e8, ff9f2959: the website switches account / engine and lists every account once in the Usage card."""
 import shutil
 import subprocess
 
@@ -45,7 +45,7 @@ def test_bad_requests(client):
     assert sent == []
 
 
-def test_accounts_card_does_not_duplicate_active_account():
+def test_usage_card_lists_every_account_once():
     node = shutil.which("node")
     assert node, "node is needed to run web/app.js checks"
     script = r"""
@@ -117,66 +117,34 @@ const base = {
   ],
 };
 
-// When Gemini b@x.com is active, All accounts omits b@x.com instead of duplicating it.
-const gemCard = sandbox.accountsCard({ ...base, active_engine: "antigravity", active_account: "b@x.com" });
-const gemRows = gemCard.children.filter(c => (c.className || "").includes("acct-row")).map(collectText);
-if (gemRows.length !== 3) throw new Error("Expected 3 rows when Gemini active, got: " + JSON.stringify(gemRows));
-if (gemRows.some(r => r.includes("b@x.com"))) throw new Error("Active Gemini account duplicated: " + JSON.stringify(gemRows));
-if (!gemRows[0].includes("sanjar@claude.ai") || !gemRows[1].includes("a@x.com") || !gemRows[2].includes("c@x.com")) {
-  throw new Error("Unexpected Gemini rows: " + JSON.stringify(gemRows));
-}
+const rowsOf = (card) => card.children.filter(c => (c.className || "").includes("acct-row")).map(collectText);
+const has = (text, ...parts) => parts.forEach((p) => { if (!text.includes(p)) throw new Error(`missing "${p}" in: ${text}`); });
 
-// When Claude is active, All accounts omits Claude and keeps all Gemini accounts (marking Selected).
-const clCard = sandbox.accountsCard({ ...base, active_engine: "claude", active_account: "sanjar@claude.ai" });
-const clRows = clCard.children.filter(c => (c.className || "").includes("acct-row")).map(collectText);
-if (clRows.length !== 3) throw new Error("Expected 3 rows when Claude active, got: " + JSON.stringify(clRows));
-if (clRows.some(r => r.includes("sanjar@claude.ai"))) throw new Error("Active Claude account duplicated: " + JSON.stringify(clRows));
-if (!clRows[1].includes("b@x.com") || !clRows[1].includes("Selected")) {
-  throw new Error("Expected b@x.com marked Selected when Claude active: " + JSON.stringify(clRows));
-}
+// One card: every account once, Claude first, the one in use marked instead of offered.
+const gem = rowsOf(sandbox.usageCard({ ...base, active_engine: "antigravity" }));
+if (gem.length !== 4) throw new Error("Expected 4 rows, got: " + JSON.stringify(gem));
+has(gem[0], "Claude · sanjar@claude.ai", "Use", "5-hour: 80% left", "Week: 60% left");
+has(gem[2], "b@x.com", "In use");
+has(gem[3], "Limited until", "5-hour: 0% left", "Week: 90% left");
+const cl = rowsOf(sandbox.usageCard({ ...base, active_engine: "claude" }));
+has(cl[0], "In use");
+if (cl.slice(1).some(r => r.includes("In use"))) throw new Error("Only Claude is in use: " + JSON.stringify(cl));
+if (sandbox.usageCard({ limits: {}, accounts: [] }) !== null) throw new Error("Nothing to show, no card");
 
-// When only one active account exists and no others, All accounts is omitted.
-const onlyOne = sandbox.accountsCard({
-  active_engine: "antigravity",
-  active_account: "b@x.com",
-  limits: {},
-  accounts: [{ email: "b@x.com", active: true, limited: false }],
-});
-if (onlyOne !== null) throw new Error("Expected null when no other accounts exist");
-
-// Ticket 284d5e2e: expired 5h reading shows "5h: Reset" instead of red 0% bar next to Available,
-// active 0% reading marks Limited + updates readyCount, and Weekly shows reset time.
+// Ticket 284d5e2e: an expired 5h reading is not a red 0%, and a 0% one reads as Limited.
 const nowSec = Math.floor(Date.now() / 1000);
-const mismatchData = {
+const rows = rowsOf(sandbox.usageCard({
   active_engine: "antigravity",
-  active_account: "active@x.com",
-  limits: {
-    claude_account: "sanjar@claude.ai",
-    claude_org: "Humanola",
-    claude: { remaining: 0.9, weekly_remaining: 0.76, weekly_resets_str: "Sun 02:00" },
-    gemini: { remaining: 1.0, weekly_remaining: 1.0 },
-  },
+  limits: { claude_account: "sanjar@claude.ai", claude: { remaining: 0.9, weekly_remaining: 0.76, weekly_resets_str: "Sun 02:00" } },
   accounts: [
-    { email: "active@x.com", active: true, limited: false, quota_5h_remaining: 1.0, quota_weekly_remaining: 1.0, quota_weekly_resets_at: nowSec + 86400 * 3 },
-    { email: "stale@x.com", active: false, limited: false, quota_5h_remaining: 0.0, quota_5h_resets_at: nowSec - 3600, quota_weekly_remaining: 0.53, quota_weekly_resets_at: nowSec + 86400 * 2 },
-    { email: "zero@x.com", active: false, limited: false, quota_5h_remaining: 0.0, quota_5h_resets_at: nowSec + 3600, quota_weekly_remaining: 0.62, quota_weekly_resets_at: nowSec + 86400 * 4 },
+    { email: "stale@x.com", quota_5h_remaining: 0.0, quota_5h_resets_at: nowSec - 3600, quota_weekly_remaining: 0.53, quota_weekly_resets_at: nowSec + 86400 * 2 },
+    { email: "zero@x.com", quota_5h_remaining: 0.0, quota_5h_resets_at: nowSec + 3600, quota_weekly_remaining: 0.62, quota_weekly_resets_at: nowSec + 86400 * 4 },
   ],
-};
-const mCard = sandbox.accountsCard(mismatchData);
-const mRows = mCard.children.filter(c => (c.className || "").includes("acct-row")).map(collectText);
-if (!mRows[0].includes("Weekly: 76% left · resets Sun 02:00")) {
-  throw new Error("Expected Claude weekly reset time: " + mRows[0]);
-}
-if (!mRows[1].includes("Available") || mRows[1].includes("0% left") || !mRows[1].includes("5h: Reset") || !mRows[1].includes("Weekly: 53% left · resets ")) {
-  throw new Error("Expected stale@x.com Available + 5h: Reset + weekly reset: " + mRows[1]);
-}
-if (!mRows[2].includes("Limited · until") || !mRows[2].includes("5h: 0% left") || !mRows[2].includes("Weekly: 62% left · resets ")) {
-  throw new Error("Expected zero@x.com Limited + 5h: 0% left + weekly reset: " + mRows[2]);
-}
-const statusCardText = collectText(sandbox.activeStatusCard(mismatchData));
-if (!statusCardText.includes("2/3 available")) {
-  throw new Error("Expected 2/3 available (zero@x.com excluded): " + statusCardText);
-}
+}));
+has(rows[0], "Week: 76% left", "resets Sun 02:00");
+has(rows[1], "5-hour: 100% left", "Week: 53% left");
+if (rows[1].includes("Limited")) throw new Error("stale@x.com is available: " + rows[1]);
+has(rows[2], "Limited until", "5-hour: 0% left", "Week: 62% left");
 console.log("OK");
 """
     res = subprocess.run(
