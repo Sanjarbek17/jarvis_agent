@@ -18,7 +18,6 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
     monkeypatch.setattr(appserver, "IS_MAC", True)           # exercises macremote.Local mocks, never maclink
     appserver.SESSIONS.write_text(json.dumps({hashlib.sha256(b"my-session").hexdigest(): {"device": "Huawei", "used": 9e12}}))
-    monkeypatch.setenv("APP_TOKEN", "home-token")
     done, told = [], []
 
     async def do_input(body):
@@ -43,7 +42,7 @@ def app(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("headers,code", [({}, 401), (PUBLIC, 401), ({"Authorization": "Bearer wrong"}, 401),
-                                          (BUILT_IN, 403), (BUILT_IN | PUBLIC, 401)])
+                                          (BUILT_IN, 401), (BUILT_IN | PUBLIC, 401)])
 def test_only_a_login_session_can_touch_the_mac(app, headers, code):
     client, done, told = app
     assert client.get("/api/mac/screen", headers=headers).status_code == code

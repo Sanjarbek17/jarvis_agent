@@ -32,8 +32,8 @@ def test_answering_clear_chat(tmp_path, monkeypatch):
     answering.clear()
 
 
-def test_chat_thinking_and_stop_endpoints(tmp_path, monkeypatch):
-    monkeypatch.setattr(appserver, "token", lambda: "secret")
+def test_chat_thinking_and_stop_endpoints(tmp_path, monkeypatch, sign_in):
+    sign_in("secret")
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
     monkeypatch.setattr(answering, "DIR", tmp_path / "answering")
     appserver.CHATS.mkdir(parents=True, exist_ok=True)

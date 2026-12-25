@@ -8,17 +8,17 @@ from starlette.testclient import TestClient
 from core import appserver, origin, tools
 
 
-def _client(tmp_path, monkeypatch):
+def _client(tmp_path, monkeypatch, sign_in):
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
     monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
-    monkeypatch.setenv("APP_TOKEN", "t0k")
+    sign_in("t0k")
     appserver._code.clear()
     appserver._code_times.clear()
     return TestClient(appserver.app)
 
 
-def test_every_site_file_is_served_without_login_and_locked_down(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
+def test_every_site_file_is_served_without_login_and_locked_down(tmp_path, monkeypatch, sign_in):
+    client = _client(tmp_path, monkeypatch, sign_in)
     types = {"": "text/html", "app.js": "javascript", "style.css": "text/css",
              "mic-worklet.js": "javascript", "icon.svg": "image/svg+xml"}
     assert set(types) == set(appserver.WEB_FILES)
@@ -29,31 +29,31 @@ def test_every_site_file_is_served_without_login_and_locked_down(tmp_path, monke
         assert res.headers["x-content-type-options"] == "nosniff"
 
 
-def test_only_the_listed_files_are_served(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
+def test_only_the_listed_files_are_served(tmp_path, monkeypatch, sign_in):
+    client = _client(tmp_path, monkeypatch, sign_in)
     for path in (".env", "../.env", "core/appserver.py", "web/app.js", "index.html", "..%2f.env", "api/nope"):
         res = client.get("/" + path)
         assert res.status_code == 404, path
         assert "APP_TOKEN" not in res.text
 
 
-def test_the_site_holds_no_token(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
-    monkeypatch.setenv("APP_TOKEN", "s3cret-token")
+def test_the_site_holds_no_token(tmp_path, monkeypatch, sign_in):
+    client = _client(tmp_path, monkeypatch, sign_in)
+    sign_in("s3cret-token")
     for path in appserver.WEB_FILES:
         assert "s3cret-token" not in client.get("/" + path).text
 
 
-def test_api_still_needs_login_and_app_token_is_refused_from_outside(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
+def test_api_needs_a_login(tmp_path, monkeypatch, sign_in):
+    client = _client(tmp_path, monkeypatch, sign_in)
     assert client.get("/api/projects").status_code == 401
     assert client.get("/api/projects", headers={"Authorization": "Bearer t0k"}).status_code == 200
     outside = {"Authorization": "Bearer t0k", "Cf-Connecting-IP": "1.2.3.4"}
-    assert client.get("/api/projects", headers=outside).status_code == 401
+    assert client.get("/api/projects", headers=outside).status_code == 200     # a login works from anywhere
 
 
-def test_site_logs_in_like_the_app(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
+def test_site_logs_in_like_the_app(tmp_path, monkeypatch, sign_in):
+    client = _client(tmp_path, monkeypatch, sign_in)
     sent = []
 
     async def send(text):
@@ -69,8 +69,8 @@ def test_site_logs_in_like_the_app(tmp_path, monkeypatch):
     assert client.get("/api/projects", headers=outside).status_code == 200
 
 
-def test_news_from_a_chat_says_how_to_open_that_chat(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
+def test_news_from_a_chat_says_how_to_open_that_chat(tmp_path, monkeypatch, sign_in):
+    client = _client(tmp_path, monkeypatch, sign_in)
     auth = {"Authorization": "Bearer t0k"}
     chat = appserver.new_chat("Jarvis", "Website plan")
     gone = appserver.new_chat("Jarvis", "Deleted later")
@@ -86,15 +86,15 @@ def test_news_from_a_chat_says_how_to_open_that_chat(tmp_path, monkeypatch):
     assert shown[0]["chat_project"] == "Jarvis"
 
 
-def _move_setup(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
+def _move_setup(tmp_path, monkeypatch, sign_in):
+    client = _client(tmp_path, monkeypatch, sign_in)
     monkeypatch.setattr(appserver, "reload_projects", lambda: None)
     monkeypatch.setattr(appserver, "PROJECTS", {"Jarvis": {}})
     return client, {"Authorization": "Bearer t0k"}
 
 
-def test_a_chat_moves_to_another_project_and_keeps_its_messages(tmp_path, monkeypatch):
-    client, auth = _move_setup(tmp_path, monkeypatch)
+def test_a_chat_moves_to_another_project_and_keeps_its_messages(tmp_path, monkeypatch, sign_in):
+    client, auth = _move_setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("General", "Idea")
     chat["messages"].append({"role": "me", "text": "hi", "ts": 1.0})
     appserver.save_chat(chat)
@@ -106,8 +106,8 @@ def test_a_chat_moves_to_another_project_and_keeps_its_messages(tmp_path, monkey
     assert "Jarvis" in appserver.context_line(appserver.load_chat(chat["id"])["project"])
 
 
-def test_a_move_needs_login_and_a_real_target(tmp_path, monkeypatch):
-    client, auth = _move_setup(tmp_path, monkeypatch)
+def test_a_move_needs_login_and_a_real_target(tmp_path, monkeypatch, sign_in):
+    client, auth = _move_setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("General")
     path = f"/api/chats/{chat['id']}/move"
     assert client.post(path, json={"project": "Jarvis"}).status_code == 401
@@ -118,8 +118,8 @@ def test_a_move_needs_login_and_a_real_target(tmp_path, monkeypatch):
     assert appserver.load_chat(chat["id"])["project"] == "General"
 
 
-def test_a_chat_waits_for_a_project_that_is_being_created(tmp_path, monkeypatch):
-    _move_setup(tmp_path, monkeypatch)
+def test_a_chat_waits_for_a_project_that_is_being_created(tmp_path, monkeypatch, sign_in):
+    _move_setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("General")
     assert appserver.move_chat(chat["id"], "Code Learning", when_created=True)["move_to"] == "Code Learning"
     appserver.finish_moves()
@@ -134,8 +134,8 @@ def test_a_chat_waits_for_a_project_that_is_being_created(tmp_path, monkeypatch)
     assert len(appserver.load_chat(chat["id"])["messages"]) == 1
 
 
-def test_jarvis_moves_the_chat_it_is_in_with_its_tool(tmp_path, monkeypatch):
-    _move_setup(tmp_path, monkeypatch)
+def test_jarvis_moves_the_chat_it_is_in_with_its_tool(tmp_path, monkeypatch, sign_in):
+    _move_setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("General")
 
     async def call(header, **args):
@@ -150,8 +150,8 @@ def test_jarvis_moves_the_chat_it_is_in_with_its_tool(tmp_path, monkeypatch):
     assert "isn't one" in asyncio.run(call("", project="Jarvis"))              # Telegram
 
 
-def test_a_reply_says_where_the_chat_is_now(tmp_path, monkeypatch):
-    client, auth = _move_setup(tmp_path, monkeypatch)
+def test_a_reply_says_where_the_chat_is_now(tmp_path, monkeypatch, sign_in):
+    client, auth = _move_setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("General")
 
     class Moves:
@@ -166,14 +166,14 @@ def test_a_reply_says_where_the_chat_is_now(tmp_path, monkeypatch):
     assert res["chat_project"] == "Jarvis" and appserver.load_chat(chat["id"])["project"] == "Jarvis"
 
 
-def _files_setup(tmp_path, monkeypatch):
-    client, auth = _move_setup(tmp_path, monkeypatch)
+def _files_setup(tmp_path, monkeypatch, sign_in):
+    client, auth = _move_setup(tmp_path, monkeypatch, sign_in)
     monkeypatch.setattr(appserver, "FILES", tmp_path / "files")
     return client, auth
 
 
-def test_a_sent_file_lands_in_the_asking_chat_and_downloads_with_login_only(tmp_path, monkeypatch):
-    client, auth = _files_setup(tmp_path, monkeypatch)
+def test_a_sent_file_lands_in_the_asking_chat_and_downloads_with_login_only(tmp_path, monkeypatch, sign_in):
+    client, auth = _files_setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("Jarvis", "Video")
     src = tmp_path / "gas finder.mp4"
     src.write_bytes(b"movie")
@@ -192,8 +192,8 @@ def test_a_sent_file_lands_in_the_asking_chat_and_downloads_with_login_only(tmp_
         assert client.get(f"/api/files/{bad}", headers=auth).status_code == 404
 
 
-def test_file_without_a_chat_goes_to_updates_and_big_ones_stay_on_telegram(tmp_path, monkeypatch):
-    _files_setup(tmp_path, monkeypatch)
+def test_file_without_a_chat_goes_to_updates_and_big_ones_stay_on_telegram(tmp_path, monkeypatch, sign_in):
+    _files_setup(tmp_path, monkeypatch, sign_in)
     src = tmp_path / "report.pdf"
     src.write_bytes(b"pdf")
     asyncio.run(appserver.push_file(src))
@@ -229,8 +229,8 @@ def test_only_send_file_notes_reach_the_app(tmp_path, monkeypatch):
     assert seen == [("/x/a.apk", "app", "c1")]
 
 
-def test_projects_with_new_activity_and_new_projects_come_first(tmp_path, monkeypatch):
-    client, auth = _move_setup(tmp_path, monkeypatch)
+def test_projects_with_new_activity_and_new_projects_come_first(tmp_path, monkeypatch, sign_in):
+    client, auth = _move_setup(tmp_path, monkeypatch, sign_in)
     monkeypatch.setattr(appserver, "PROJECTS", {"Old": {}, "Quiet": {}, "Newest": {}})
     names = lambda: [p["name"] for p in client.get("/api/projects", headers=auth).json()]
     assert names() == ["General", "Newest", "Quiet", "Old"]
@@ -270,11 +270,11 @@ def test_telegram_and_the_website_are_one_conversation(tmp_path, monkeypatch):
     assert [m["text"] for m in appserver.load_chat(appserver.UPDATES)["messages"]][-2:] == ["hello from the site", "Answer"]
 
 
-def test_website_chat_thinking_and_stop_with_session(tmp_path, monkeypatch):
+def test_website_chat_thinking_and_stop_with_session(tmp_path, monkeypatch, sign_in):
     import time
     from core.brain import Brain
     from core import answering
-    client = _client(tmp_path, monkeypatch)
+    client = _client(tmp_path, monkeypatch, sign_in)
     sent = []
 
     async def send(text):
@@ -338,8 +338,8 @@ def test_website_chat_thinking_and_stop_with_session(tmp_path, monkeypatch):
     answering.clear()
 
 
-def test_website_files_contain_thinking_and_stop_button(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
+def test_website_files_contain_thinking_and_stop_button(tmp_path, monkeypatch, sign_in):
+    client = _client(tmp_path, monkeypatch, sign_in)
     js = client.get("/app.js").text
     assert "thinking" in js
     assert "thinkingCard" in js
@@ -356,12 +356,12 @@ def test_website_files_contain_thinking_and_stop_button(tmp_path, monkeypatch):
     assert ".thinking-toggle" in css
 
 
-def test_delete_chat_removes_chat_and_cleans_state(tmp_path, monkeypatch):
+def test_delete_chat_removes_chat_and_cleans_state(tmp_path, monkeypatch, sign_in):
     import time
     from core.brain import Brain
     from core import answering
 
-    client, auth = _move_setup(tmp_path, monkeypatch)
+    client, auth = _move_setup(tmp_path, monkeypatch, sign_in)
     monkeypatch.setattr(appserver, "READS", tmp_path / "reads.json")
     monkeypatch.setattr(appserver, "REPLIES", tmp_path / "replies.json")
     monkeypatch.setattr(answering, "DIR", tmp_path / "answering")
@@ -396,8 +396,8 @@ def test_delete_chat_removes_chat_and_cleans_state(tmp_path, monkeypatch):
     assert appserver.load_chat(appserver.UPDATES) is not None
 
 
-def test_delete_chat_preserves_covered_updates_read_and_does_not_resurrect(tmp_path, monkeypatch):
-    client, auth = _move_setup(tmp_path, monkeypatch)
+def test_delete_chat_preserves_covered_updates_read_and_does_not_resurrect(tmp_path, monkeypatch, sign_in):
+    client, auth = _move_setup(tmp_path, monkeypatch, sign_in)
     monkeypatch.setattr(appserver, "READS", tmp_path / "reads.json")
     monkeypatch.setattr(appserver, "REPLIES", tmp_path / "replies.json")
 
@@ -427,8 +427,8 @@ def test_delete_chat_preserves_covered_updates_read_and_does_not_resurrect(tmp_p
     assert chat2["id"] not in appserver._brains
 
 
-def test_website_files_contain_delete_chat_ui(tmp_path, monkeypatch):
-    client = _client(tmp_path, monkeypatch)
+def test_website_files_contain_delete_chat_ui(tmp_path, monkeypatch, sign_in):
+    client = _client(tmp_path, monkeypatch, sign_in)
     js = client.get("/app.js").text
     assert "deleteSheet" in js
     assert 'method: "DELETE"' in js

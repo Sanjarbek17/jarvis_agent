@@ -11,8 +11,8 @@ AUTH = {"Authorization": "Bearer home-token"}
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv("APP_TOKEN", "home-token")
+def client(monkeypatch, sign_in):
+    sign_in("home-token")
     sent = []
 
     async def fake_execute(text):

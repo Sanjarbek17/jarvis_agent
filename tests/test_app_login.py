@@ -13,7 +13,6 @@ PUBLIC = {"Cf-Connecting-IP": "203.0.113.9"}
 def app(tmp_path, monkeypatch):
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
     monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
-    monkeypatch.setenv("APP_TOKEN", "home-token")
     appserver._code.clear()
     appserver._code_times.clear()
     sent = []
@@ -29,13 +28,14 @@ def _code(sent):
     return re.search(r"\b(\d{6})\b", sent[-1]).group(1)
 
 
-def test_static_token_only_at_home(app):
+def test_nothing_gets_in_without_a_login(app, monkeypatch):
+    """The APK's built-in key used to work at home; anyone with the file had it, so it is gone."""
     client, _ = app
-    home = {"Authorization": "Bearer home-token"}
-    assert client.get("/api/projects", headers=home).status_code == 200
-    r = client.get("/api/projects", headers=home | PUBLIC)
-    assert r.status_code == 401 and r.json()["login"] is True
-    assert client.get("/api/projects", headers=PUBLIC).status_code == 401
+    monkeypatch.setenv("APP_TOKEN", "home-token")
+    old = {"Authorization": "Bearer home-token"}
+    for headers in (old, old | PUBLIC, {}):
+        r = client.get("/api/projects", headers=headers)
+        assert r.status_code == 401 and r.json()["login"] is True
     assert client.get("/api/health", headers=PUBLIC).json()["public"] is True
 
 

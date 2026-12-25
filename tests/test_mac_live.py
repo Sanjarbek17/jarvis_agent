@@ -38,7 +38,6 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
     monkeypatch.setattr(appserver, "IS_MAC", True)           # exercises macremote.Local (FakeHelper), never maclink
     appserver.SESSIONS.write_text(json.dumps({hashlib.sha256(b"my-session").hexdigest(): {"device": "Mi 11", "used": 9e12}}))
-    monkeypatch.setenv("APP_TOKEN", "home-token")
     frames = FakeHelper([b"\xff\xd8\xff-one", b"\xff\xd8\xff-two"])
     inputs = FakeHelper()
     monkeypatch.setattr(macremote, "frames", frames)
@@ -70,7 +69,7 @@ def frame_of(msg: bytes) -> tuple[dict, bytes]:
     return json.loads(msg[4:4 + n]), msg[4 + n:]
 
 
-@pytest.mark.parametrize("query,code", [("", 4401), ("?token=wrong", 4401), ("?token=home-token", 4403)])
+@pytest.mark.parametrize("query,code", [("", 4401), ("?token=wrong", 4401), ("?token=home-token", 4401)])
 def test_live_needs_a_login_session(app, query, code):
     client, frames, inputs, told = app
     with pytest.raises(WebSocketDisconnect) as e:

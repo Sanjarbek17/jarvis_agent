@@ -6,14 +6,14 @@ from starlette.testclient import TestClient
 from core import appserver
 
 
-def _setup(tmp_path, monkeypatch):
+def _setup(tmp_path, monkeypatch, sign_in):
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
-    monkeypatch.setenv("APP_TOKEN", "t0k")
+    sign_in("t0k")
     return TestClient(appserver.app), {"Authorization": "Bearer t0k"}
 
 
-def test_push_lands_in_updates_chat_and_feed(tmp_path, monkeypatch):
-    client, auth = _setup(tmp_path, monkeypatch)
+def test_push_lands_in_updates_chat_and_feed(tmp_path, monkeypatch, sign_in):
+    client, auth = _setup(tmp_path, monkeypatch, sign_in)
     assert client.get("/api/notifications").status_code == 401
     assert client.get("/api/notifications", headers=auth).json()["items"] == []
 
@@ -34,17 +34,17 @@ def test_push_lands_in_updates_chat_and_feed(tmp_path, monkeypatch):
     assert chats[0]["id"] == appserver.UPDATES and chats[0]["title"] == "Updates from Jarvis"
 
 
-def test_push_keeps_only_recent(tmp_path, monkeypatch):
-    _setup(tmp_path, monkeypatch)
+def test_push_keeps_only_recent(tmp_path, monkeypatch, sign_in):
+    _setup(tmp_path, monkeypatch, sign_in)
     monkeypatch.setattr(appserver, "KEEP_UPDATES", 3)
     for i in range(5):
         appserver.push(f"u{i}")
     assert [m["text"] for m in appserver.load_chat(appserver.UPDATES)["messages"]] == ["u2", "u3", "u4"]
 
 
-def test_reply_in_updates_chat_tells_brain_what_jarvis_wrote(tmp_path, monkeypatch):
+def test_reply_in_updates_chat_tells_brain_what_jarvis_wrote(tmp_path, monkeypatch, sign_in):
     import asyncio
-    _setup(tmp_path, monkeypatch)
+    _setup(tmp_path, monkeypatch, sign_in)
     seen = []
 
     class FakeBrain:

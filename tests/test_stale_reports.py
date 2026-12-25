@@ -43,9 +43,9 @@ def test_plain_messages_and_odd_reports_untouched():
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def app(tmp_path, monkeypatch, sign_in):
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
-    monkeypatch.setenv("APP_TOKEN", "home-token")
+    sign_in("home-token")
     import time
     reads = iter([time.time() - 600, time.time() - 60])
 

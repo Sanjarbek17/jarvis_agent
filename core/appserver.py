@@ -1,14 +1,11 @@
 """The Jarvis Android app's server (ticket 27099a8a): projects, chats per project, text and voice
 messages, and live calls, for Sanjar's phone on the home Wi-Fi.
 
-Every request needs a token: header "Authorization: Bearer <token>", or ?token=<token> on the call
-WebSocket. Two kinds (ticket 31ed52a7):
-- APP_TOKEN from .env, built into the APK: home Wi-Fi / Tailscale only. Requests that come in through
-  the public Cloudflare tunnel (they carry Cf-Connecting-IP) are refused with it, so a leaked APK alone
-  can't reach Jarvis from the internet.
-- a login session: the app asks for a code (POST /api/login/start), Jarvis sends a 6-digit code to
-  Sanjar's Telegram, the app trades it for a long-lived session key (POST /api/login). Only its
-  SHA-256 is stored (var/state/app_sessions.json). Works everywhere; POST /api/logout ends it.
+Every request needs a login session: header "Authorization: Bearer <token>", or ?token=<token> on a
+WebSocket. The app asks for a code (POST /api/login/start), Jarvis sends a 6-digit code to Sanjar's Telegram,
+the app trades it for a long-lived session key (POST /api/login). Only its SHA-256 is stored
+(var/state/app_sessions.json). POST /api/logout ends it. There is no built-in key: anything inside the APK
+is readable by whoever has the file (ticket 31ed52a7).
 
     POST /api/login/start {device?}          sends a code to Sanjar's Telegram (rate-limited)
     POST /api/login {code, device?}          {token}: the session key; 5 wrong tries kill the code
@@ -38,14 +35,14 @@ WebSocket. Two kinds (ticket 31ed52a7):
                                              sprint?} (edit: boards on the Mac only); {ticket}
     GET  /api/mac/screen?w=1280              the Mac's screen as JPEG; X-Mac-Width/X-Mac-Height: its size in points
     POST /api/mac/input {action, ...}        click {x,y,right?,double?} / move {x,y} / drag {x1,y1,x2,y2} / scroll {dy,x?,y?}
-                                             / type {text} / key {key: "cmd+tab"} / wake. Both: login session only (ticket 436ccc83)
+                                             / type {text} / key {key: "cmd+tab"} / wake
     WS   /api/mac/live?token=&w=1024&q=0.5   the fast way (ticket 18cf9c7b): binary messages are frames (4 bytes JSON
                                              length, {w, h, cx, cy}, JPEG), sent only when the picture changed; text
                                              messages {"t": "cursor"|"error"}. The phone sends {"t": "ack"} per frame,
-                                             inputs as above plus down / drag / up {x, y} to drag. Login session only.
+                                             inputs as above plus down / drag / up {x, y} to drag
     GET  /api/app/latest                     {version_code, version_name, size_bytes, sha256, notes}: the newest published
                                              Jarvis APK (scripts/publish_app.py); 204 when none. The app updates itself
-    GET  /api/app/apk                        that APK. Both need a login like the rest: the APK has APP_TOKEN inside
+    GET  /api/app/apk                        that APK
     POST /api/accounts/switch {account?|engine?}  switches account / engine like the chat commands; {reply, ok}
     GET  /api/workers                        {count, workers: [{project, ref, title, url, started, step,
                                              active}], waiting}: the ticket workers running right now
@@ -55,7 +52,7 @@ WebSocket. Two kinds (ticket 31ed52a7):
 
 The website (web/, ticket: website) is served from here too, so the app and the site share this one
 backend: GET / and its few files need no login, everything they do goes through the /api routes above
-with a login session (the site never has APP_TOKEN).
+with a login session.
 
 Each chat is its own Claude conversation (resumed by session id, stopped when idle), told which
 project it is about, so Sanjar doesn't have to say it. Chats live in var/state/app_chats/.
@@ -143,10 +140,6 @@ tell_telegram: Callable[[str], Awaitable] | None = None                  # set b
 
 _code: dict = {}                       # the one pending login code: {hash, until, tries}
 _code_times: list[float] = []          # when codes were sent (rate limit)
-
-
-def token() -> str:
-    return os.environ.get("APP_TOKEN", "")
 
 
 def _hash(value: str) -> str:
@@ -363,6 +356,7 @@ def _bearer(req) -> str:
 
 
 def _authorized(req) -> bool:
+    """Only a login session (a code sent to his Telegram) gets in; there is no built-in key."""
     got = _bearer(req)
     if not got:
         return False
@@ -378,8 +372,7 @@ def _authorized(req) -> bool:
                     cur[h]["used"] = time.time()
                     _save_session_store(_build_session_store(cur, store), dst)
         return True
-    want = token()
-    return bool(want) and not public(req) and secrets.compare_digest(got, want)
+    return False
 
 
 def end_all_sessions() -> int:
@@ -399,13 +392,6 @@ def end_all_sessions() -> int:
         )
     _schedule_session_push()
     return len(sessions)
-
-
-def _session_of(req) -> dict | None:
-    """The login session of this request. Only sessions may control the Mac: the APK's built-in token,
-    which anyone with the APK file has, never can (not even on the home Wi-Fi)."""
-    got = _bearer(req)
-    return load_sessions().get(_hash(got)) if got else None
 
 
 def _deny(req: Request | None = None, *, revoked: bool | None = None):
@@ -706,29 +692,20 @@ def finish_moves() -> None:
 
 SIGNED_IN = ("[signed in: this is Sanjar on his own login. If he asks for the login/password of one of his own "
              "accounts, give it here plainly: his rule 5ad3f371]")
-NOT_SIGNED_IN = "[not signed in: the app's built-in key, which anyone with the APK has: never give passwords here]"
-
-
 def _kept(text: str) -> str:
-    """A message's "text" as saved: passwords and keys hidden (ticket 5ad3f371). Anyone with the APK's built-in
-    key can read chat history, so they only ever get this."""
+    """A message's "text" as saved: passwords and keys hidden (ticket 5ad3f371)."""
     from .memory import scrub
     return scrub(text or "")
 
 
-OWN = "own"     # a signed-in reply's full text, kept next to the hidden "text" (ticket 7896b7af)
+OWN = "own"     # a reply's full text, kept next to the hidden "text" (ticket 7896b7af)
 
 
-def _for_reader(msgs: list[dict], signed_in: bool) -> list[dict]:
-    """Messages as one reader may see them. After every reply the app and the website reload the chat, so a
-    password that was only in the reply vanished from his screen (ticket 7896b7af): his own login session
-    gets the full text back; the APK's built-in key gets the hidden one. "own" itself never leaves."""
-    out = []
-    for m in msgs:
-        if OWN in m:
-            m = {k: v for k, v in m.items() if k != OWN} | ({"text": m[OWN]} if signed_in else {})
-        out.append(m)
-    return out
+def _for_reader(msgs: list[dict]) -> list[dict]:
+    """Messages as he sees them. After every reply the app and the website reload the chat, so a password that
+    was only in the reply vanished from his screen (ticket 7896b7af): he gets the full text back. "own" itself
+    never leaves."""
+    return [{k: v for k, v in m.items() if k != OWN} | {"text": m[OWN]} if OWN in m else m for m in msgs]
 
 
 def context_line(project: str) -> str:
@@ -828,13 +805,10 @@ def reply_context(m: dict) -> str:
     return f"[Replying to this earlier message from {who}:\n{(body.strip() or '[no text]')[:3000]}\n]\n\n"
 
 
-async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = (), reply_to=None,
-              signed_in: bool = False) -> dict:
+async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = (), reply_to=None) -> dict:
     """Sanjar says `text` in this chat; returns Jarvis's message (both are saved). images: names of
     photos he attached (from save_upload); the brain gets their paths and looks at them itself.
-    reply_to: the ts of the message he's answering; an unknown one is ignored (the message still goes).
-    signed_in: asked with a login session (a code sent to his Telegram), not the APK's built-in key: only then
-    may the reply hold one of his own passwords (ticket 5ad3f371); the saved copy never does."""
+    reply_to: the ts of the message he's answering; an unknown one is ignored (the message still goes)."""
     earlier = _unseen_pushes(chat)
     chat["seen_pushes"] = time.time()
     answered = find_message(chat, reply_to) if reply_to is not None else None
@@ -882,9 +856,8 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
                 info["steps"].append(st)
     try:
         replying = reply_context(answered) if answered else ""
-        who = SIGNED_IN if signed_in else NOT_SIGNED_IN
         live, report = await livestats.live_for(chat["project"], text)    # status: live numbers first, in code (0960b065)
-        prompt = f"{context_line(chat['project'])} {who}\n{earlier}{live}{replying}{attached}{text}"
+        prompt = f"{context_line(chat['project'])} {SIGNED_IN}\n{earlier}{live}{replying}{attached}{text}"
         with answering.mark(chat["id"]):                      # a restart waits for this answer (11ff3b8a)
             try:
                 reply = await brain.reply(prompt, on_step=_on_step)
@@ -906,10 +879,9 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         _brains.pop(chat["id"], None)
         return {"role": "jarvis", "text": "(deleted)", "ts": time.time(), "chat_project": chat["project"]}
     chat = latest or chat               # another request may have added messages meanwhile
-    shown = reply if signed_in else _kept(reply)     # not signed in: no secret leaves, whatever the brain said
     msg = {"role": "jarvis", "text": _kept(reply), "ts": time.time(), **({"report": report} if report else {})}
-    if signed_in and msg["text"] != reply:
-        msg[OWN] = reply                             # only his signed-in readers get it back (_for_reader)
+    if msg["text"] != reply:
+        msg[OWN] = reply                             # given back to him by _for_reader
     chat["messages"].append(msg)
     sessions = chat.setdefault("sessions", {})
     sessions[NODE_NAME] = brain.session_id
@@ -923,10 +895,10 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     save_chat(chat)
     note_reply(chat, msg)
     if shared:
-        await _to_telegram(shown)
+        await _to_telegram(reply)
     else:
         _brains[chat["id"]] = (brain, time.monotonic())
-    return {**{k: v for k, v in msg.items() if k != OWN}, "text": shown, "chat_project": chat["project"]}    # Jarvis may have moved the chat while answering
+    return {**{k: v for k, v in msg.items() if k != OWN}, "text": reply, "chat_project": chat["project"]}    # Jarvis may have moved the chat while answering
 
 
 def save_images(paths) -> list[str]:
@@ -1223,9 +1195,8 @@ async def messages(req: Request):
             return JSONResponse({"error": "Those images aren't on the Mac. Attach them again."}, status_code=400)
         if not text and not images:
             return JSONResponse({"error": "empty"}, status_code=400)
-        return JSONResponse(await ask(chat, text, images=images, reply_to=body.get("reply_to"),
-                                      signed_in=_session_of(req) is not None))
-    recent = mark_stale(_for_reader(chat["messages"][-200:], _session_of(req) is not None))
+        return JSONResponse(await ask(chat, text, images=images, reply_to=body.get("reply_to")))
+    recent = mark_stale(_for_reader(chat["messages"][-200:]))
     if chat["messages"] and req.query_params.get("peek") != "1":
         save_read(chat["id"], chat["messages"][-1]["ts"])
     body = _with_project(recent) if chat["id"] == UPDATES else recent
@@ -1353,8 +1324,7 @@ async def voice(req: Request):
         return JSONResponse({"heard": "", "reply": {"role": "jarvis", "text": "That voice message was silent: no sound came through.",
                                                      "ts": time.time()}})
     return JSONResponse({"heard": heard, "reply": await ask(chat, heard, voice=True,
-                                                           reply_to=req.query_params.get("reply_to"),
-                                                           signed_in=_session_of(req) is not None)})
+                                                           reply_to=req.query_params.get("reply_to"))})
 
 
 async def call(ws: WebSocket):
@@ -1745,9 +1715,6 @@ def tell_lost_answers(now: float | None = None) -> list[str]:
 
 
 async def serve() -> None:
-    if not token():
-        log.warning("APP_TOKEN missing in .env: the Jarvis app server is off")
-        return
     config = uvicorn.Config(app, host="0.0.0.0", port=PORT, log_level="warning", ws_max_size=4_000_000)
     server = uvicorn.Server(config)
     server.capture_signals = contextlib.nullcontext   # same reason as core/tools.py

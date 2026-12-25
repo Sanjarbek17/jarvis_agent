@@ -20,11 +20,11 @@ def png(w=40, h=30) -> bytes:
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def app(tmp_path, monkeypatch, sign_in):
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
     monkeypatch.setattr(appserver, "IMAGES", tmp_path / "images")
     monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
-    monkeypatch.setenv("APP_TOKEN", "home-token")
+    sign_in("home-token")
     seen = []
 
     class FakeBrain:
