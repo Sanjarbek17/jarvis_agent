@@ -144,6 +144,7 @@ RETRY_GAP = 5 * 60
 _PASSING = (
     ("Jarvis restarted or the worker was killed", re.compile(
         r"Worker exited with code (-\d+|130|137|143)\b|terminated by signal|\bSIGTERM\b|\bSIGKILL\b", re.I)),
+    ("the worker's engine was interrupted", re.compile(r"engine error: interrupted", re.I)),
     ("the Claude API was overloaded or rate limited", re.compile(
         r"API Error:? *(5\d\d|429)|overloaded_error|\boverloaded\b|rate[_ ]limit(ed|_error)?\b|too many requests"
         r"|internal server error|service unavailable|bad gateway|gateway time-?out", re.I)),
@@ -2024,6 +2025,9 @@ class Runner:
                             is_error = res.get("status") != "SUCCESS"
                             result = (res.get("response", "") or res.get("error", "")) if is_error else \
                                 keep_real_result(result, res.get("response", "") or res.get("error", ""))
+                            if is_error and res.get("error") and res["error"] not in result:
+                                # a cut-off reply hid the engine's error ("interrupted"), so the failure looked real
+                                result = f"{result.rstrip()}\n\n(engine error: {res['error']})"
                             handle.set_step("finishing up")
                             handle.end_by = time.time() + BG_AFTER_RESULT if bg else 0.0
                         if replayed:

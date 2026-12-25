@@ -92,3 +92,8 @@ def test_self_check_gives_the_age(monkeypatch):
     r = type("R", (), {"current": {}, "wait_reason": "", "pick": lambda self, q: []})()
     _, items = asyncio.run(selfcheck.gather(r, lambda: True))
     assert items == [("needs:733814dd", "Needs me (asked 14 h ago): 733814dd [Jarvis] guard — which colour?")]
+
+
+def test_interrupted_engine_error_is_a_passing_cause():
+    from core.runner import passing_cause
+    assert passing_cause("Set up and started the Echoes of the Valley Writ\n\n(engine error: interrupted)")

@@ -10,7 +10,7 @@ A dead runner task is restarted on the spot. If anything *new* needs handling, t
 [SELF-CHECK] message and acts with its tools (answers Needs me itself per the standing "never ask him,
 find a workaround" rule, re-queues what failed for a passing reason or lost its worker, makes sure
 deadline tickets are queued), then writes Sanjar a short note of what changed or truly needs him, or
-NO_REPLY. Items already handled aren't sent again for 12 h, so a quiet system costs nothing and
+NO_REPLY. Items already handled aren't sent again for 12 h (a Failed ticket only once), so a quiet system costs nothing and
 sends nothing.
 """
 import asyncio
@@ -137,7 +137,10 @@ async def run_once(runner, runner_alive, restart_runner, ask: Callable[[str], Aw
         log.warning("self-check: runner task was dead, restarted it")
     facts, items = await gather(runner, runner_alive)
     seen, now = _load(), time.time()
-    new = [(k, line) for k, line in items if now - seen.get(k, 0) > REPEAT_AFTER]
+    # A Failed ticket was already told to Sanjar by the runner when it failed; the self-check looks at it once,
+    # it doesn't bring the same old failure up again every 12 h (ticket 259b665d).
+    new = [(k, line) for k, line in items
+           if k not in seen or (not k.startswith("failed:") and now - seen[k] > REPEAT_AFTER)]
     seen = {k: v for k, v in seen.items() if k in {key for key, _ in items}}   # resolved items are forgotten
     if not new:
         SEEN.write_text(json.dumps(seen))
