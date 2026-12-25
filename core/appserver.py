@@ -803,6 +803,15 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     """Sanjar says `text` in this chat; returns Jarvis's message (both are saved). images: names of
     photos he attached (from save_upload); the brain gets their paths and looks at them itself.
     reply_to: the ts of the message he's answering; an unknown one is ignored (the message still goes)."""
+    if (captured := await accounts.capture_claude_token(text)):
+        # a Claude token pasted here: saved before it is redacted below, answered without the brain
+        chat["messages"].append({"role": "me", "text": _kept(text), "ts": time.time()})
+        msg = {"role": "jarvis", "text": _kept(captured), "ts": time.time()}
+        chat["messages"].append(msg)
+        chat["updated"] = time.time()
+        save_chat(chat)
+        note_reply(chat, msg)
+        return {**msg, "chat_project": chat["project"]}
     earlier = _unseen_pushes(chat)
     chat["seen_pushes"] = time.time()
     answered = find_message(chat, reply_to) if reply_to is not None else None

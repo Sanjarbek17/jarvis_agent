@@ -1057,6 +1057,16 @@ async def on_message(event):
             await event.reply("That voice message was silent, sir: no sound came through.")
             return
         await event.reply(f"🎙 I heard: {text}")
+    if text and accounts.find_claude_token(text):
+        # a Claude token pasted in his DM: save it before anything redacts it, then delete his message
+        async with tg.action(OWNER_ID, "typing"):
+            done = await accounts.capture_claude_token(text)
+        with contextlib.suppress(Exception):
+            await event.delete()
+        await event.respond(done)
+        show_on_site("me", appserver._kept(text))
+        show_on_site("jarvis", done)
+        return
     file_note = await save_incoming_file(event.message)
     if not text and not file_note:
         return
