@@ -9,7 +9,6 @@ forever, so it has a timeout and the alert says why there's no photo. The alert 
 The Mac worker's own clicks don't count (`busy`). Stays armed until he disarms it, also across restarts.
 """
 import asyncio
-import contextlib
 import json
 import logging
 import shutil
@@ -17,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from .config import HERE, SHOTS, STATE
+from .config import SHOTS, STATE
 
 log = logging.getLogger("jarvis.guard")
 FILE = STATE / "guard.json"       # {"armed_at", "watch_from", "last_alert"}; no file = not armed

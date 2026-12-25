@@ -246,12 +246,6 @@ def load_sessions() -> dict:
     return _extract_sessions(_load_session_store())
 
 
-def _save_sessions(sessions: dict) -> None:
-    with _locked_sessions() as dst:
-        existing = _load_session_store(dst)
-        _save_session_store(_build_session_store(sessions, existing), dst)
-
-
 def _is_revoked(store: dict, session_hash: str) -> bool:
     return session_hash in _extract_revoked(store)
 

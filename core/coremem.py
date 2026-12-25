@@ -20,7 +20,6 @@ import json
 import logging
 import re
 import time
-from pathlib import Path
 
 from . import memory
 from .config import STATE

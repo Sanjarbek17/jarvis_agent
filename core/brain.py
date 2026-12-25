@@ -29,7 +29,6 @@ from .config import (TOOLS_KEY, VAR,
     IS_MAC,
     JARVIS_ENGINE,
     NODE_NAME,
-    PROJECTS,
     TOOLS_PORT,
     projects_text,
     projects_version,
@@ -385,10 +384,8 @@ def ensure_agy_mcp(url: str = f"http://127.0.0.1:{PORTS['chat']}/mcp?key={TOOLS_
         return False
     _agy_mcp_url = url
     return True
-# .env files were blocked until 2026-11-04; Sanjar's standing rule now lets Jarvis read them to find
-# ids/tokens/configs before asking him (never repeating the values). The pattern is kept for reference:
-# "//" = an absolute path; a bare "**/.env" only matched under claude's own cwd.
-SECRETS = [f"{tool}(//**/{name})" for tool in ("Read", "Grep") for name in (".env", ".env.*")]
+# .env files are readable: Sanjar's standing rule, to find ids/tokens/configs before asking him (never
+# repeating the values).
 
 
 SKILL_DIRS = [Path.home() / ".claude" / "skills", Path.home() / ".agents" / "skills"]   # some skills link to the 2nd

@@ -15,7 +15,6 @@ import json
 import logging
 import math
 import re
-import tempfile
 import time
 from pathlib import Path
 

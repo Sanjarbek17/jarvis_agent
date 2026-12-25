@@ -57,10 +57,18 @@ def is_gh_page(page_id: str) -> bool:
     return page_id.startswith("gh:")
 
 
+GH_TIMEOUT = 90.0
+
+
 async def _gh(*args: str, check: bool = True) -> str:
     proc = await asyncio.create_subprocess_exec(GH, *args, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.PIPE, stdin=asyncio.subprocess.DEVNULL)
-    out, err = await proc.communicate()
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), GH_TIMEOUT)
+    except asyncio.TimeoutError:          # a half-open connection: without a limit every project stopped here
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"gh {' '.join(args[:3])}: no answer in {GH_TIMEOUT:.0f}s") from None
     if check and proc.returncode:
         why = err.decode(errors="replace").strip()[:300]
         if "unknown owner type" in why or "error connecting to" in why:   # how gh says GitHub can't be reached
@@ -105,11 +113,6 @@ def _save_note(page_id: str, **kv) -> None:
 def _split(page_id: str) -> tuple[str, int]:
     repo, num = page_id.removeprefix("gh:").rsplit("#", 1)
     return repo, int(num)
-
-
-def _project_of(page_id: str) -> str:
-    repo = _split(page_id)[0]
-    return next(name for name, g in projects().items() if g["repo"] == repo)
 
 
 def _ticket(project: str, item: dict, notes: dict):
@@ -223,10 +226,6 @@ async def tickets(project: str, fresh: bool = False) -> list:
     _cache[project] = (time.monotonic(), out)
     _save(project, out)
     return out
-
-
-def _forget(project: str) -> None:
-    _cache.pop(project, None)
 
 
 async def _ensure_labels(repo: str) -> None:
