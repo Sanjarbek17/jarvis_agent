@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -284,6 +285,9 @@ def fetch_claude_usage() -> dict | None:
         with urllib.request.urlopen(req, timeout=8) as resp:
             return parse_claude_usage(json.loads(resp.read().decode()))
     except Exception as e:
+        if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+            with contextlib.suppress(Exception):
+                _claude_live["at"] = time.time() + float(e.headers.get("retry-after"))
         log.debug("claude usage: %s", str(e)[:200])
         return None
 
@@ -456,15 +460,7 @@ def observe_gemini(data: dict) -> list[str]:
         if not in_fallback:
             notes.append(f"⚠️ Gemini's 5-hour usage is at {util:.0%}. It resets at {_at(window)}.")
 
-    s["gemini"] = gem
-    if not in_fallback or not s.get("window"):
-        # top-level reset_due stays Claude's own: Gemini's lives in gem only, so a Claude reading
-        # never mistakes Gemini's pending reset for its own ("Claude limit has reset", ticket afbdc95d)
-        s.update(engine="antigravity", window=window, util=util, remaining=rem, seen_at=now, allowed=not rejected)
-        if "hit" in gem:
-            s["hit"] = gem["hit"]
-        if "warned" in gem:
-            s["warned"] = gem["warned"]
+    s["gemini"] = gem    # the top-level slot is Claude's alone (observe): Gemini lives only in here
 
     _save(s)
     for n in notes:
@@ -475,10 +471,6 @@ def observe_gemini(data: dict) -> list[str]:
 def reset_for_account_switch(email: str = "", quota: dict | None = None) -> None:
     """Clear old hit/warn state after switching to a different account, optionally seeding new quota."""
     s = _load()
-    for key in ("hit", "warned", "window", "util", "remaining"):
-        s.pop(key, None)
-    s["engine"] = "antigravity"
-    s["allowed"] = True
     gem = s.get("gemini") or {}
     for key in ("hit", "hit_kind", "limited_by", "reset_due", "window", "util", "remaining", "weekly_remaining", "weekly_resets_at"):
         gem.pop(key, None)
@@ -606,8 +598,10 @@ def allowed_since(ts: float) -> bool:
         gem = s.get("gemini") or {}
         if gem.get("allowed") is True and float(gem.get("seen_at") or 0) > ts:
             return True
+        if gem.get("seen_at"):
+            return False     # Gemini has its own reading: Claude's can't speak for it
         return s.get("allowed") is True and float(s.get("seen_at") or 0) > ts
-    return s.get("engine") != "antigravity" and s.get("allowed") is True and float(s.get("seen_at") or 0) > ts
+    return s.get("engine") == "claude" and s.get("allowed") is True and float(s.get("seen_at") or 0) > ts
 
 
 PROBE_CMD = ["claude", "-p", "Reply with the single word: ok", "--model", "haiku", "--output-format", "stream-json",
@@ -678,18 +672,18 @@ def status_line(engine: str = "", force: bool = False) -> str:
         refresh_gemini_quota(force=force)
         s = _load()
         gem = s.get("gemini") or {}
-        win = gem.get("window") or s.get("window") or 0
+        win = gem.get("window") or 0
         if not win and gem.get("remaining") is None:
             return ""
         if win and time.time() > win:
             return "Gemini 5-hour usage: the last window has reset."
-        util = float(gem["util"] if gem.get("util") is not None else s.get("util") or 0.0)
-        seen = gem.get("seen_at") or s.get("seen_at", 0)
+        util = float(gem.get("util") or 0.0)
+        seen = gem.get("seen_at", 0)
         if not win:
             return f"Gemini 5-hour usage: {util:.0%} (read {_at(seen)})."
         return f"Gemini 5-hour usage: {util:.0%} (read {_at(seen)}), resets at {_at(win)}."
 
-    if not s.get("window") or s.get("engine") == "antigravity":
+    if not s.get("window") or s.get("engine") != "claude":
         return ""
     if time.time() > s["window"]:
         return "Claude 5-hour usage: the last window has reset."
@@ -850,15 +844,16 @@ def current_status(force: bool = False) -> dict:
         if week:
             res["claude"].update(weekly_remaining=max(0.0, 1.0 - week["util"]), weekly_resets_at=week["resets_at"],
                                  weekly_resets_str=_day(week["resets_at"]) if week["resets_at"] else "")
-    elif s.get("window") and (eff != "antigravity" or s.get("engine") == "claude"):
-        win = s["window"]
-        util = float(s.get("util") or 0.0)
+    elif s.get("window") and s.get("engine") == "claude":
+        over = time.time() >= s["window"]           # that window reset since the reading
+        win = 0 if over else s["window"]
+        util = 0.0 if over else float(s.get("util") or 0.0)
         res["claude"] = {
             "util": util,
             "remaining": max(0.0, 1.0 - util),
             "resets_at": win,
-            "resets_at_str": _at(win),
-            "status": f"{util:.0%} used · resets at {_at(win)}" if time.time() < win else "Reset",
+            "resets_at_str": _at(win) if win else "",
+            "status": f"{util:.0%} used · resets at {_at(win)}" if win else "Reset",
             "seen_at": s.get("seen_at", 0),
             "model": claude_models["worker_model"],
             "model_label": claude_models["worker_model_label"],
