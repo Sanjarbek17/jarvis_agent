@@ -15,15 +15,15 @@ def _png(path, w=2400, h=1600):
     return path
 
 
-def _setup(tmp_path, monkeypatch):
+def _setup(tmp_path, monkeypatch, sign_in):
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
     monkeypatch.setattr(appserver, "IMAGES", tmp_path / "images")
-    monkeypatch.setenv("APP_TOKEN", "t0k")
+    sign_in("t0k")
     return TestClient(appserver.app), {"Authorization": "Bearer t0k"}
 
 
-def test_images_are_shrunk_stored_and_served(tmp_path, monkeypatch):
-    client, auth = _setup(tmp_path, monkeypatch)
+def test_images_are_shrunk_stored_and_served(tmp_path, monkeypatch, sign_in):
+    client, auth = _setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("Jarvis")
     big = _png(tmp_path / "shot.png")
     msg = appserver.add_images(chat["id"], [big, tmp_path / "missing.png"], "Mac")
@@ -41,8 +41,8 @@ def test_images_are_shrunk_stored_and_served(tmp_path, monkeypatch):
     assert client.get("/api/images/0123456789abcdef.jpg", headers=auth).status_code == 404
 
 
-def test_push_with_photos_reaches_chat_and_feed(tmp_path, monkeypatch):
-    _setup(tmp_path, monkeypatch)
+def test_push_with_photos_reaches_chat_and_feed(tmp_path, monkeypatch, sign_in):
+    _setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("Jarvis")
     shot = _png(tmp_path / "s.png", 400, 300)
     msg = appserver.push("Reels are scheduled.", chat["id"], [shot])
@@ -53,8 +53,8 @@ def test_push_with_photos_reaches_chat_and_feed(tmp_path, monkeypatch):
     assert appserver.push("", "", []) is None and appserver.push("NO_REPLY", "", [shot]) is None
 
 
-def test_mac_screenshots_go_to_the_app_chat_he_asked_in(tmp_path, monkeypatch):
-    _setup(tmp_path, monkeypatch)
+def test_mac_screenshots_go_to_the_app_chat_he_asked_in(tmp_path, monkeypatch, sign_in):
+    _setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("General")
     shot = _png(tmp_path / "s.png", 400, 300)
     telegram = []

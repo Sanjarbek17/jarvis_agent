@@ -2,6 +2,7 @@
 Jarvis code reads it once (core/paths.py), so no test can write into the real data, whatever it forgets to patch."""
 import os
 import tempfile
+import time
 from pathlib import Path
 
 os.environ["JARVIS_VAR"] = tempfile.mkdtemp(prefix="jarvis-test-var-")
@@ -23,6 +24,19 @@ def _real_login_path(path) -> bool:
     """agy / Claude login files in the real home: no test may ever write them (ticket e282742a)."""
     p = Path(path).expanduser().absolute()
     return any(p == r or r in p.parents for r in _REAL_LOGINS)
+
+
+@pytest.fixture
+def sign_in(monkeypatch):
+    """sign_in("key") makes that bearer a logged-in session of the app server."""
+    from core import appserver
+
+    def add(key: str) -> None:
+        real = appserver.load_sessions
+        mine = {appserver._hash(key): {"device": "test", "created": time.time(), "used": time.time()}}
+        monkeypatch.setattr(appserver, "load_sessions", lambda *a, **k: real(*a, **k) | mine)
+
+    return add
 
 
 @pytest.fixture(autouse=True)

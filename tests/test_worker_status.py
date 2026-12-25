@@ -31,7 +31,7 @@ def test_last_step_reads_the_latest_tool_call(tmp_path):
     assert runner.last_step(p)[0] == "finishing up"
 
 
-def test_snapshot_and_route(tmp_path, monkeypatch):
+def test_snapshot_and_route(tmp_path, monkeypatch, sign_in):
     monkeypatch.setattr(runner, "LOGS", tmp_path)
     r = runner.Runner(notify=None)
     r.current = {"0815c76f": _ticket("0815c76f", "Jarvis App", "Show worker status"),
@@ -46,7 +46,7 @@ def test_snapshot_and_route(tmp_path, monkeypatch):
     assert [w["project"] for w in snap["workers"]] == ["Gas Finder", "Jarvis App"]     # oldest first
     assert snap["workers"][1]["step"] == "editing Ui.kt" and snap["workers"][0]["step"] == "starting"
 
-    monkeypatch.setenv("APP_TOKEN", "t0k")
+    sign_in("t0k")
     client = TestClient(appserver.app)
     assert client.get("/api/workers").status_code == 401
     monkeypatch.setattr(appserver, "worker_status", None)

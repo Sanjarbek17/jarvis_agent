@@ -12,10 +12,10 @@ AUTH = {"Authorization": "Bearer home-token"}
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def app(tmp_path, monkeypatch, sign_in):
     monkeypatch.setattr(appserver, "RELEASES", tmp_path / "rel")
     monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
-    monkeypatch.setenv("APP_TOKEN", "home-token")
+    sign_in("home-token")
     (tmp_path / "rel").mkdir()
     return TestClient(appserver.app), tmp_path / "rel"
 
@@ -37,7 +37,7 @@ def test_nothing_published(app):
 def test_latest_and_download(app):
     client, rel = app
     m = publish(rel)
-    assert client.get("/api/app/latest").status_code == 401                  # the APK has APP_TOKEN inside
+    assert client.get("/api/app/latest").status_code == 401                  # no login
     got = client.get("/api/app/latest", headers=AUTH).json()
     assert got == {"version_code": 23, "version_name": "0.23", "sha256": m["sha256"], "size_bytes": 12, "notes": "faster"}
     r = client.get("/api/app/apk", headers=AUTH)

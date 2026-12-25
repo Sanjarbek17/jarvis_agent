@@ -460,7 +460,7 @@ def test_account_switch_clears_quota_and_next_status_refreshes(monkeypatch):
     assert curr["gemini"]["remaining"] == 0.88
 
 
-def test_workers_endpoint_returns_gemini_limit_off_event_loop(monkeypatch):
+def test_workers_endpoint_returns_gemini_limit_off_event_loop(monkeypatch, sign_in):
     from starlette.testclient import TestClient
     from core import appserver
 
@@ -470,7 +470,7 @@ def test_workers_endpoint_returns_gemini_limit_off_event_loop(monkeypatch):
         "gemini_weekly": {"utilization": 0.17, "remaining": 0.83, "resets_at": now + 500000},
     })
     r = runner.Runner(notify=None)
-    monkeypatch.setenv("APP_TOKEN", "t0k")
+    sign_in("t0k")
     monkeypatch.setattr(appserver, "worker_status", r.snapshot)
     client = TestClient(appserver.app)
     res = client.get("/api/workers", headers={"Authorization": "Bearer t0k"})

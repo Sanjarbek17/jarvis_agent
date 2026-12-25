@@ -306,7 +306,6 @@ Jarvis requires configuration via `.env` and `config/projects.json`.
    - `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE` (Telegram client)
    - `ANTHROPIC_API_KEY` (Claude Brain and worker sessions)
    - `GEMINI_API_KEY` (Voice transcription, Gemini Live TTS, and embeddings)
-   - `APP_TOKEN` (Shared secret for Android App / Web Portal)
    - `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` (Optional: Google Workspace)
    - `JARVIS_PRIMARY` (Optional, failover cluster): the node that normally runs Jarvis — `namangan` (default),
      `andijon` or `mac`. Set the **same value in every node's `.env`**. With `namangan` the order is

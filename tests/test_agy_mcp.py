@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 
 from core import accounts, brain
 
-URL = f"http://127.0.0.1:{brain.PORTS['chat']}/mcp"
+URL = f"http://127.0.0.1:{brain.PORTS['chat']}/mcp?key={brain.TOOLS_KEY}"
 
 
 def fake_agy(monkeypatch, listed: str):

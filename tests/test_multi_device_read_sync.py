@@ -10,12 +10,12 @@ AUTH = {"Authorization": "Bearer test-token"}
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def app(tmp_path, monkeypatch, sign_in):
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
     monkeypatch.setattr(appserver, "REPLIES", tmp_path / "replies.json")
     monkeypatch.setattr(appserver, "READS", tmp_path / "reads.json")
     monkeypatch.setattr(appserver, "SESSIONS", tmp_path / "sessions.json")
-    monkeypatch.setenv("APP_TOKEN", "test-token")
+    sign_in("test-token")
 
     class FakeBrain:
         session_id = "test-session"

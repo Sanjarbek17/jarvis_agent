@@ -1,7 +1,7 @@
 """Control the Mac from the phone app and the website (ticket 436ccc83): the screen as JPEG frames, and
 mouse and keyboard through scripts/mac.py (the same tool the Mac worker uses, so the same permissions).
 
-Whoever has this has the whole Mac, so appserver only serves it to a login session (never APP_TOKEN, not
+Whoever has this has the whole Mac, so appserver only serves it to a login session (not
 even at home), and Sanjar gets a Telegram message whenever a session starts controlling it.
 
 Fast path (ticket 18cf9c7b): `mac.py serve` helpers stay running (one for frames, one for input, so a frame

@@ -251,7 +251,7 @@ def test_chatcmd_flows_and_runner_hold_clearing(monkeypatch):
     assert accounts.manual_engine() == ""
 
 
-def test_appserver_handles_slash_commands_in_project_and_updates_chats(tmp_path, monkeypatch):
+def test_appserver_handles_slash_commands_in_project_and_updates_chats(tmp_path, monkeypatch, sign_in):
     _seed_store(monkeypatch, ["a@gmail.com", "b@gmail.com"])
     monkeypatch.setattr(cluster, "push_accounts_to_peers", AsyncMock(return_value=["andijon", "namangan"]))
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
@@ -261,7 +261,7 @@ def test_appserver_handles_slash_commands_in_project_and_updates_chats(tmp_path,
     monkeypatch.setattr(appserver, "PROJECTS", {"Jarvis": {}})
     monkeypatch.setattr(appserver, "reload_projects", lambda: None)
     monkeypatch.setattr(appserver, "_brains", {})
-    monkeypatch.setenv("APP_TOKEN", "t0k")
+    sign_in("t0k")
 
     tg_sent = []
     brain_calls = []
@@ -510,7 +510,7 @@ def test_jarvis_py_compiles_cleanly():
     py_compile.compile(str(Path(__file__).resolve().parent.parent / "jarvis.py"), doraise=True)
 
 
-def test_help_command_lists_and_filters_commands_without_waking_brain(tmp_path, monkeypatch):
+def test_help_command_lists_and_filters_commands_without_waking_brain(tmp_path, monkeypatch, sign_in):
     full = asyncio.run(chatcmd.execute("/help"))
     for expected in (
         "/help", "/engine", "/switch", "/claude", "/gemini", "/account",
@@ -544,7 +544,7 @@ def test_help_command_lists_and_filters_commands_without_waking_brain(tmp_path, 
     monkeypatch.setattr(appserver, "PROJECTS", {"Jarvis": {}})
     monkeypatch.setattr(appserver, "reload_projects", lambda: None)
     monkeypatch.setattr(appserver, "_brains", {})
-    monkeypatch.setenv("APP_TOKEN", "t0k")
+    sign_in("t0k")
 
     brain_calls = []
 

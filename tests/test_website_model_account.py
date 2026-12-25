@@ -128,7 +128,7 @@ def test_current_status_includes_model_and_account_for_both_engines(tmp_path, mo
     assert stat_c_no_email["antigravity_account"] == "sanjarsaidov173@gmail.com"
 
 
-def test_runner_snapshot_and_api_workers_include_model_and_account(tmp_path, monkeypatch):
+def test_runner_snapshot_and_api_workers_include_model_and_account(tmp_path, monkeypatch, sign_in):
     monkeypatch.setattr(runner, "LOGS", tmp_path)
     monkeypatch.setattr(accounts, "ACCOUNTS_FILE", tmp_path / "agy_accounts.json")
     monkeypatch.setattr(accounts, "APPLIED_FILE", tmp_path / "agy_applied.json")
@@ -161,7 +161,7 @@ def test_runner_snapshot_and_api_workers_include_model_and_account(tmp_path, mon
     r.started = {"99ecf9ad": time.time() - 30}
     r._record_worker_info("99ecf9ad", "antigravity", "sanjarsaidov173@gmail.com")
 
-    monkeypatch.setenv("APP_TOKEN", "t0k")
+    sign_in("t0k")
     monkeypatch.setattr(appserver, "worker_status", r.snapshot)
     client = TestClient(appserver.app)
     got = client.get("/api/workers", headers={"Authorization": "Bearer t0k"}).json()

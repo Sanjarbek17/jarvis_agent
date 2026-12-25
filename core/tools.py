@@ -8,6 +8,8 @@ The tools hold the Notion token and the Telegram session; Claude only sees resul
 import asyncio
 import contextlib
 import logging
+from urllib.parse import parse_qs
+import secrets
 import shutil
 import time
 from pathlib import Path
@@ -18,7 +20,7 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from . import board, cluster, coremem, grants, localboard, macjobs, maclink, memory, origin, remote
 from . import runner as runner_mod
-from .config import (DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
+from .config import (TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
 from .mac import MacWorker, run_quick
 
@@ -1095,13 +1097,29 @@ def make_server(source: str) -> MCPServer:
     return server
 
 
+def keyed(app):
+    """Only a caller holding this start's key gets the tools: without it any local process (a prompt-injected
+    worker, a hosted service) could call them, and give itself a deploy permission (core/grants.py)."""
+    async def guard(scope, receive, send):
+        if scope["type"] == "http":
+            given = (dict(scope["headers"]).get(b"authorization", b"").removeprefix(b"Bearer ")
+                     or parse_qs(scope["query_string"]).get(b"key", [b""])[0])
+            if not secrets.compare_digest(given, TOOLS_KEY.encode()):
+                await send({"type": "http.response.start", "status": 401, "headers": []})
+                await send({"type": "http.response.body", "body": b"unauthorized"})
+                return
+        await app(scope, receive, send)
+
+    return guard
+
+
 async def serve() -> None:
     """Run the tools servers until cancelled."""
     servers = []
     for port, source in ((TOOLS_PORT, "Call"), (TOOLS_PORT + 1, "Telegram"), (TOOLS_PORT + 2, "Guest"),
                          (TOOLS_PORT + 3, "Group")):
         app = make_server(source).streamable_http_app(stateless_http=True, json_response=True)
-        config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+        config = uvicorn.Config(keyed(app), host="127.0.0.1", port=port, log_level="warning")
         server = uvicorn.Server(config)
         # uvicorn grabs SIGTERM/SIGINT while serving and only re-raises them after it stops; with
         # several servers the signal got lost and `pkill` left Jarvis running. Leave signals alone.
