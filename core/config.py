@@ -203,6 +203,21 @@ def rules_text() -> str:
         return ""
 
 
+ADHD_SKILL = HERE / "skills" / "i-have-adhd" / "SKILL.md"
+
+
+def adhd_text() -> str:
+    """The "I have ADHD" skill (skills/i-have-adhd), for every result / event message to Sanjar."""
+    try:
+        body = ADHD_SKILL.read_text().split("---", 2)[-1].strip()
+    except OSError:
+        return ""
+    return ("HOW TO WRITE EVERY RESULT / EVENT MESSAGE TO SANJAR (his rule, 2026-12-26: the skill below is "
+            "always on, no need to invoke it; where it conflicts with a format rule above or below, "
+            "that format wins and you keep the shape: next action clear, state restated, wins visible, "
+            "one concrete next step, no long lists):\n" + body)
+
+
 # how workers hand off finished code: into each project's `dev` branch, never main without a grant
 GIT_FLOW = """When your ticket changes code in a git repo:
 - Do the work on your own branch, not directly on `dev` or main. When it's finished and its tests

@@ -25,7 +25,7 @@ from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard,
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
-from .config import (DEV, rules_text, GIT_FLOW, HERE, IS_MAC, LOGS, never_do, NODE_NAME, POLL_SECONDS,
+from .config import (DEV, rules_text, adhd_text, GIT_FLOW, HERE, IS_MAC, LOGS, never_do, NODE_NAME, POLL_SECONDS,
                      PROJECTS, REMOTE_HOSTS, SHOTS, STATE, TEST_ISOLATION_RULE, node_home, node_ram_gb,
                      project_deploy_allowed, project_dirs, project_host, project_stopped, projects_version,
                      reload_projects, remote_hosts, AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE,
@@ -911,7 +911,9 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   details as short "- " lines: "✅ ..." for done/added, "⚠️ ..." for not done, pending or a problem
   (they are folded under "Details"). Which files, whether tests pass, anything he should know.
   No ```diff or other code blocks, even if an output style asks for them; `backticks` only for
-  short refs and file names. A NEEDS ME line still goes last."""
+  short refs and file names. A NEEDS ME line still goes last.
+
+{adhd_text()}"""
 
 
 def _step_text(block: dict) -> str:

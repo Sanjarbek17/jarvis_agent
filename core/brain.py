@@ -34,6 +34,7 @@ from .config import (TOOLS_KEY, VAR,
     projects_version,
     remote_hosts,
     rules_text,
+    adhd_text,
 )
 
 log = logging.getLogger("jarvis.brain")
@@ -233,6 +234,8 @@ the 7 rubric scores with one reason each, patterns seen, the one fix, the next s
 memory/progress.md from this recap." A worker then saves it so next time continues from there.
 
 {rules_text()}
+
+{adhd_text()}
 (So never ask him to approve a merge into dev; workers do that themselves.)
 
 His projects (folders are inside ~/dev):
