@@ -88,7 +88,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import accounts, answering, board, chatcmd, cluster, livestats, localboard, macremote, usagewatch
+from . import accounts, answering, board, chatcmd, cluster, livestats, localboard, macremote, tickettext, usagewatch
 from .brain import Brain, is_silent
 from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
@@ -1621,7 +1621,7 @@ async def board_view(req: Request):
         project, title = data.get("project", ""), (data.get("title") or "").strip()
         if project not in board.boards() or not title:
             return JSONResponse({"error": "needs a known project and a title"}, status_code=400)
-        t = await board.add_ticket(project, title, (data.get("text") or "").strip(), "the app",
+        t = await board.add_ticket(project, title, tickettext.typed_by_him(data.get("text") or "", "the app"), "the app",
                                    queued=bool(data.get("queue")))
         return JSONResponse({"ticket": _ticket_json(t)})
     project = req.query_params.get("project", "")

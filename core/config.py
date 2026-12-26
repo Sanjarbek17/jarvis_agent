@@ -234,7 +234,7 @@ def adhd_main_text() -> str:
             "\"sir\", dry wit), stay above or alongside it: keep the persona voice inside this shape. "
             "On a phone call keep it speech-friendly: lead with the action or answer in the first sentence, "
             "one step at a time, no lists, numbers spoken as words, end with the one next thing. Text you "
-            "write for workers (tickets, my_words, worker prompts) need not follow it.\n\n" + body)
+            "write for workers (tickets, worker prompts) need not follow it.\n\n" + body)
 
 
 # how workers hand off finished code: into each project's `dev` branch, never main without a grant

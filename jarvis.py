@@ -690,8 +690,8 @@ REPORT_PROMPT = """[WORKER REPORT — from the runner, not from Sanjar; he does 
 {report}
 
 Sanjar asked that worker and runner messages never go to him directly (2026-11-04): you read them and
-tell him only what really matters to him or needs him. Handle what you can first: answer_task for a
-question you can answer yourself. A failure with a passing cause (a restart, a usage or rate limit, the
+tell him only what really matters to him or needs him. Handle what you can first: answer_task
+(by_jarvis=True) for a question you can answer yourself. A failure with a passing cause (a restart, a usage or rate limit, the
 network) was already queued again by the runner; a failed ticket that reaches you is a real one. Then, only if he should know (a result he asked for and is waiting on,
 something only he can do, a failure that blocks him), reply with 1-2 plain lines in your own words: no
 ticket ids, no worker text, no lists. Otherwise reply exactly NO_REPLY."""

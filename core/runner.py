@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, restartwait, serverdocs, tgfmt, usagewatch, workerscope
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -275,7 +275,9 @@ def take_added(ref: str) -> list[str]:
 def added_prompt(added: list[str]) -> str:
     return ("While you were working on this ticket, Sanjar added to it (it's also at the bottom of the ticket's "
             "log):\n" + "\n".join(f"- {a}" for a in added) +
-            "\n\nThis is more about the same ticket, not a new one. Check your work against it and change what "
+            "\n\nThat is Jarvis's interpretation of what he said, and your instruction; anything marked as assumed is "
+            "Jarvis's guess, and his original message is only there to check a misreading. This is more about the "
+            "same ticket, not a new one. Check your work against it and change what "
             "it needs (merging into dev again as the rules say), then give a new final summary covering the "
             "whole ticket.")
 
@@ -869,6 +871,8 @@ def _worker_prompt(t: Ticket, shots: Path) -> str:
         project=t.project if proj_deploy else "",
     )
     return f"""{_ticket_intro(t)}
+{tickettext.READING_NOTE}
+
 Sanjar is away from the computer and won't approve anything, so work on your own until it's done.
 {rules_block}
 {GIT_FLOW}
@@ -2324,7 +2328,7 @@ class Runner:
                         paused = sw.earliest_reset
                 if (result and not is_error and not paused and rc >= 0 and card.ref not in self.stop_reasons
                         and (added := take_added(card.ref))):
-                    # he added to the ticket while it ran: carry on in the same session with his words
+                    # he added to the ticket while it ran: carry on in the same session with it
                     attempt += 1
                     log.info("%s: %d addition(s) from Sanjar arrived while it worked, continuing", card.ref, len(added))
                     await self._push_steps(card, ["continuing with what Sanjar added while it worked"])
