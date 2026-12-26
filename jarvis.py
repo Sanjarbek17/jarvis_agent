@@ -45,7 +45,7 @@ from telethon.tl.functions.messages import GetFullChatRequest
 from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 
 from core.paths import VAR
-from core import accounts, answering, appserver, aptclient, blocked, board, chatcmd, chatfiles, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
+from core import localboard, reports, accounts, answering, appserver, aptclient, blocked, board, chatcmd, chatfiles, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools
 from core.board import Ticket
 from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
@@ -754,6 +754,13 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
     # it), and a failure is never kept from him: the runner already queued again what fails for a passing
     # reason, so what's left would otherwise sit Failed on the board for hours (ticket 01bca363)
     must = kind in ("needs_me", "failed")
+    if kind == "done" and not must:
+        # the end of a builder-critic loop is something he waits on: never left to the brain's NO_REPLY (ticket 00cdb662)
+        try:
+            must = reports.is_loop_end(card, localboard.tickets(card.project))
+        except Exception:
+            log.exception("checking whether %s ended a loop failed", card.ref)
+            must = bool(reports.loop_tag(card.title))
     # it goes to that project's chat in the app, even if he asked in General (ticket f4f11c38); asked on
     # Telegram, it still goes to Telegram too
     asked = origin.get(card.ref).get("chat", "")
@@ -763,9 +770,28 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
     except Exception:
         log.exception("finding %s's chat failed", card.project)
         where = asked
-    asyncio.create_task(relay(f"Ticket {card.ref} [{card.project}] \"{card.title}\" is {kind.replace('_', ' ')}.\n"
-                              f"{text}", photos, f"{card.title[:60]}", must=must,
-                              app_chat=where if asked else "", project_chat="" if asked else where))
+    args = dict(report=f"Ticket {card.ref} [{card.project}] \"{card.title}\" is {kind.replace('_', ' ')}.\n{text}",
+                label=f"{card.title[:60]}", must=must, app_chat=where if asked else "", project_chat="" if asked else where)
+    asyncio.create_task(relay_durably(card.ref, args, photos))
+
+
+async def relay_durably(ref: str, args: dict, photos=()):
+    """relay() for a report he must get: noted on disk first and removed once relay() finished, so a restart in
+    between doesn't lose it (ticket 00cdb662: the ticket was Done, the report only a background task)."""
+    if args.get("must"):
+        reports.save(ref, args)
+    await relay(photos=list(photos), **args)
+    reports.clear(ref)
+
+
+async def resend_pending_reports():
+    """At start: reports that were noted but never delivered (screenshots are not kept) go out now."""
+    for ref, args in reports.pending():
+        log.info("resending the undelivered report of ticket %s", ref)
+        try:
+            await relay_durably(ref, args)
+        except Exception:
+            log.exception("resending the report of %s failed", ref)
 
 
 async def guard_alert(text: str):
@@ -1383,6 +1409,7 @@ async def main():
                                         ours_at=macremote.last_input_at)          # by time too (ticket 52d168c3)
     else:
         tools.hooks.guard = None
+    asyncio.create_task(resend_pending_reports())
     runner_task = {"t": asyncio.create_task(runner.run_forever(), name="runner")}
 
     def restart_runner():                 # the self-check found the runner's task dead: start it again
