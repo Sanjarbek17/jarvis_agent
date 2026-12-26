@@ -377,6 +377,8 @@ async def manage_hosted_services(
                 for s in services:
                     state = "🟢 active" if s.get("active") else "⚪ stopped"
                     health = "healthy" if s.get("healthy") else "unhealthy"
+                    if s.get("active") and s.get("local_healthy") and not s.get("healthy"):
+                        health = "NOT OPENABLE: " + str((s.get("public") or {}).get("reason") or "public link fails")
                     mode = "continuous" if s.get("continuous", True) else "preview"
                     lines.append(
                         f"- {h} `{s.get('slug')}` ({mode}): {s.get('url')} -> :{s.get('port')} "
@@ -422,6 +424,7 @@ async def manage_hosted_services(
         return (
             f"Hosted `{svc.get('slug')}` on {host}: {svc.get('url')} (:{svc.get('port')}, "
             f"active={svc.get('active')}, healthy={svc.get('healthy')})"
+            + (f" WARNING: {svc['problem']}" if svc.get("problem") else "")
         )
 
     return f"Unknown action {action!r}. Use 'list', 'start', or 'stop'."
