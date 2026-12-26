@@ -10,6 +10,10 @@ changes to the code it runs (jarvis.py, core/), it waits until it's idle (no Mac
 Sanjar not driving the Mac from the app) and stops itself, the same way scripts/restart_when_idle.sh does;
 launchd starts it again within seconds with the new code. Ticket workers run detached and aren't touched.
 
+A server's node agent watches its checkout the same way (ticket ce881bd7): it only restarted when a `follow_dev` call
+itself moved the checkout and no worker ran at that moment, so on a busy node, or after a worker's own pull, it kept
+its old code for days.
+
 Code a server merges reaches this checkout without a timer: when a ticket finishes there, the server tells the Mac
 over the link to fast-forward its `dev` (core/macjobs.py `follow_dev`, ticket 3e3f28dd), and the Mac catches up once
 whenever its link connects. This module only watches the local checkout.
@@ -47,7 +51,7 @@ def head(repo: Path = HERE) -> tuple[str, str]:
 LOADED = head()            # the code this process imported (taken when jarvis.py imports core at start)
 
 
-def new_code(repo: Path = HERE, loaded: tuple[str, str] = LOADED) -> list[str]:
+def new_code(repo: Path = HERE, loaded: tuple[str, str] = LOADED, runtime: tuple[str, ...] = RUNTIME) -> list[str]:
     """The runtime files that changed since this process loaded its code, if the checkout is now on a finished
     `dev` (or the branch it started on) commit. [] = nothing to reload (yet)."""
     old, start_branch = loaded
@@ -56,20 +60,20 @@ def new_code(repo: Path = HERE, loaded: tuple[str, str] = LOADED) -> list[str]:
         return []        # same code, unknown, or a worker has the checkout on its own branch for now
     if gitsync.git_busy(repo):
         return []
-    changed = _git(repo, "diff", "--name-only", old, commit, "--", *RUNTIME)
+    changed = _git(repo, "diff", "--name-only", old, commit, "--", *runtime)
     return [p for p in changed.splitlines() if p.endswith(".py")]
 
 
 async def reload_when_new_code(busy: Callable[[], bool], repo: Path = HERE, loaded: tuple[str, str] = LOADED,
                                every: float = CHECK_EVERY, stop: Callable[[], None] | None = None,
-                               idle_every: float = IDLE_EVERY) -> None:
+                               idle_every: float = IDLE_EVERY, runtime: tuple[str, ...] = RUNTIME) -> None:
     """Runs beside the standby: once the checkout's code is newer than ours and nothing is in flight, stop this
     process (SIGTERM, as restart_when_idle.sh does) so launchd starts the new code."""
     noted = ""
     while True:
         await asyncio.sleep(idle_every if noted else every)
         try:
-            changed = await asyncio.to_thread(new_code, repo, loaded)
+            changed = await asyncio.to_thread(new_code, repo, loaded, runtime)
         except Exception:
             log.exception("codewatch: checking the checkout failed")
             continue
@@ -79,10 +83,10 @@ async def reload_when_new_code(busy: Callable[[], bool], repo: Path = HERE, load
         if busy():
             if noted != commit:
                 noted = commit
-                log.info("codewatch: new code (%s: %s); reloading once the Mac is idle",
+                log.info("codewatch: new code (%s: %s); reloading once idle",
                          commit[:8], ", ".join(changed[:5]))
             continue
-        log.warning("codewatch: the standby runs %s but the checkout has %s (%s); restarting to load it",
+        log.warning("codewatch: this process runs %s but the checkout has %s (%s); restarting to load it",
                     loaded[0][:8], commit[:8], ", ".join(changed[:5]))
         (stop or (lambda: os.kill(os.getpid(), signal.SIGTERM)))()
         return

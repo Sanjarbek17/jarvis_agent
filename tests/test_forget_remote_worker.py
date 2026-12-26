@@ -192,3 +192,31 @@ def test_the_real_worker_is_recognised(node, sleeper):
         assert node_agent.worker_status("abc")["alive"] is True
         assert runner.WorkerProc(sleeper.pid, entry=w).returncode is None
     assert not procid.reused({"pid": os.getpid(), "started": time.time()})
+
+
+# --- the node's agent must run the code that does all this
+
+def test_node_agent_reloads_new_code_unless_it_would_hurt(node, sleeper, monkeypatch):
+    from starlette.testclient import TestClient
+    seen = {}
+
+    async def watch(busy, stop=None, runtime=(), **kw):
+        seen.update(busy=busy, stop=stop, runtime=runtime)
+
+    async def tick(ops):
+        return "off"
+    monkeypatch.setattr(node_agent.codewatch, "reload_when_new_code", watch)
+    monkeypatch.setattr(node_agent, "supervisor_tick", tick)
+    node({"abc": {"pid": sleeper.pid, "born": procid.identity(sleeper.pid)}})
+    jarvis_here, restarts = [False], []
+    ops = node_agent.ClusterOps(node_name="far", is_jarvis_running=lambda: jarvis_here[0],
+                                restart_node_agent=lambda: restarts.append(1))
+    with TestClient(node_agent.build_app(ops)):
+        assert "scripts/node_agent.py" in seen["runtime"] and "core" in seen["runtime"]
+        assert seen["busy"]()                       # started inside our cgroup: it would die with us
+        monkeypatch.setattr(node_agent, "_in_our_cgroup", lambda pid: False)
+        assert not seen["busy"]()                   # in its own scope: it survives
+        jarvis_here[0] = True
+        assert seen["busy"]()
+        seen["stop"]()
+        assert restarts == [1]
