@@ -88,16 +88,40 @@ def is_primary(node: str | None = None) -> bool:
     return (node or NODE_NAME).lower() == primary_node()
 
 
-def startup_online_message(node: str, primary: str, recovered_from: str = "", standby_end: str = "") -> str | None:
+RESTART_REASON = VAR / "restart_reason"
+
+
+def note_restart_reason(reason: str, path: Path | None = None) -> None:
+    """Whoever stops Jarvis on purpose leaves the why here; the next start says it in 'Jarvis is online'."""
+    with contextlib.suppress(OSError):
+        p = path or RESTART_REASON
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(reason.strip()[:200])
+
+
+def take_restart_reason(path: Path | None = None) -> str:
+    """The reason noted before the last stop (and forget it); '' when nobody noted one (a crash, a kill)."""
+    p = path or RESTART_REASON
+    try:
+        text = p.read_text().strip()
+        p.unlink()
+    except OSError:
+        return ""
+    return text
+
+
+def startup_online_message(node: str, primary: str, recovered_from: str = "", standby_end: str = "",
+                           restart_reason: str = "") -> str | None:
     """Message for Sanjar when Jarvis comes up; routine standby failovers only log (ticket 62a81522)."""
     if not is_primary(node):
         log.info("failed over to %s (%s is offline%s%s)", node, primary,
                  f", {standby_end}" if standby_end else "",
                  f", state synced from {recovered_from}" if recovered_from else "")
         return None
+    why = f" Restarted: {restart_reason}." if restart_reason else " Restarted: no reason noted (crash or manual restart)."
     if recovered_from:
-        return f"🟢 Jarvis is back online on {node.capitalize()} (state synced from {recovered_from.capitalize()})."
-    return "🟢 Jarvis is online. Call me, message me, or /status."
+        return f"🟢 Jarvis is back online on {node.capitalize()} (state synced from {recovered_from.capitalize()}).{why}"
+    return f"🟢 Jarvis is online.{why} Call me, message me, or /status."
 
 DEFAULT_URLS: dict[str, str] = {
     "andijon": "https://node-andijon.sanjarbek17.uz",

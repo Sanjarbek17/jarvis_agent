@@ -34,7 +34,7 @@ trap 'rm -f "$FLAG"' EXIT
 while [ "$(date +%s)" -lt "$end" ]; do
   kill -0 "$JPID" 2>/dev/null || { echo "$(date) Jarvis $JPID already gone, nothing to do" >> "$LOG"; exit 0; }
   if ! busy; then
-    echo "$(date) idle, restarting Jarvis $JPID" >> "$LOG"; kill "$JPID"; exit 0
+    echo "$(date) idle, restarting Jarvis $JPID" >> "$LOG"; echo "${RESTART_REASON:-restart requested (restart_when_idle)}" > "$(dirname "$0")/../var/restart_reason"; kill "$JPID"; exit 0
   fi
   sleep 5
 done

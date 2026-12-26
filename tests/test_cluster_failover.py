@@ -722,3 +722,14 @@ def test_node_agent_follow_dev_pulls_clean_checkout(tmp_path, monkeypatch):
         assert body["repos"] == {"side_project/projects/jarvis": "pulled"}
         assert body["restart_scheduled"] is True
         assert (local_repo / "core" / "cluster.py").read_text() == "v = 2\n"
+
+
+def test_online_message_says_why_it_restarted(tmp_path):
+    f = tmp_path / "reason"
+    assert cluster.take_restart_reason(f) == ""
+    cluster.note_restart_reason("loading new code (abc12345)", f)
+    reason = cluster.take_restart_reason(f)
+    assert reason == "loading new code (abc12345)" and not f.exists()
+    msg = cluster.startup_online_message(cluster.primary_node(), cluster.primary_node(), restart_reason=reason)
+    assert "Restarted: loading new code (abc12345)" in msg
+    assert "no reason noted" in cluster.startup_online_message(cluster.primary_node(), cluster.primary_node())
