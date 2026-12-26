@@ -152,7 +152,8 @@ _CLAUDE_PROMPT = (
     "Use the WebSearch tool to search the web for: {query}\n"
     "Reply with ONLY a JSON array of up to {limit} objects {{\"title\", \"url\", \"snippet\"}} taken from the real "
     "search results (one short factual sentence of snippet each). Never invent a URL. No other text. "
-    "If the search returns nothing, reply [].")
+    "Only include results that really match the query; drop unrelated pages (homepages, dictionary entries, "
+    "songs). If nothing matches, reply [].")
 
 
 def parse_claude_results(text: str, limit: int = 8) -> list[dict]:
@@ -229,8 +230,6 @@ async def search(query: str, limit: int = 8) -> str:
                     tried.append(f"{name}: {type(e).__name__}")
                 log.warning("web_search engine %s failed: %r", name, e)
                 continue
-            if name in ("Brave API", "Claude WebSearch") and results:
-                return _format(results)
             if results and relevant(query, results):
                 return _format(results)
             if name != "Brave API":

@@ -89,7 +89,14 @@ def test_parse_claude_results_keeps_only_real_urls():
 
 
 def test_search_prefers_claude_websearch(monkeypatch):
-    async def fake(q, n): return [{"title": "T", "url": "https://t.com", "snippet": "unrelated words"}]
+    async def fake(q, n): return [{"title": "T", "url": "https://t.com", "snippet": "about the anything topic"}]
     monkeypatch.setattr(websearch, "_claude_search", fake)
     monkeypatch.delenv("BRAVE_API_KEY", raising=False)
-    assert "https://t.com" in asyncio.run(websearch.search("anything"))
+    assert "https://t.com" in asyncio.run(websearch.search("anything topic"))
+
+
+def test_relevant_rejects_hyphenated_skill_junk():
+    junk = [{"title": "Instagram", "url": "https://www.instagram.com/?hl=en", "snippet": ""},
+            {"title": "I - Wikipedia", "url": "https://en.wikipedia.org/wiki/I", "snippet": ""},
+            {"title": "Kendrick Lamar - i (Official Video)", "url": "https://www.youtube.com/watch?v=8aShfolR6w8", "snippet": ""}]
+    assert not websearch.relevant("i-have-adhd", junk)
