@@ -14,7 +14,7 @@ def chats(tmp_path, monkeypatch):
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
     monkeypatch.setattr(appserver, "IMAGES", tmp_path / "images")
     monkeypatch.setattr(appserver, "find_project", lambda n: next(
-        (p for p in ("General", "Code Learning", "Theater") if p.lower() == n.strip().lower()), ""))
+        (p for p in ("General", "Code Learning", "Theater", "Jarvis") if p.lower() == n.strip().lower()), ""))
 
 
 def test_news_goes_to_the_projects_latest_chat(chats):
@@ -212,3 +212,13 @@ def test_file_captioned_with_a_project_goes_to_its_chat(chats, monkeypatch, tmp_
     asyncio.run(appserver.push_file(pic, "Visualization: 60 second proof video"))
     chat = appserver.chats_of("Visualization")
     assert len(chat) == 1 and appserver.load_chat(chat[0]["id"])["messages"][-1]["text"].startswith("Visualization:")
+
+
+def test_jarvis_own_news_goes_to_updates_and_new_project_chat_stays(chats):
+    old = appserver.new_chat("Jarvis", "Some talk")
+    assert appserver.project_chat("Jarvis") == ""            # restart news: Updates, no conversation
+    assert appserver.project_chat("Jarvis", old["id"]) == old["id"]
+    g = appserver.new_chat("General", "Body")
+    appserver.move_chat(g["id"], "Body Tracking", when_created=True)
+    assert appserver.follow_ticket(g["id"], "Jarvis") == ""  # its setup ticket sits on Jarvis's board
+    assert appserver.load_chat(g["id"])["project"] == "General"
