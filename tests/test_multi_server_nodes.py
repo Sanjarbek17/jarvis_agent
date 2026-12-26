@@ -70,6 +70,7 @@ def test_board_runner_gitsync_and_serverdocs_accept_new_servers(tmp_path, monkey
     })
     assert board.clean_host("madaniyat") == "madaniyat"
     assert board.clean_host("satira") == "satira"
+    monkeypatch.setattr(gitsync, "NODE_NAME", "mac")      # a node never syncs to itself, and tests run on satira too
     assert gitsync.target_nodes() == ("satira", "madaniyat")
 
     monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")

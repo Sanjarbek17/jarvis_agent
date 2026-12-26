@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-from core import restartwait  # noqa: E402  (plain module: tells the runner when this ticket's restart happened)
+from core import procid, restartwait  # noqa: E402  (plain module: tells the runner when this ticket's restart happened)
 LOG = HERE / "var" / "logs" / "restart.log"
 FLAG = HERE / "var" / "restart_pending"
 TICKETS = HERE / "var" / "state" / restartwait.FILE_NAME   # ticket ref -> restart state (ticket 68ca829b)
@@ -137,13 +137,13 @@ def _tracked_worker_pid(ref: str) -> int:
     remote = _load_json_dict(REMOTE_WORKERS).get(ref)
     if isinstance(remote, dict):
         rpid = int(remote.get("pid") or 0)
-        if pid_alive(rpid):
+        if pid_alive(rpid) and not procid.reused(remote):
             return rpid
     local = _load_json_dict(WORKERS).get(ref)
     if isinstance(local, dict):
         host = (local.get("host") or NODE_NAME).lower()
         lpid = int(local.get("pid") or 0)
-        if host == NODE_NAME and pid_alive(lpid):
+        if host == NODE_NAME and pid_alive(lpid) and not procid.reused(local):
             return lpid
     return 0
 

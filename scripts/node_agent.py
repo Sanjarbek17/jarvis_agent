@@ -20,6 +20,7 @@ tiers have missed their leases and internet is confirmed reachable.
 import asyncio
 import base64
 import contextlib
+import fcntl
 import json
 import logging
 import os
@@ -48,7 +49,7 @@ if str(HERE) not in sys.path:
 
 load_dotenv(HERE / ".env")
 
-from core import accounts, appserver, cluster, codewatch, filesync, gitsync, maclink, outbox, relay, workerscope  # noqa: E402
+from core import accounts, appserver, cluster, codewatch, filesync, gitsync, maclink, outbox, procid, relay, workerscope  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service, theater_preview  # noqa: E402
 
@@ -663,6 +664,12 @@ def worker_prepare(data: dict) -> dict:
     if not resolved:
         resolved = [DEV]
 
+    if ref:
+        with _workers_file() as workers:     # this ticket runs again: its old worktree is about to be used, not dropped
+            if isinstance(old := workers.get(ref), dict):
+                old["prepared"] = time.time()
+                old.pop("unwanted", None)
+
     worktrees: list[list[str]] = []
     if parallel and ref:
         for d in resolved:
@@ -695,6 +702,27 @@ def worker_prepare(data: dict) -> dict:
 
     final_dirs = [str(_in_tree(d)) for d in resolved]
     return {"ok": True, "dirs": final_dirs, "worktrees": worktrees, "host": NODE_NAME}
+
+
+@contextlib.contextmanager
+def _workers_file():
+    """remote_workers.json, locked for a read-change-write. Requests run in threads, and `--rpc` calls in processes
+    of their own: unlocked, a start that had read the file before a cleanup wrote it put the finished worker's
+    entry back, for ever (ticket ce881bd7). Yields the dict; what it holds at the end is saved if it changed."""
+    REMOTE_WORKERS.parent.mkdir(parents=True, exist_ok=True)
+    with REMOTE_WORKERS.with_suffix(".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        workers = _load_json_dict(REMOTE_WORKERS)
+        before = json.dumps(workers)
+        yield workers
+        if json.dumps(workers) != before:
+            _save_json_dict(REMOTE_WORKERS, workers)
+
+
+def _entry_alive(w: dict | None) -> bool:
+    """The entry's own worker is running: its pid is alive and still the same process."""
+    w = w or {}
+    return _remote_pid_alive(int(w.get("pid") or 0)) and not procid.reused(w)
 
 
 def _stop_pid_group(pid: int) -> bool:
@@ -761,11 +789,10 @@ def worker_start(data: dict) -> dict:
         if session_id:
             cmd += ["--resume", session_id]
 
-    workers = _load_json_dict(REMOTE_WORKERS)
     if not attempt:
-        old_pid = int((workers.get(ref) or {}).get("pid") or 0)
-        if old_pid and _stop_pid_group(old_pid):
-            log.info("stopped previous worker %s pid=%s before restart", ref, old_pid)
+        old = _load_json_dict(REMOTE_WORKERS).get(ref) or {}
+        if not procid.reused(old) and _stop_pid_group(int(old.get("pid") or 0)):
+            log.info("stopped previous worker %s pid=%s before restart", ref, old["pid"])
 
     LOGS.mkdir(parents=True, exist_ok=True)
     SHOTS.mkdir(parents=True, exist_ok=True)
@@ -793,8 +820,9 @@ def worker_start(data: dict) -> dict:
             start_new_session=True,
         )
 
-    workers[ref] = {
+    entry = {
         "pid": proc.pid,
+        "born": procid.identity(proc.pid),
         "project": project,
         "ref": ref,
         "log": str(log_path),
@@ -805,7 +833,10 @@ def worker_start(data: dict) -> dict:
         "started": time.time(),
         "host": NODE_NAME,
     }
-    _save_json_dict(REMOTE_WORKERS, workers)
+    with _workers_file() as workers:
+        workers[ref] = entry
+    if sys.platform == "darwin":            # the Mac answers by --rpc only: no agent runs there to do this by itself
+        drop_gone_workers(skip=ref)
     log.info("started remote worker %s [%s] pid=%s cwd=%s", ref, project, proc.pid, cwd)
     return {"ok": True, "pid": proc.pid, "log": str(log_path), "offset": offset, "host": NODE_NAME}
 
@@ -825,7 +856,8 @@ def worker_status(ref: str, offset: int = 0) -> dict:
     if not w:
         return {"ok": True, "known": False, "alive": False, "chunk": "", "next_offset": offset, "shots": []}
     pid = int(w.get("pid") or 0)
-    alive = _remote_pid_alive(pid)
+    _last_poll[ref] = time.time()
+    alive = _entry_alive(w)
     log_path = Path(w.get("log") or "")
     chunk = ""
     next_offset = max(0, int(offset))
@@ -860,12 +892,35 @@ def worker_status(ref: str, offset: int = 0) -> dict:
     }
 
 
-def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = False) -> dict:
-    """Optionally stop process group and clean up ticket worktrees for a remote worker."""
-    workers = _load_json_dict(REMOTE_WORKERS)
-    w = workers.get(ref) or {}
-    pid = int(w.get("pid") or 0)
-    stopped = _stop_pid_group(pid) if stop_proc else False
+def _remove_worktrees(ref: str, w: dict) -> list[str]:
+    """The ticket's worktrees go unless they hold uncommitted work, its branch only if merged. Returns what was kept."""
+    kept: list[str] = []
+    for repo_s, wt_s in w.get("worktrees") or []:
+        repo, wt = Path(repo_s), Path(wt_s)
+        if not wt.exists():
+            continue
+        r = _git_cmd(repo, "worktree", "remove", str(wt))
+        if r.returncode != 0:
+            kept.append(f"worktree {wt} kept ({r.stderr.strip()[:120]})")
+        else:
+            branch = f"ticket-{ref}"
+            base = "dev" if _git_cmd(repo, "rev-parse", "--verify", "--quiet", "refs/heads/dev").returncode == 0 else "HEAD"
+            merged = _git_cmd(repo, "branch", "--merged", base, "--format=%(refname:short)").stdout.split()
+            if branch in merged:
+                _git_cmd(repo, "branch", "-D", branch)
+    return kept
+
+
+def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = False, pid: int = 0) -> dict:
+    """The runner is done with this worker: optionally stop it, then drop its worktrees and its entry.
+
+    `pid` says which worker it means: a cleanup that arrives late (the node was unreachable, ticket ce881bd7) must not
+    touch a newer worker of the same ticket. A worker still running that isn't to be stopped keeps its entry and
+    worktree, marked unwanted: drop_gone_workers() takes them once it is gone."""
+    w = _load_json_dict(REMOTE_WORKERS).get(ref) or {}
+    if pid and w and int(w.get("pid") or 0) != pid:
+        return {"ok": True, "stopped": False, "kept": [], "host": NODE_NAME, "newer": True}
+    stopped = _stop_pid_group(int(w.get("pid") or 0)) if stop_proc and not procid.reused(w) else False
 
     if sys.platform == "darwin" and (stop_proc or remove_worktrees):
         # a ticket of a Mac project run for a server's Jarvis: close the real-Chrome windows it opened, as the
@@ -873,25 +928,48 @@ def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = Fa
         _run_cmd([sys.executable, str(HERE / "scripts" / "real_chrome.py"), "close", "--owner", ref], timeout=60.0)
 
     kept: list[str] = []
-    if remove_worktrees:
-        for repo_s, wt_s in w.get("worktrees") or []:
-            repo, wt = Path(repo_s), Path(wt_s)
-            if not wt.exists():
-                continue
-            r = _git_cmd(repo, "worktree", "remove", str(wt))
-            if r.returncode != 0:
-                kept.append(f"worktree {wt} kept ({r.stderr.strip()[:120]})")
-            else:
-                branch = f"ticket-{ref}"
-                base = "dev" if _git_cmd(repo, "rev-parse", "--verify", "--quiet", "refs/heads/dev").returncode == 0 else "HEAD"
-                merged = _git_cmd(repo, "branch", "--merged", base, "--format=%(refname:short)").stdout.split()
-                if branch in merged:
-                    _git_cmd(repo, "branch", "-D", branch)
-
-    if remove_worktrees:
-        workers.pop(ref, None)
-        _save_json_dict(REMOTE_WORKERS, workers)
+    if remove_worktrees and w:
+        if _entry_alive(w):
+            with _workers_file() as workers:
+                if (workers.get(ref) or {}).get("pid") == w.get("pid"):
+                    workers[ref]["unwanted"] = True
+            return {"ok": True, "stopped": stopped, "kept": kept, "host": NODE_NAME, "running": True}
+        kept = _remove_worktrees(ref, w)
+        _drop_entry(ref, w)
     return {"ok": True, "stopped": stopped, "kept": kept, "host": NODE_NAME}
+
+
+def _drop_entry(ref: str, w: dict) -> None:
+    with _workers_file() as workers:
+        if (workers.get(ref) or {}).get("pid") == w.get("pid"):      # not a newer worker started meanwhile
+            workers.pop(ref, None)
+    _last_poll.pop(ref, None)
+
+
+_last_poll: dict[str, float] = {}   # ref -> when a runner last asked about it (this process only)
+GONE_KEEP = 24 * 3600               # a dead worker's entry waits this long for a runner to read its last output
+SWEEP_EVERY = 10 * 60
+
+
+def drop_gone_workers(skip: str = "") -> list[str]:
+    """Drop entries whose worker is really gone and that no runner will ask about any more (ticket ce881bd7). The
+    runner's cleanup call is the normal way out; this node settles by itself what no call can: entries from before
+    that call existed, of a runner that never came back, or marked unwanted while their worker still ran."""
+    now, dropped = time.time(), []
+    for ref, w in _load_json_dict(REMOTE_WORKERS).items():
+        if ref == skip or not isinstance(w, dict) or _entry_alive(w):
+            continue
+        if not w.get("unwanted"):
+            seen = max(float(w.get("started") or 0), float(w.get("prepared") or 0), _last_poll.get(ref, 0.0))
+            with contextlib.suppress(OSError):
+                seen = max(seen, Path(w.get("log") or "").stat().st_mtime)
+            if now - seen < GONE_KEEP:
+                continue                    # its runner may still come for the end of its log
+        kept = _remove_worktrees(ref, w)
+        _drop_entry(ref, w)
+        dropped.append(ref)
+        log.info("dropped worker entry %s: pid %s is gone%s", ref, w.get("pid"), f" ({'; '.join(kept)})" if kept else "")
+    return dropped
 
 
 def worker_shot_bytes(ref: str, name: str) -> bytes | None:
@@ -1197,10 +1275,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             )
 
     def _any_remote_worker_alive() -> bool:
-        for w in _load_json_dict(REMOTE_WORKERS).values():
-            if _remote_pid_alive(int((w or {}).get("pid") or 0)):
-                return True
-        return False
+        return any(_entry_alive(w) for w in _load_json_dict(REMOTE_WORKERS).values())
 
     async def cluster_follow_dev(request: Request) -> JSONResponse:
         if not _auth_ok(request):
@@ -1268,7 +1343,8 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         body = {}
         with contextlib.suppress(Exception):
             body = await request.json()
-        return JSONResponse(await asyncio.to_thread(worker_cleanup, ref, bool(body.get("remove_worktrees", True)), True))
+        return JSONResponse(await asyncio.to_thread(worker_cleanup, ref, bool(body.get("remove_worktrees", True)), True,
+                                                    int(body.get("pid") or 0)))
 
     async def workers_cleanup(request: Request) -> JSONResponse:
         if not _auth_ok(request):
@@ -1277,7 +1353,8 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         body = {}
         with contextlib.suppress(Exception):
             body = await request.json()
-        return JSONResponse(await asyncio.to_thread(worker_cleanup, ref, bool(body.get("remove_worktrees", True)), False))
+        return JSONResponse(await asyncio.to_thread(worker_cleanup, ref, bool(body.get("remove_worktrees", True)), False,
+                                                    int(body.get("pid") or 0)))
 
     async def workers_shot(request: Request) -> Response:
         if not _auth_ok(request):
@@ -1391,7 +1468,14 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
 
     async def _supervisor_bg():
         last_summary = 0.0
+        next_sweep = 0.0
         while True:
+            if time.monotonic() >= next_sweep:
+                next_sweep = time.monotonic() + SWEEP_EVERY
+                try:
+                    await asyncio.to_thread(drop_gone_workers)
+                except Exception:
+                    log.exception("dropping gone workers failed")
             try:
                 action = await supervisor_tick(runtime)
                 now = runtime.now()
@@ -1519,10 +1603,12 @@ async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
         return await asyncio.to_thread(worker_status, ref, offset)
     if p.startswith("/workers/stop/") and method == "POST":
         ref = p.removeprefix("/workers/stop/")
-        return await asyncio.to_thread(worker_cleanup, ref, bool(data.get("remove_worktrees", True)), True)
+        return await asyncio.to_thread(worker_cleanup, ref, bool(data.get("remove_worktrees", True)), True,
+                                       int(data.get("pid") or 0))
     if p.startswith("/workers/cleanup/") and method == "POST":
         ref = p.removeprefix("/workers/cleanup/")
-        return await asyncio.to_thread(worker_cleanup, ref, bool(data.get("remove_worktrees", True)), False)
+        return await asyncio.to_thread(worker_cleanup, ref, bool(data.get("remove_worktrees", True)), False,
+                                       int(data.get("pid") or 0))
     if p.startswith("/workers/shot/") and method == "GET":
         rest = p.removeprefix("/workers/shot/")
         ref, _, name = rest.partition("/")

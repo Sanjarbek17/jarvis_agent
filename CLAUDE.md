@@ -26,10 +26,13 @@ happens (ticket afbdc95d's fix stayed offline that way, ticket 21aaab29). Only r
 if the wrapper printed "safe restart scheduled".
 
 It restarts Jarvis safely without waiting for running ticket workers on the Mac (they run detached and
-are adopted by the new instance); on Namangan it waits for active local and remote workers
-(`workers.json`, `remote_workers.json`, and `jarvis.service` / `jarvis-node.service` cgroups),
-active calls, and active chat answers, then restarts `jarvis-node.service` and `jarvis.service`
+are adopted by the new instance). On the servers workers run in their own systemd scope (core/workerscope.py), so a
+restart neither waits for them nor kills them; it waits for active calls, active chat answers and any worker still
+inside the `jarvis.service` / `jarvis-node.service` cgroup, then restarts `jarvis-node.service` and `jarvis.service`
 (resolving a subshell PID like `$$` to the enclosing worker PID).
+`remote_workers.json` lists the workers a node's agent started: the runner tells the node to drop an entry (owed calls wait
+in `forget_workers.json` until the node answers), and the node itself drops one whose worker has been gone for a day. Never
+judge a worker by its pid alone: `core/procid.py` tells it from a later process with the same pid (ticket ce881bd7).
 A restart ticket stays "Waiting" (not Done) until the restart really happened: the script records its outcome in
 `var/state/restart_tickets.json` and the runner then marks the ticket Done, or Failed if the restart gave up or died
 (ticket 68ca829b). Only one can wait at a time (a second one exits). Check `var/logs/restart.log`.
