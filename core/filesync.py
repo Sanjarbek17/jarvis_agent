@@ -105,9 +105,19 @@ def unpack_env(root: Path, b64: str) -> list[str]:
     return written
 
 
+class GitCheckoutError(ValueError):
+    """mirror_tree refused a folder that holds a git checkout (ticket 163d8705)."""
+
+
+def is_git_checkout(root: Path) -> bool:
+    return (root / ".git").exists()
+
+
 def mirror_tree(root: Path, b64: str) -> int:
     """Make `root` match the packed tree (like `rsync -a --delete` with EXCLUDES): files missing from the archive
     are removed, excluded names (.venv, node_modules, .env...) are left alone. Returns the number of files."""
+    if is_git_checkout(root):
+        raise GitCheckoutError(f"{root} is a git checkout: mirroring would delete tracked files and overwrite uncommitted work")
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
         src = Path(tmp)

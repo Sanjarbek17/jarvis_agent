@@ -238,7 +238,7 @@ async def sync_from_remote(host: str, rel_folders: list[str], origins: dict[str,
                 await asyncio.to_thread(_ff_pull)
     for rel in non_git:
         local_dir = (DEV / rel).resolve()
-        if local_dir.is_dir():
+        if local_dir.is_dir() and not filesync.is_git_checkout(local_dir):   # never mirror over a git checkout
             try:
                 res = await call_node(host, "POST", "/workers/files/get", {"rel": rel}, timeout=120.0)
                 if not res.get("ok"):

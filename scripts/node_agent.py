@@ -527,6 +527,9 @@ def worker_files_put(data: dict) -> dict:
                 raise ValueError("refusing to overwrite Jarvis's own repo")
             return {"ok": True, "written": [], "skipped": "jarvis"}
         if (data.get("mode") or "env") == "tree":
+            if filesync.is_git_checkout(target):
+                # Mirroring deletes whatever the sender lacks: it wiped ~9k tracked files of a checkout (ticket 163d8705).
+                return {"ok": True, "files": 0, "skipped": "git checkout"}
             return {"ok": True, "files": filesync.mirror_tree(target, str(data.get("tar_b64") or ""))}
         return {"ok": True, "written": filesync.unpack_env(target, str(data.get("tar_b64") or ""))}
     except Exception as e:
