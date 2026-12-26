@@ -731,5 +731,7 @@ def test_online_message_says_why_it_restarted(tmp_path):
     reason = cluster.take_restart_reason(f)
     assert reason == "loading new code (abc12345)" and not f.exists()
     msg = cluster.startup_online_message(cluster.primary_node(), cluster.primary_node(), restart_reason=reason)
-    assert "Restarted: loading new code (abc12345)" in msg
+    node = cluster.primary_node().capitalize()
+    assert f"Restarted on {node}: loading new code (abc12345)" in msg
+    assert "restart_namangan" not in msg
     assert "no reason noted" in cluster.startup_online_message(cluster.primary_node(), cluster.primary_node())
