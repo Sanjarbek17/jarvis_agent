@@ -241,3 +241,13 @@ def test_antigravity_brain_exec_and_tools_attribution(tmp_path, monkeypatch):
     assert 12345 not in origin._proc_origins
     appserver._brains.clear()
 
+
+
+def test_concurrent_turns_never_lend_each_other_their_chat():
+    """Ticket 83c125b8: two turns at once, a header-less tool call got the last one's chat."""
+    origin._current_origin.set("")
+    origin._active_origins[:] = ["app:chat-a", "app:chat-b"]
+    assert origin.get_active() == ""
+    origin._active_origins[:] = ["app:chat-a", "app:chat-a"]
+    assert origin.get_active() == "app:chat-a"
+    origin._active_origins[:] = []

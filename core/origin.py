@@ -52,7 +52,11 @@ def get_active() -> str:
     ctx_val = _current_origin.get()
     if ctx_val:
         return ctx_val
-    return _active_origins[-1] if _active_origins else ""
+    # Several turns can run at once (chat A in the app, chat B, a Telegram turn). The list is shared by all of
+    # them and a tool call over HTTP can't say which turn it belongs to, so "the last one" put a ticket asked in
+    # one chat into another (ticket 83c125b8: an Audiobook question posted in the Body Tracking chat).
+    # Only trust it when every running turn has the same origin.
+    return _active_origins[0] if _active_origins and _active_origins.count(_active_origins[0]) == len(_active_origins) else ""
 
 
 def set_active(val: str) -> None:
