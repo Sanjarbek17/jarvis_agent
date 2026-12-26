@@ -156,3 +156,59 @@ def test_jarvis_answering_the_ticket_itself_keeps_the_asking_chat(chats, monkeyp
         assert origin.get("cl-1")["chat"] == asked["id"]
     telegram, app = run_notify(monkeypatch, "", record=False)
     assert app == [asked["id"]] and newer["id"] not in app and telegram == []
+
+
+def test_projects_in_a_report(monkeypatch):
+    monkeypatch.setattr(appserver, "reload_projects", lambda: None)
+    monkeypatch.setattr(appserver, "PROJECTS", {"Audiobook": {}, "Piano": {}, "Jarvis": {}})
+    stuck = "⏸ Stuck\n1 ticket In Progress with nobody working on it.\nDetails\n• ab-7 Audiobook · Narrate · — untouched 5 h, Jarvis Working"
+    assert appserver.projects_in(stuck) == ["Audiobook"]
+    assert appserver.projects_in("Ticket pi-1 [Piano] \"Tiles\" is done.") == ["Piano"]
+    assert sorted(appserver.projects_in("Details\n• ab-7 Audiobook · a — 5 h\n• pi-2 Piano · b — 6 h")) == ["Audiobook", "Piano"]
+
+
+def run_report(report: str):
+    app = []
+
+    async def send(tg, to, text, **kw):
+        pass
+
+    async def reply(t):
+        return "Audiobook ticket is stuck, sir."
+
+    async def no_photos(*a):
+        pass
+
+    g = _jarvis({"relay"}, reports=reports, chat=NS(reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
+                appserver=appserver, tgfmt=NS(send=send, md=lambda t: t), app_push=lambda t, c="", ph=(): app.append(c),
+                send_photos=no_photos, log=logging.getLogger(), asyncio=asyncio, Path=__import__("pathlib").Path)
+    asyncio.run(g["relay"](report))
+    return app
+
+
+def test_stuck_report_goes_to_its_projects_chat(chats, monkeypatch):
+    appserver.new_chat("General", "talk")
+    theater = appserver.new_chat("Theater", "t")
+    monkeypatch.setattr(appserver, "reload_projects", lambda: None)
+    monkeypatch.setattr(appserver, "PROJECTS", {"Theater": {}, "Code Learning": {}})
+    assert run_report("Stuck\nDetails\n• th-1 Theater · Scene — untouched 5 h") == [theater["id"]]
+
+
+def test_report_about_several_projects_is_not_lumped(chats, monkeypatch):
+    appserver.new_chat("Theater", "t")
+    appserver.new_chat("Code Learning", "c")
+    monkeypatch.setattr(appserver, "reload_projects", lambda: None)
+    monkeypatch.setattr(appserver, "PROJECTS", {"Theater": {}, "Code Learning": {}})
+    assert run_report("Stuck\nDetails\n• th-1 Theater · Scene — 5 h\n• cl-2 Code Learning · X — 6 h") == [""]
+
+
+def test_file_captioned_with_a_project_goes_to_its_chat(chats, monkeypatch, tmp_path):
+    monkeypatch.setattr(appserver, "reload_projects", lambda: None)
+    monkeypatch.setattr(appserver, "PROJECTS", {"Visualization": {}})
+    monkeypatch.setattr(appserver, "find_project", lambda n: "Visualization" if n.lower() == "visualization" else "")
+    pic = tmp_path / "a.png"
+    pic.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+    monkeypatch.setattr(appserver, "save_images", lambda p: [])
+    asyncio.run(appserver.push_file(pic, "Visualization: 60 second proof video"))
+    chat = appserver.chats_of("Visualization")
+    assert len(chat) == 1 and appserver.load_chat(chat[0]["id"])["messages"][-1]["text"].startswith("Visualization:")
