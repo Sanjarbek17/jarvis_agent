@@ -51,7 +51,11 @@ def test_search_falls_through_and_reports_block(monkeypatch):
         async def __aexit__(self, *a): pass
         async def get(self, *a, **k):
             r = R(); r.status_code = 202 if "duckduckgo" in a[0] else 200; return r
+    async def no_claude(*a, **k): return []
+    async def no_host(*a, **k): return 0, ""
     monkeypatch.setattr(websearch.httpx, "AsyncClient", C)
+    monkeypatch.setattr(websearch, "_claude_search", no_claude)  # keep the test offline: no real claude / ssh
+    monkeypatch.setattr(websearch, "_via_host", no_host)
     monkeypatch.delenv("BRAVE_API_KEY", raising=False)
     out = asyncio.run(websearch.search("best open source image to video model"))
     assert "unavailable" in out and "Bing: nothing" in out and out != "No results."
