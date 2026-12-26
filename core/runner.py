@@ -1133,6 +1133,7 @@ class Runner:
         self._sync_task: asyncio.Task | None = None
         self._pay_task: asyncio.Task | None = None     # telling other nodes to drop workers (_pay_owed)
         self._paid_at = float("-inf")
+        self._ended: dict[str, int] = {}               # ref -> pid of its ended worker, while the outcome is written
         self.retry_at: dict[str, float] = {}           # ref -> not started again before this (monotonic)
         self._last_track = 0.0
         self._last_orphan_check = time.monotonic()
@@ -1275,6 +1276,8 @@ class Runner:
                 if st.get("known") and (st.get("alive") or has_remote_tail or _has_result(Path(w.get("log", "")))):
                     w = {**w, "remote_mtime": float(st.get("log_mtime") or 0.0)}
                     adopted = True
+            if not adopted and _has_result(Path(w.get("log", ""))):
+                adopted = True            # it had finished and its node was already told to forget it: write its result
         if adopted:
             self._adopt(t, w)             # still running (or finished meanwhile): carry on with it
             return True
@@ -1867,7 +1870,22 @@ class Runner:
         return project_dirs(card.project)
 
     async def _work(self, card: Ticket, adopt: dict | None = None):
-        """adopt: a worker still running from before a Jarvis restart (WORKERS entry): follow it, don't start one."""
+        """adopt: a worker still running from before a Jarvis restart (WORKERS entry): follow it, don't start one.
+
+        The worker's entry goes only once its outcome is on the board (or in PENDING). It used to go as soon as the
+        worker ended, before the cleanup, the syncs and the board write: a Jarvis restart in those seconds found a
+        Working ticket without a worker and ran the finished work all over again (f3ec4d17, ticket ce881bd7)."""
+        try:
+            await self._run_ticket(card, adopt)
+        except asyncio.CancelledError:
+            self._ended.pop(card.ref, None)        # Jarvis is stopping: the next one adopts it and finishes this
+            raise
+        finally:
+            pid = self._ended.pop(card.ref, None)
+            if pid is not None and (_workers().get(card.ref) or {}).get("pid") == pid:
+                _set_worker(card.ref, None)
+
+    async def _run_ticket(self, card: Ticket, adopt: dict | None = None):
         _mark_from_sanjar(card)
         intended_host = (adopt or {}).get("host") or board.ticket_host(card)
         if adopt:
@@ -2344,7 +2362,10 @@ class Runner:
                     release = {"pid": remote_handle.pid if remote_handle else 0,
                                "stop": bool(remote_handle and remote_handle.returncode is None)}
                     _owe_cleanup(host, card.ref, **release)
-                _set_worker(card.ref, None)
+                if last_handle:
+                    self._ended[card.ref] = last_handle.pid      # _work forgets it when all is written
+                else:
+                    _set_worker(card.ref, None)
                 try:
                     if is_remote:
                         clean = await _release_remote(host, card.ref, **release)

@@ -108,6 +108,7 @@ systemctl --user reset-failed "$UNIT" >/dev/null 2>&1   # an old failed one, loa
 
 before=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 systemd-run --user --collect --quiet --unit="$UNIT" --working-directory="$ROOT" \
+  --setenv=JARVIS_NODE_NAME="${JARVIS_NODE_NAME:-namangan}" \
   "$ROOT/.venv/bin/python" "$ROOT/scripts/restart_namangan.py" "$@" || {
   echo "ERROR: systemd-run could not start $UNIT" >&2; exit 1; }
 
