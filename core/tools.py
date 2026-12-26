@@ -1096,7 +1096,7 @@ def make_server(source: str) -> MCPServer:
             repo = bcloop.default_repo(project)
         except ValueError as e:
             return str(e)
-        remote = not (repo / ".git").exists()   # project lives on another server: state is in its repo, not here
+        remote = bcloop.is_remote(project, repo, host if act == "start" else "")   # repo on another server: state is there, not here
         if act == "status":
             if remote:
                 tag = f"{bcloop.TITLE_PREFIX} {slug}" if slug else bcloop.TITLE_PREFIX
@@ -1128,6 +1128,10 @@ def make_server(source: str) -> MCPServer:
             if remote:
                 if not slug:
                     return "slug is required to stop a loop whose repo is on another server."
+                try:
+                    await asyncio.to_thread(bcloop.mark_stopped, project, slug)
+                except Exception as e:
+                    return f"Couldn't stop: {e}"
                 res = {"slug": slug, "round": "?"}
             else:
                 try:

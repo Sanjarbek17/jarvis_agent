@@ -160,3 +160,46 @@ def test_remote_project_starts_without_local_repo(env, monkeypatch, tmp_path):
     assert not bcloop.init_state(repo, blob)["created"]
     with pytest.raises(ValueError):
         bcloop.start_loop(missing, project="Nohost", goal="g")
+
+
+def test_start_follows_project_host_not_local_clone(env, monkeypatch):
+    """A stale clone on this machine must not pull the state file here when the project lives elsewhere (ticket ec5f9efd)."""
+    added = {}
+    monkeypatch.setattr(bcloop, "_add_ticket", lambda state, title, body, after="": added.update(state=state) or "r1")
+    monkeypatch.setattr(bcloop, "NODE_NAME", "satira")
+    monkeypatch.setitem(bcloop.PROJECTS, "Far", {"host": "andijon", "folders": ["x"]})
+    res = bcloop.start_loop(env, project="Far", goal="G", slug="g")   # env is a real git clone here
+    assert res["remote"] and added["state"]["host"] == "andijon" and not (env / bcloop.state_rel("g")).exists()
+    # on the host itself it is a normal local loop
+    monkeypatch.setattr(bcloop, "NODE_NAME", "andijon")
+    res = bcloop.start_loop(env, project="Far", goal="G2", slug="g2")
+    assert not res["remote"] and (env / bcloop.state_rel("g2")).exists()
+
+
+def test_remote_stop_marker_stops_workers(env, monkeypatch):
+    calls = []
+    board = []
+
+    def cli(argv, stdin=""):
+        calls.append(argv)
+        if argv[0] == "add":
+            board.append(argv[2])
+            return "m1"
+        if argv[0] == "list":
+            return "\n".join(f"m1 {t} — Done" for t in board)
+        return ""
+    monkeypatch.setattr(bcloop.storyloop, "_run_board_cli", cli)
+    monkeypatch.setattr(bcloop, "_add_ticket", lambda *a, **k: "next")
+    monkeypatch.setattr(bcloop, "_open_loop_ticket", lambda *a, **k: "")
+    bcloop.start_loop(env, project="Proj", goal="g", slug="g")
+    state = bcloop.load_state(env, "g")
+    assert bcloop.stop_marker_at(state) == 0
+    bcloop.mark_stopped("Proj", "g")
+    assert bcloop.stop_marker_at(state)
+    with pytest.raises(RuntimeError, match="stopped"):
+        bcloop.record_builder(env, "b", slug="g")
+    out = bcloop.queue_next(env, slug="g", skip_git_check=True)
+    assert not out["queued"] and out["status"] == "stopped"
+    # a restart of the same slug later is not affected by the old marker
+    state["started_at"] = state["started_at"] + 100
+    assert bcloop.stop_marker_at(state) == 0
