@@ -778,6 +778,10 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   screenshot of the result as a PNG in {shots}/ (e.g. with headless Chrome or Playwright).
   Wrap headless browser/screenshot commands, network calls, or anything that could hang in a strict
   timeout (e.g. `timeout 30 ...`) so you never block indefinitely.
+- Never stop processes by a broad name or pattern: no `pkill -f`, `killall`, or `ps | grep ... | xargs kill`
+  (for chrome, node, python...). This worker's own command line holds this whole text, so such a pattern
+  matches and kills YOU (ticket 4738b079 died that way). Stop only the exact PIDs you started yourself,
+  and tell any sub-agent you start the same.
 - Never open pages in Sanjar's own Chrome with `open` (it's blocked: they were never closed). Use a headless
   browser; only when a page needs his logins: {HERE / ".venv/bin/python"} {HERE / "scripts/real_chrome.py"} open <url>
   [--profile "Profile 4"], then `real_chrome.py close --window <id>` when done (closed anyway when this ticket ends).
