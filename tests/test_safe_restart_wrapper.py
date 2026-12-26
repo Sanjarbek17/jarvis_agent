@@ -36,7 +36,7 @@ def _fake_root(tmp_path: Path, body: str) -> Path:
 
 
 def _run(root: Path, unit: str, cwd: Path) -> subprocess.CompletedProcess:
-    env = dict(os.environ, JARVIS_RESTART_UNIT=unit)
+    env = dict(os.environ, JARVIS_RESTART_UNIT=unit, JARVIS_NO_FORWARD="1")
     return subprocess.run(["sh", str(root / "scripts" / SCRIPT.name), "t1", "123"],
                           cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
 
@@ -87,7 +87,7 @@ def test_resolves_subshell_pid_to_enclosing_worker_pid(tmp_path):
     fake_agy = tmp_path / "agy"
     fake_agy.symlink_to(sys.executable)
     unit = f"jarvis-wrapper-test-{uuid.uuid4().hex[:8]}.service"
-    env = dict(os.environ, JARVIS_RESTART_UNIT=unit)
+    env = dict(os.environ, JARVIS_RESTART_UNIT=unit, JARVIS_NO_FORWARD="1")
     child_code = (
         "import os, subprocess, sys\n"
         "print(f'WORKER={os.getpid()}', flush=True)\n"
@@ -114,5 +114,35 @@ def test_resolves_subshell_pid_to_enclosing_worker_pid(tmp_path):
         assert worker_pid != subshell_pid
         log_text = (root / "var/logs/restart.log").read_text()
         assert f"after t1 (pid {worker_pid})" in log_text
+    finally:
+        _stop(unit)
+
+
+def test_also_schedules_on_the_node_that_runs_jarvis(tmp_path):
+    """A worker on a standby node used to restart only that node, so the real Jarvis never restarted (4935730a)."""
+    root = _fake_root(tmp_path, (
+        "import sys, time, pathlib\n"
+        "log = pathlib.Path(__file__).resolve().parent.parent / 'var/logs/restart.log'\n"
+        "log.open('a').write(f'scheduled safe restart on test after {sys.argv[1]} (pid {sys.argv[2]})\\n')\n"
+        "time.sleep(20)\n"))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "curl").write_text("#!/bin/sh\necho '{\"ok\":true,\"active_holder\":\"holdernode\"}'\n")
+    (bin_dir / "ssh").write_text(f"#!/bin/sh\necho \"$@\" > {tmp_path}/ssh_args\n")
+    (bin_dir / "systemctl").write_text(
+        "#!/bin/sh\n"
+        "case \"$*\" in *is-active*jarvis.service*) echo inactive;; *) exec /usr/bin/systemctl \"$@\";; esac\n")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    unit = f"jarvis-wrapper-test-{uuid.uuid4().hex[:8]}.service"
+    env = dict(os.environ, JARVIS_RESTART_UNIT=unit, PATH=f"{bin_dir}:{os.environ['PATH']}")
+    env.pop("JARVIS_NO_FORWARD", None)
+    try:
+        r = subprocess.run(["sh", str(root / "scripts" / SCRIPT.name), "t1", "123"],
+                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        assert "holdernode" in r.stdout
+        args = (tmp_path / "ssh_args").read_text()
+        assert "holdernode" in args and "safe_restart_namangan.sh" in args and "forwarded 0" in args
     finally:
         _stop(unit)

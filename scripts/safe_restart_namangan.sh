@@ -9,6 +9,11 @@
 # with "can't open file /home/namangan/scripts/restart_namangan.py". The fix of ticket afbdc95d never
 # went live that way and the limit kept flipping. --collect unloads a failed unit, so it can't block
 # the next restart under the same unit name. Exits non-zero and says why if no restart is waiting.
+#
+# The restart that matters is the one on the node that runs Jarvis (the cluster's active holder, e.g. satira),
+# not on the worker's own node: a ticket worker on Namangan restarted only Namangan's standby, so the real
+# Jarvis kept its old code and model and "the safe restart never fired" (ticket 4935730a). When Jarvis isn't
+# running here, the same restart is also scheduled on the holder over ssh (JARVIS_NO_FORWARD=1 turns that off).
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 UNIT=${JARVIS_RESTART_UNIT:-jarvis-safe-restart.service}   # tests use their own unit
 LOG="$ROOT/var/logs/restart.log"
@@ -57,6 +62,20 @@ resolve_worker_pid() {
   printf '%s\n' "$p"
 }
 
+forward_to_holder() {
+  [ -n "$JARVIS_NO_FORWARD" ] && return 0
+  [ "$(systemctl --user is-active jarvis.service 2>/dev/null)" = "active" ] && return 0
+  holder=$(curl -s -m 5 "http://127.0.0.1:${JARVIS_NODE_PORT:-8780}/health" 2>/dev/null \
+    | sed -n 's/.*"active_holder": *"\([a-z0-9_-]*\)".*/\1/p')
+  me=$(printf '%s' "${JARVIS_NODE_NAME:-namangan}" | tr 'A-Z' 'a-z')
+  case "$holder" in ''|"$me") return 0 ;; esac
+  echo "Jarvis runs on $holder, scheduling the safe restart there too:"
+  # the worker belongs to this node, so the holder waits for its own work only (ref and pid 0)
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$holder" \
+    'JARVIS_NO_FORWARD=1 sh "$HOME/dev/side_project/projects/jarvis/scripts/safe_restart_namangan.sh" forwarded 0' \
+    || echo "WARNING: could not schedule the restart on $holder" >&2
+}
+
 pos_idx=0
 n_args=0
 for arg in "$@"; do
@@ -82,6 +101,7 @@ fi
 
 if [ "$(systemctl --user is-active "$UNIT" 2>/dev/null)" = "active" ]; then
   echo "a safe restart is already waiting ($UNIT); it will pick up the new code too"
+  forward_to_holder
   exit 0
 fi
 systemctl --user reset-failed "$UNIT" >/dev/null 2>&1   # an old failed one, loaded before --collect
@@ -94,6 +114,7 @@ systemd-run --user --collect --quiet --unit="$UNIT" --working-directory="$ROOT" 
 sleep 2
 if tail -n +"$((before + 1))" "$LOG" 2>/dev/null | grep -q "scheduled safe restart"; then
   echo "safe restart scheduled:"; tail -n +"$((before + 1))" "$LOG"
+  forward_to_holder
   exit 0
 fi
 echo "ERROR: $UNIT started but wrote nothing to $LOG:" >&2
