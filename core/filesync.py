@@ -110,7 +110,13 @@ class GitCheckoutError(ValueError):
 
 
 def is_git_checkout(root: Path) -> bool:
-    return (root / ".git").exists()
+    """True when `root` or a folder above it (up to ~/dev) is a git checkout: a project folder can be a subfolder of one."""
+    for p in (root, *root.parents):
+        if (p / ".git").exists():
+            return True
+        if p.name == "dev":
+            break
+    return False
 
 
 def mirror_tree(root: Path, b64: str) -> int:

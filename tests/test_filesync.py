@@ -211,3 +211,30 @@ def test_mirror_tree_refuses_git_checkout(tmp_path):
     assert (dst / "tracked.py").read_text() == "keep"
     assert (dst / ".gitignore").read_text() == "mine"
     assert not (dst / "app.py").exists()
+
+
+def test_is_git_checkout_sees_parent_repo(tmp_path):
+    dev = tmp_path / "dev"
+    (dev / "repo" / ".git").mkdir(parents=True)
+    (dev / "repo" / "sub").mkdir()
+    (dev / "plain").mkdir()
+    assert filesync.is_git_checkout(dev / "repo")
+    assert filesync.is_git_checkout(dev / "repo" / "sub")
+    assert not filesync.is_git_checkout(dev / "plain")
+
+
+def test_git_repo_without_origin_is_neither_mirrored_nor_silently_skipped(tmp_path, monkeypatch):
+    """Ticket ce35f75e: a git repo with no origin was classed non-git and mirrored over the node's real checkout."""
+    import asyncio
+    import subprocess
+    from core import remote
+    dev = tmp_path / "dev"
+    for name in ("local_only", "plain"):
+        (dev / name).mkdir(parents=True)
+        (dev / name / "f.txt").write_text("x")
+    subprocess.run(["git", "init", "-q", str(dev / "local_only")], check=True)
+    monkeypatch.setattr(remote, "DEV", dev)
+    assert remote.local_only_repos(["local_only", "plain"]) == ["local_only"]
+    assert remote.discover_project_repos(["local_only", "plain"]) == ({}, ["plain"])
+    with pytest.raises(remote.LocalOnlyRepoError):
+        asyncio.run(remote.sync_to_remote("satira", ["local_only"]))
