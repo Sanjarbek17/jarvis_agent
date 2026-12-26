@@ -72,7 +72,7 @@ forward_to_holder() {
   echo "Jarvis runs on $holder, scheduling the safe restart there too:"
   # the worker belongs to this node, so the holder waits for its own work only (ref and pid 0)
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$holder" \
-    'JARVIS_NO_FORWARD=1 sh "$HOME/dev/side_project/projects/jarvis/scripts/safe_restart_namangan.sh" forwarded 0' \
+    "JARVIS_NODE_NAME=$holder JARVIS_NO_FORWARD=1 sh \"\$HOME/dev/side_project/projects/jarvis/scripts/safe_restart_namangan.sh\" forwarded 0" \
     || echo "WARNING: could not schedule the restart on $holder" >&2
 }
 
