@@ -47,7 +47,8 @@ HERE = Path(__file__).resolve().parent.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-load_dotenv(HERE / ".env")
+from core.paths import ROOT  # noqa: E402  (a worktree has no .env: use the main checkout's)
+load_dotenv(ROOT / ".env")
 
 from core import accounts, appserver, cluster, codewatch, filesync, gitsync, maclink, outbox, procid, relay, workerscope  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
