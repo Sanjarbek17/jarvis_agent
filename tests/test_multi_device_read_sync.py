@@ -329,3 +329,31 @@ def test_notifications_wait_wakes_on_read_mark(app, monkeypatch):
 
 def test_notifications_wait_needs_login(app):
     assert app.get("/api/notifications/wait").status_code == 401
+
+
+def test_seeing_news_in_its_chat_clears_it_from_notifications_and_keeps_the_rest(app, monkeypatch):
+    """Ticket c6383d83: reading a pushed message in its project chat clears it from the Notifications badge
+    (unseen_updates / unseen_ts) without opening Notifications; news about other things stays unseen."""
+    seen_chat = appserver.new_chat("Audiobook", "Make this site better")
+    other_chat = appserver.new_chat("Piano", "Lessons")
+    appserver.push("Open the audiobook site", chat_id=seen_chat["id"])
+    appserver.push("Piano lesson is ready", chat_id=other_chat["id"])
+    appserver.push("Video finished")                          # no chat: only Notifications can show it
+
+    before = app.get("/api/notifications", headers=AUTH).json()
+    assert before["unseen_updates"] == 3
+
+    app.get(f"/api/chats/{seen_chat['id']}/messages", headers=AUTH)       # he looks at the chat
+
+    after = app.get("/api/notifications", headers=AUTH).json()
+    texts = {m["text"] for m in after["items"]}
+    assert after["unseen_updates"] == 2
+    assert texts == {"Piano lesson is ready", "Video finished"}
+    assert len(after["unseen_ts"]) == 2
+
+
+def test_peeking_at_a_chat_does_not_clear_its_news(app):
+    chat = appserver.new_chat("Audiobook", "Chat")
+    appserver.push("News", chat_id=chat["id"])
+    app.get(f"/api/chats/{chat['id']}/messages?peek=1", headers=AUTH)
+    assert app.get("/api/notifications", headers=AUTH).json()["unseen_updates"] == 1
