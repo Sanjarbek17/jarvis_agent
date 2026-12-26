@@ -1096,7 +1096,14 @@ def make_server(source: str) -> MCPServer:
             repo = bcloop.default_repo(project)
         except ValueError as e:
             return str(e)
+        remote = not (repo / ".git").exists()   # project lives on another server: state is in its repo, not here
         if act == "status":
+            if remote:
+                tag = f"{bcloop.TITLE_PREFIX} {slug}" if slug else bcloop.TITLE_PREFIX
+                ts = [t for t in await board.all_tickets(project) if t.title.startswith(tag)]
+                if not ts:
+                    return f"No builder-critic loop tickets for {project} (its repo is on another server)."
+                return "\n".join(f"{t.ref} [{t.status}/{t.jarvis}] {t.title}" for t in ts[-6:])
             return bcloop.status_text(repo, slug=slug)
         if act == "start":
             if project not in board.boards():
@@ -1118,10 +1125,15 @@ def make_server(source: str) -> MCPServer:
                 f"min {min_rounds}). Queued Builder ticket {res['ticket_ref']}."
             )
         if act == "stop":
-            try:
-                res = bcloop.stop_loop(repo, slug=slug, reason="stopped via Jarvis tool")
-            except Exception as e:
-                return f"Couldn't stop: {e}"
+            if remote:
+                if not slug:
+                    return "slug is required to stop a loop whose repo is on another server."
+                res = {"slug": slug, "round": "?"}
+            else:
+                try:
+                    res = bcloop.stop_loop(repo, slug=slug, reason="stopped via Jarvis tool")
+                except Exception as e:
+                    return f"Couldn't stop: {e}"
             tag = f"{bcloop.TITLE_PREFIX} {res['slug']}"
             stopped_refs: list[str] = []
             for t in await board.all_tickets(project):

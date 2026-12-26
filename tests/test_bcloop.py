@@ -140,3 +140,23 @@ def test_validation(env):
     custom = bcloop.start_loop(env, project="Proj", goal="g", slug="c", dimensions=["Fun", "Sync lag"])
     assert bcloop.load_state(env, "c")["quality_bar"]["dimensions"] == ["fun", "sync_lag"]
     assert custom["ok"]
+
+
+def test_remote_project_starts_without_local_repo(env, monkeypatch, tmp_path):
+    """Project's repo lives on another server: start must not need a local git repo (ticket ee36d6c8)."""
+    missing = tmp_path / "not-here"
+    added = {}
+    monkeypatch.setattr(bcloop, "_add_ticket", lambda state, title, body, after="": added.update(state=state, body=body) or "abc123")
+    monkeypatch.setitem(bcloop.PROJECTS, "Far", {"host": "andijon", "folders": ["x"]})
+    res = bcloop.start_loop(missing, project="Far", goal="Remote game", slug="r")
+    assert res["remote"] and res["ticket_ref"] == "abc123" and not missing.exists()
+    assert "bc_loop.py" in added["body"] and " init --repo . --slug r --state " in added["body"]
+    assert added["state"]["host"] == "andijon"
+    # the Builder side recreates the state in the real repo
+    repo = env
+    blob = added["body"].split("--state ")[1].split()[0]
+    out = bcloop.init_state(repo, blob)
+    assert out["created"] and bcloop.load_state(repo, "r")["round"] == 1
+    assert not bcloop.init_state(repo, blob)["created"]
+    with pytest.raises(ValueError):
+        bcloop.start_loop(missing, project="Nohost", goal="g")

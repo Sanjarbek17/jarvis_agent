@@ -10,6 +10,7 @@ State lives in the project repo (`.jarvis/bc-loops/<slug>.json`), reviews in
 `.jarvis/bc-loops/<slug>/round-XX.md`, so several loops (different slugs) can coexist.
 Reuses storyloop's git / board-ticket helpers; only the prompts, rubric and state are generic.
 """
+import base64
 import json
 import os
 import re
@@ -199,8 +200,29 @@ def _context_block(state: dict) -> str:
     return "\n".join(lines)
 
 
+def encode_state(state: dict) -> str:
+    return base64.urlsafe_b64encode(json.dumps(state).encode()).decode()
+
+
+def init_state(repo: Path, blob: str) -> dict:
+    """Create the loop state inside the repo where the Builder runs (loops for projects on another server)."""
+    state = json.loads(base64.urlsafe_b64decode(blob.encode()))
+    if (repo / state_rel(state["slug"])).exists():
+        return {"ok": True, "slug": state["slug"], "created": False}
+    save_state(repo, state)
+    sha = commit_and_push_dev(repo, f"bc-loop {state['slug']}: start round 1", [str(state_rel(state["slug"]))])
+    return {"ok": True, "slug": state["slug"], "created": True, "commit": sha}
+
+
 def build_builder_prompt(state: dict) -> str:
     r, max_r, slug = state["round"], state["max_rounds"], state["slug"]
+    init = ""
+    if state.get("remote_init"):
+        blob = encode_state({k: v for k, v in state.items() if k != "remote_init"})
+        init = ("0. This loop was started from another machine, so its state file doesn't exist in this repo yet. FIRST run "
+                "(on the `dev` branch, clean tree; it commits and pushes the state file):\n   ```\n"
+                f"   {_cli()} init --repo . --slug {slug} --state {blob}\n   ```\n"
+                "   then continue on your own branch from `dev`.\n")
     prev = review_rel(slug, r - 1) if r > 1 else ""
     read = (f"**Read first:** `{prev}`, the Critic's concrete findings. Fix EVERY issue at its root cause "
             "(no workarounds), and re-check each one yourself.\n" if prev
@@ -211,7 +233,7 @@ A separate Critic worker (fresh context, never sees your thoughts) will test you
 {_context_block(state)}
 
 {read}
-1. Work on your own branch, build/fix the result, run the project's own tests and try it yourself.
+{init}1. Work on your own branch, build/fix the result, run the project's own tests and try it yourself.
 2. Do NOT write or edit anything under `{LOOPS_DIR_REL}/` except through the command below (reviews belong to the Critic).
 3. Record your step:
    ```
@@ -264,8 +286,11 @@ def start_loop(
     max_critical: int = 0, commit_and_push: bool = True,
 ) -> dict:
     repo = (repo or default_repo(project)).resolve()
-    if not (repo / ".git").exists():
-        raise ValueError(f"{repo} is not a git repository")
+    # The project may live on another server: then this machine has no copy of the repo, and the Builder
+    # ticket (which runs on the project's host) creates the state file there instead (ticket ee36d6c8).
+    remote = not (repo / ".git").exists()
+    if remote and not (host.strip() or PROJECTS.get(project, {}).get("host")):
+        raise ValueError(f"{repo} is not a git repository and project {project!r} has no host")
     if not (goal or "").strip():
         raise ValueError("goal is required")
     if not (1 <= max_rounds <= HARD_MAX_ROUNDS):
@@ -278,7 +303,7 @@ def start_loop(
     slug = slugify(slug or goal)
     state = {
         "slug": slug, "project": project, "goal": goal.strip(), "test_plan": test_plan.strip(), "focus": focus.strip(),
-        "host": host.strip(), "status": "running", "round": 1, "phase": "builder",
+        "host": host.strip() or (PROJECTS.get(project, {}).get("host", "") if remote else ""), "status": "running", "round": 1, "phase": "builder",
         "max_rounds": max_rounds, "min_rounds": min_rounds,
         "quality_bar": {"min_dimension_score": min_score, "min_average_score": min_average,
                         "max_critical_issues": max_critical, "dimensions": dims},
@@ -288,12 +313,16 @@ def start_loop(
         raise RuntimeError(f"loop {slug!r} already has an active ticket ({active}) on {project}")
     if (repo / state_rel(slug)).exists() and load_state(repo, slug).get("status") == "running":
         raise RuntimeError(f"loop {slug!r} is already running on {project}; stop it first")
-    save_state(repo, state)
-    sha = commit_and_push_dev(repo, f"bc-loop {slug}: start round 1", [str(state_rel(slug))]) if commit_and_push else ""
+    sha = ""
+    if remote:
+        state["remote_init"] = True
+    else:
+        save_state(repo, state)
+        sha = commit_and_push_dev(repo, f"bc-loop {slug}: start round 1", [str(state_rel(slug))]) if commit_and_push else ""
     title = f"{tag(state)} R1/{max_rounds}] Builder: {state['goal'][:60]}"
     ref = _add_ticket(state, title, build_builder_prompt(state))
     _save_runtime(f"{project}:{slug}", ref)
-    return {"ok": True, "slug": slug, "ticket_ref": ref, "round": 1, "max_rounds": max_rounds, "commit": sha}
+    return {"ok": True, "slug": slug, "ticket_ref": ref, "round": 1, "max_rounds": max_rounds, "commit": sha, "remote": remote}
 
 
 def record_builder(repo: Path, summary: str, *, slug: str = "", commit_sha: str = "") -> dict:
