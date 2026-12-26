@@ -220,3 +220,22 @@ def test_update_and_clear_jarvis_sync_cached_and_recent_tickets(monkeypatch, tmp
         assert (cached[0].jarvis, cached[0].note) == ("", "paused")
 
     asyncio.run(run())
+
+
+def test_waiting_state_has_label_and_round_trips(monkeypatch, tmp_path):
+    calls = []
+
+    async def gh(*args, check=True):
+        calls.append(args)
+        return ""
+
+    _setup_gh(monkeypatch, tmp_path, gh)
+    t = board.Ticket(page_id="gh:owner/repo#7", ref="x-7", project="Language Teacher", title="t",
+                     status="", jarvis="", note="", sprint="", url="", edited="")
+
+    asyncio.run(ghboard.update(t, jarvis="Waiting", note="waiting for restart"))
+    edit = next(c for c in calls if c[:2] == ("issue", "edit"))
+    assert edit[edit.index("--add-label") + 1] == "jarvis:waiting"
+    assert "jarvis:waiting" not in edit[edit.index("--remove-label") + 1]
+    assert ghboard.STATE_OF["jarvis:waiting"] == "Waiting"
+    assert ("label", "create", "jarvis:waiting") == next(c for c in calls if c[:2] == ("label", "create") and c[2] == "jarvis:waiting")[:3]

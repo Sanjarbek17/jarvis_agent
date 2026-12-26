@@ -5,7 +5,7 @@ config/projects.json: "github": {"repo": "owner/name", "owner": "owner", "projec
 tools and brain.
 
 - The ticket is the issue; its ref is "<prefix>-<number>" (e.g. aet-12), page_id "gh:<repo>#<number>".
-- The Jarvis column is a label: jarvis:queued / working / needs-me / done / failed. Sanjar queues an
+- The Jarvis column is a label: jarvis:queued / working / needs-me / waiting / done / failed. Sanjar queues an
   issue by adding jarvis:queued (or Jarvis does it when asked).
 - The board's own Status is the Project's Status field (Todo / In Progress / Test / Done); Done
   also closes the issue, Dropped closes it as "not planned".
@@ -25,9 +25,9 @@ from .config import PROJECTS, STATE, reload_projects
 log = logging.getLogger("jarvis.ghboard")
 GH = shutil.which("gh") or "/opt/homebrew/bin/gh"
 LABELS = {"Queued": "jarvis:queued", "Working": "jarvis:working", "Needs me": "jarvis:needs-me",
-          "Done": "jarvis:done", "Failed": "jarvis:failed"}
+          "Done": "jarvis:done", "Failed": "jarvis:failed", "Waiting": "jarvis:waiting"}
 STATE_OF = {v: k for k, v in LABELS.items()}
-COLORS = {"Queued": "1d76db", "Working": "fbca04", "Needs me": "d93f0b", "Done": "0e8a16", "Failed": "b60205"}
+COLORS = {"Queued": "1d76db", "Working": "fbca04", "Needs me": "d93f0b", "Done": "0e8a16", "Failed": "b60205", "Waiting": "c5def5"}
 STAGES = {"todo": "Todo", "doing": "In Progress", "done": "Done"}
 NOTES = STATE / "gh_notes.json"     # page_id -> {"note", "jarvis", "at"}
 CACHE_SECONDS = 120                 # one board read per 2 min: polling every 10 s used up GitHub's GraphQL
