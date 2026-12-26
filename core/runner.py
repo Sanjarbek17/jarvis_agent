@@ -399,6 +399,7 @@ class RemoteWorkerProc(WorkerProc):
         self.remote_offset = remote_offset
         self._rc: int | None = None
         self.remote_shots: list[str] = []
+        self.interrupted = False      # the node agent restarted under it (ticket fe98fc59)
 
     @property
     def returncode(self) -> int | None:
@@ -541,6 +542,7 @@ async def _follow_remote(path: Path, handle: RemoteWorkerProc, replay_until: int
 
         # Worker exited cleanly or unknown: drain tail if any and finish
         if not chunk_txt:
+            handle.interrupted = bool(st.get("interrupted"))
             handle._rc = 0 if st.get("known", True) else 1
             if buf.strip():
                 yield buf, False
@@ -2275,6 +2277,21 @@ class Runner:
             _drop_ticket_sessions(card.ref)
             await self._recover_stalled(card, last_handle)
             return
+
+        if (is_remote and remote_handle and remote_handle.interrupted and not paused
+                and not (result and not is_error)):
+            # the node agent restarted and took the worker with it: put the ticket back, don't report a failure
+            counts = _load_json(REQUEUED)
+            n = counts.get(card.ref, 0) + 1
+            if n <= MAX_REQUEUES:
+                counts[card.ref] = n
+                with contextlib.suppress(OSError):
+                    REQUEUED.write_text(json.dumps(counts))
+                reason = f"{host} restarted while its worker ran"
+                await self._write(card, jarvis="Queued", note=f"queued again: {reason}",
+                                  log_lines=[f"Queued again: {reason} ({n}/{MAX_REQUEUES})"])
+                log.info("%s: re-queued (%s; %d/%d)", card.ref, reason, n, MAX_REQUEUES)
+                return
 
         if paused:
             await self._pause_for_limit(card, paused, result, engine=run_engine, soft=soft_pause)
