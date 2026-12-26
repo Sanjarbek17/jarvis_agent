@@ -90,6 +90,8 @@ def test_the_app_can_use_a_board(monkeypatch):
     assert c.get(f"/api/tickets/{ref}").json()["text"] == "more"
     assert c.post(f"/api/tickets/{ref}", json={"action": "done"}).json()["ticket"]["status"] == "Done"
     assert c.post(f"/api/tickets/{ref}", json={"action": "nonsense"}).status_code == 400
+    assert c.post(f"/api/tickets/{ref}", json={"action": "delete"}).json() == {"deleted": ref}
+    assert c.get(f"/api/tickets/{ref}").status_code == 404
     assert c.get("/api/tickets/none").status_code == 404
     assert c.get("/api/board", params={"project": "Nope"}).status_code == 404
 

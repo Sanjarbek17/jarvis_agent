@@ -31,7 +31,7 @@ is readable by whoever has the file (ticket 31ed52a7).
     GET  /api/board?project=X                {project, local, columns, tickets: [...]}: any board, Notion too
     POST /api/board {project, title, text, queue?}  a new ticket; {ticket}
     GET  /api/tickets/{ref}                  {ticket, text, log: [{at, line}], notion_url?}
-    POST /api/tickets/{ref} {action, ...}    queue / unqueue / done / drop / edit {title?, text?, status?,
+    POST /api/tickets/{ref} {action, ...}    queue / unqueue / done / drop / delete / edit {title?, text?, status?,
                                              sprint?} (edit: boards on the Mac only); {ticket}
     GET  /api/mac/screen?w=1280              the Mac's screen as JPEG; X-Mac-Width/X-Mac-Height: its size in points
     POST /api/mac/input {action, ...}        click {x,y,right?,double?} / move {x,y} / drag {x1,y1,x2,y2} / scroll {dy,x?,y?}
@@ -1628,7 +1628,7 @@ async def ticket_view(req: Request):
     data = await req.json()
     action = data.get("action")
     running = {w["ref"] for w in (await asyncio.to_thread(worker_status) if worker_status else {"workers": []})["workers"]}
-    if action in ("queue", "unqueue", "done", "drop") and t.ref in running:
+    if action in ("queue", "unqueue", "done", "drop", "delete") and t.ref in running:
         return JSONResponse({"error": "Jarvis is working on this ticket right now."}, status_code=409)
     if action == "queue":
         await board.update(t, jarvis="Queued", note="queued from the app")
@@ -1638,6 +1638,9 @@ async def ticket_view(req: Request):
         await board.mark_done(t, "marked done in the app")
     elif action == "drop":
         await board.drop(t, "dropped in the app")
+    elif action == "delete" and localboard.is_local_page(t.page_id):
+        localboard.delete(ref)
+        return JSONResponse({"deleted": ref})
     elif action == "edit" and localboard.is_local_page(t.page_id):
         names = {"title": "title", "text": "body", "status": "status", "sprint": "sprint"}
         fields = {col: str(data[key]) for key, col in names.items() if key in data}

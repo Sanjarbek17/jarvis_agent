@@ -167,6 +167,14 @@ def drop(t, reason: str) -> str:
     return "Status Dropped"
 
 
+def delete(ref: str) -> None:
+    """Remove a ticket and its log for good (ticket 7f0e3954)."""
+    ref = ref.strip().lower()
+    with _db() as con:
+        con.execute("DELETE FROM log WHERE ref = ?", (ref,))
+        con.execute("DELETE FROM tickets WHERE ref = ?", (ref,))
+
+
 def append_log(page_id: str, lines: list[str]) -> None:
     ref, now = _ref(page_id), time.time()
     with _db() as con:
