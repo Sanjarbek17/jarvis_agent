@@ -118,7 +118,8 @@ def startup_online_message(node: str, primary: str, recovered_from: str = "", st
                  f", {standby_end}" if standby_end else "",
                  f", state synced from {recovered_from}" if recovered_from else "")
         return None
-    why = f" Restarted: {restart_reason}." if restart_reason else " Restarted: no reason noted (crash or manual restart)."
+    where = f"Restarted on {node.capitalize()}"
+    why = f" {where}: {restart_reason}." if restart_reason else f" {where}: no reason noted (crash or manual restart)."
     if recovered_from:
         return f"🟢 Jarvis is back online on {node.capitalize()} (state synced from {recovered_from.capitalize()}).{why}"
     return f"🟢 Jarvis is online.{why} Call me, message me, or /status."

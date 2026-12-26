@@ -376,7 +376,7 @@ def _run(
         # node is gone. Restarting it here would start a second Jarvis next to the active one (ticket 470a5b11).
         jarvis_was_running = unit_active("jarvis.service")
         with contextlib.suppress(OSError):
-            (HERE / "var" / "restart_reason").write_text(os.environ.get("RESTART_REASON", "restart requested (restart_namangan)"))
+            (HERE / "var" / "restart_reason").write_text(os.environ.get("RESTART_REASON", "restarted on request to load new code"))
         log("idle; restarting jarvis-node.service")
         node_cmd_ok = restart_unit("jarvis-node.service", timeout=SYSTEMCTL_RESTART_TIMEOUT)
         node_ok = wait_http(NODE_HEALTH_URL, NODE_HEALTH_TIMEOUT)
