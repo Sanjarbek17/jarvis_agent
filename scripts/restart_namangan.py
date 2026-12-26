@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Wait for this worker and any active workers/answers/calls on Namangan to finish,
 then restart jarvis-node.service and (if it was running: not on a standby) jarvis.service cleanly."""
+import contextlib
 import json
 import os
 import subprocess
@@ -374,6 +375,8 @@ def _run(
         # A standby node's jarvis.service is stopped on purpose: its node agent starts it only when every higher
         # node is gone. Restarting it here would start a second Jarvis next to the active one (ticket 470a5b11).
         jarvis_was_running = unit_active("jarvis.service")
+        with contextlib.suppress(OSError):
+            (HERE / "var" / "restart_reason").write_text(os.environ.get("RESTART_REASON", "restart requested (restart_namangan)"))
         log("idle; restarting jarvis-node.service")
         node_cmd_ok = restart_unit("jarvis-node.service", timeout=SYSTEMCTL_RESTART_TIMEOUT)
         node_ok = wait_http(NODE_HEALTH_URL, NODE_HEALTH_TIMEOUT)

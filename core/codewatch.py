@@ -19,6 +19,7 @@ over the link to fast-forward its `dev` (core/macjobs.py `follow_dev`, ticket 3e
 whenever its link connects. This module only watches the local checkout.
 """
 import asyncio
+import contextlib
 import logging
 import os
 import signal
@@ -88,5 +89,8 @@ async def reload_when_new_code(busy: Callable[[], bool], repo: Path = HERE, load
             continue
         log.warning("codewatch: this process runs %s but the checkout has %s (%s); restarting to load it",
                     loaded[0][:8], commit[:8], ", ".join(changed[:5]))
+        with contextlib.suppress(Exception):
+            from . import cluster
+            cluster.note_restart_reason(f"loading new code ({commit[:8]})")
         (stop or (lambda: os.kill(os.getpid(), signal.SIGTERM)))()
         return
