@@ -180,7 +180,9 @@ LIMIT_FALLBACK = 30 * 60     # no reset time known: try again after this long
 _LIMIT_TEXT = accounts.LIMIT_TEXT
 # a "done" result whose ending says it is waiting on Sanjar (a merge, approval, decision...)
 _BLOCKED = re.compile(
-    r"(once|after|when|until)\b[^.\n]{0,80}\b(merged?|approved?|approve|push(ed)? to main|you (decide|confirm|choose|answer|reply))"
+    # a wait is a future step needed from Sanjar ("once you merge", "after Sanjar approves"), not a past
+    # or neutral "all tests pass after the merge" (ticket 1accde2c)
+    r"(once|after|when|until)\b[^.\n]{0,60}\b(you|your|sanjar)\b[^.\n]{0,60}\b(merg\w*|approv\w*|push(ed)? to main|decide|confirm|choose|answer|reply)"
     r"|waiting (on|for) (you|your|sanjar|a merge|the merge|approval|a decision)"
     r"|blocked (on|by|until)|needs? your (approval|decision|ok|go-ahead|answer|input)"
     r"|(can'?t|cannot) (continue|proceed|go on) (until|without)", re.I)

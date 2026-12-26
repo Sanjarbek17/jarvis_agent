@@ -18,3 +18,13 @@ def test_real_wait_still_caught():
 
 def test_dev_merge_is_never_a_wait():
     assert blocked_question("Once it's merged into dev the feature is live.") == ""
+
+
+def test_past_or_neutral_after_merge_is_not_a_wait():
+    assert blocked_question("All 6 tests in tests/test_ghboard.py pass, before and after the merge.") == ""
+    assert blocked_question("Tests pass once the change is merged.") == ""
+
+
+def test_future_step_from_sanjar_is_a_wait():
+    assert blocked_question("Ready. Once you merge it to main I'll deploy.").startswith("Blocked")
+    assert blocked_question("I'll continue after Sanjar approves the plan.").startswith("Blocked")
