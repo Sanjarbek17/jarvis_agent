@@ -330,6 +330,8 @@ Jarvis requires configuration via `.env` and `config/projects.json`.
      Gardtuz → Yoshlar → Operetta → Namangan → Andijon → Mac. The fleet's Headscale policy doesn't let servers SSH
      to each other, so whatever node holds Jarvis copies a ticket's `.env` files and non-git folders to the worker's
      node through its node agent (`/workers/files/put`, `/workers/files/get`, `core/filesync.py`), not ssh/rsync.
+     A standby that reaches none of its peers treats itself as cut off and doesn't take over (with 3+ peers); if
+     every server is really gone, the Mac takes over.
 
 2. **Project Registry (`config/projects.json`)**:
    Copy `config/projects.json.example` to `config/projects.json` to configure managed repositories:

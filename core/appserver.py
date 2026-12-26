@@ -88,7 +88,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import accounts, answering, board, chatcmd, livestats, localboard, macremote, usagewatch
+from . import accounts, answering, board, chatcmd, cluster, livestats, localboard, macremote, usagewatch
 from .brain import Brain, is_silent
 from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
@@ -102,7 +102,7 @@ _IMAGE_NAME = re.compile(r"^[0-9a-f]{16}\.(jpg|png|webp|gif)$")
 RELEASES = STATE / "app_release"      # the newest Jarvis APK + latest.json, from scripts/publish_app.py (ticket 50b087e6)
 FILES = STATE / "app_files"            # copies of what send_file.py sends, for the app and the website
 FILE_MAX = 500_000_000                 # bigger ones stay on Telegram only
-FILE_KEEP = 30 * 86400
+FILE_KEEP = cluster.APP_FILES_KEEP      # the node sync skips them from then on too
 _FILE_NAME = re.compile(r"^[0-9a-f]{16}(\.[A-Za-z0-9]{1,8})?$")
 UPLOAD_MAX = 20_000_000                # an attached photo (ticket 5d5a2c64)
 UPLOADS_PER_MESSAGE = 10

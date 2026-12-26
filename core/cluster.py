@@ -9,13 +9,16 @@ JARVIS_PRIMARY=mac puts the Mac first.
 Split-brain prevention:
   - Only one node holds the active lease at a time.
   - Standby servers only promote (node_agent supervisor) when every higher-priority node's heartbeat
-    expired (> LEASE_TTL) AND the server itself confirms internet reachability (api.telegram.org).
+    expired (> LEASE_TTL) AND the server itself confirms internet reachability (api.telegram.org) and then
+    still finds nobody active. If none of 3+ peers answers, it is the one that's cut off: it doesn't start.
     The Mac has no node agent: as a standby its Jarvis waits in wait_while_standby() instead.
   - Before a node starts Jarvis, acquire_before_start() waits for internet, tells any running lower
     node to /cluster/yield (stopping its Jarvis + app tunnel cleanly), and pulls the newest var/ state.
   - The active node heartbeats and syncs state to every other server. A higher-priority server that comes
     back while a node it can't reach (the Mac) holds Jarvis answers its heartbeats with need_yield+reclaim:
     the holder hands its state back (hand_back()) and stops.
+  - If a cut-off standby starts anyway, the higher-priority holder keeps running and the standby stops (each
+    answers the other's heartbeat with need_yield; the holder obeys it only after being cut off itself).
   - While running, heartbeat_loop() monitors wall-clock jumps (laptop sleep): if wake detects the
     lease window may have expired or a peer reports another active holder, it triggers shutdown so
     the supervisor cleanly runs failback via acquire_before_start().
@@ -107,6 +110,9 @@ SLEEP_CHECK_EVERY = 5
 YIELD_HOLD = 35
 REQUEST_TIMEOUT = 15.0
 SYNC_TIMEOUT = 120.0
+
+PULL_BATCH_BYTES = 32 * 1024 * 1024    # one /cluster/files/pull answer (the sender cuts off what is over 512 MB)
+APP_FILES_KEEP = 30 * 86400           # app_files older than this are deleted (appserver.save_file), so never synced
 
 LEASE_FILE = STATE / "cluster_lease.json"
 LOCAL_FILE = STATE / "cluster_local.json"
@@ -474,9 +480,13 @@ def file_manifest() -> dict[str, list[int]]:
 
 
 def diff_manifest(local: dict[str, list[int]], remote: dict[str, list[int]]) -> list[str]:
-    """Files present locally that are missing or newer on remote."""
+    """Files present locally that are missing or newer on remote. Expired app_files don't count: the active node
+    deletes them, the standbys still have them, and every takeover copied them all back."""
     need = []
+    expired = time.time() - APP_FILES_KEEP
     for rel, (sz, mt) in sorted(local.items()):
+        if rel.startswith("app_files/") and mt < expired:
+            continue
         r = remote.get(rel)
         if not r or r[0] != sz or mt > r[1] + 2:
             need.append(rel)
@@ -573,8 +583,16 @@ async def pull_files_from(client: httpx.AsyncClient, base_url: str, headers: dic
     if not needed:
         return 0
     pulled = 0
-    for i in range(0, len(needed), 50):
-        batch = needed[i:i + 50]
+    batches: list[list[str]] = []
+    size = 0
+    for rel in needed:
+        sz = int(remote_manifest[rel][0])
+        if not batches or len(batches[-1]) >= 50 or size + sz > PULL_BATCH_BYTES:
+            batches.append([])
+            size = 0
+        batches[-1].append(rel)
+        size += sz
+    for batch in batches:
         resp = await client.post(f"{base_url}/cluster/files/pull", json={"files": batch},
                                  headers=headers, timeout=SYNC_TIMEOUT)
         resp.raise_for_status()
@@ -921,9 +939,11 @@ async def wait_while_standby(poll: float = STANDBY_POLL, clock: Callable[[], flo
                                 await asyncio.to_thread(accounts.apply_if_needed)
                             await pull_files_from(client, holder_url, headers)
                             save_local_meta({**load_local_meta(), "state_ts": float(meta.get("ts") or holder_ts)})
+                elif not await check_internet():
+                    down_since = None      # we are the one that's cut off: that says nothing about the servers
                 else:
                     down_since = down_since if down_since is not None else now
-                    if now - down_since >= limit and await check_internet():
+                    if now - down_since >= limit:
                         why = f"no higher-priority node has run Jarvis for {now - down_since:.0f}s"
                         log.warning("cluster: Mac takes over (%s)", why)
                         return why
@@ -1036,12 +1056,16 @@ async def hand_back(client: httpx.AsyncClient, name: str, url: str, seq: int) ->
 async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> None:
     """Keep every other server updated with lightweight heartbeats and detect Mac sleep / yield.
     A higher-priority node that comes back answers our heartbeat with need_yield + reclaim: we then
-    hand it our latest state and release the lease before stopping, so it starts with nothing lost."""
+    hand it our latest state and release the lease before stopping, so it starts with nothing lost.
+    A lower-priority node that also runs Jarvis only gets us to stop if we were cut off ourselves (nobody confirmed
+    our heartbeats for LEASE_TTL, so it covered for us and has the newer state). Otherwise it was the one cut off:
+    we keep running, and our answer to its own heartbeat stops it."""
     peers = other_peers(NODE_NAME)
     if not peers or not cluster_token():
         return
     last_confirmed_hb = time.time()
     last_hb_sent = 0.0
+    cut_off_until = 0.0            # until then a lower node may have covered for us while we were cut off
     local_meta = load_local_meta()
     state_ref = {"seq": int(local_meta.get("seq") or 0)}
     state_sync_task = asyncio.create_task(_state_sync_loop(peers, state_ref), name="cluster-state-sync")
@@ -1064,6 +1088,9 @@ async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> Non
 
                 if now - last_hb_sent < HEARTBEAT_EVERY:
                     continue
+
+                if now - last_confirmed_hb > LEASE_TTL:
+                    cut_off_until = now + LEASE_TTL
 
                 state_ref["seq"] += 1
                 seq = state_ref["seq"]
@@ -1095,6 +1122,9 @@ async def heartbeat_loop(on_lease_lost: Callable[[str], Awaitable[None]]) -> Non
                             await hand_back(client, name, url, seq)
                             await on_lease_lost(f"{holder} (higher priority) is back; handed it our state")
                             return
+                        if tier_of(name) > tier_of() and now >= cut_off_until:
+                            log.warning("cluster: %s started Jarvis while we hold it; keeping it (we have priority, it will stop)", name)
+                            continue
                         await on_lease_lost(f"failover node {holder} is currently active; yielding for clean handback")
                         return
                     any_ok = True

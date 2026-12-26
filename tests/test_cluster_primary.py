@@ -2,9 +2,12 @@
 the primary server takes Jarvis back from the Mac through its heartbeats, and the Mac waits as a standby."""
 import asyncio
 import json
+import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 from starlette.testclient import TestClient
 
 from core import cluster
@@ -395,3 +398,193 @@ def test_primary_without_session_clears_reclaim_and_never_reclaims(tmp_path, mon
                          headers={"Authorization": "Bearer tok"}).json()
         assert hb["need_yield"] is False and "reclaim" not in hb
         assert cluster.load_lease()["reclaim_at"] == 0.0
+
+
+SIX = "satira,madaniyat,milliy,gardtuz,yoshlar,namangan"
+
+
+def _six(monkeypatch, tmp_path, node):
+    monkeypatch.setenv("JARVIS_CLUSTER_NODES", SIX)
+    monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
+    monkeypatch.setattr(cluster, "node_urls", lambda: {n: f"http://{n}.test" for n in SIX.split(",")})
+    return _patch_cluster_dirs(monkeypatch, tmp_path / node, node)
+
+
+def test_cut_off_standby_does_not_take_over(tmp_path, monkeypatch):
+    """2026-12-26: gardtuz lost its internet, saw every peer silent, got its connection back a moment later and
+    started Jarvis next to a healthy satira."""
+    _six(monkeypatch, tmp_path, "gardtuz")
+    cluster.save_lease({**cluster.default_lease(), "last_seen": {"satira": 1000.0}})
+    clock, running = {"t": 2000.0}, {"gardtuz": False}
+    net = {"up": False}
+    satira = {"jarvis_running": True, "active_holder": "satira", "ages": {"satira": 1.0}}
+
+    async def fetch(url):
+        return satira if net["up"] and "satira" in url else None
+
+    ops = _ops("gardtuz", clock, running, fetch_peer_status=fetch)
+
+    async def comes_back():                # the connection returns right when it is checked
+        net["up"] = True
+        return True
+
+    ops.check_internet = comes_back
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "wait-satira-peer"
+
+    # Telegram reachable, but not one peer: still our connection
+    ops.check_internet = AsyncMock(return_value=True)
+    ops.fetch_peer_status = AsyncMock(return_value=None)
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "isolated"
+    assert not running["gardtuz"]
+
+    # the higher ones are really gone, a lower peer confirms we're connected: take over
+    idle = {"jarvis_running": False, "active_holder": "satira", "ages": {"satira": 900.0}}
+    ops.fetch_peer_status = AsyncMock(side_effect=lambda u: idle if "yoshlar" in u else None)
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "promoted"
+
+
+def _heartbeat_rounds(monkeypatch, tmp_path, node, answer, rounds):
+    """Run heartbeat_loop with `answer(round, peer)` (None = unreachable), 35 s per round. Returns why it stopped."""
+    _six(monkeypatch, tmp_path, node)
+    monkeypatch.setattr(cluster, "_state_sync_loop", AsyncMock())
+    monkeypatch.setattr(cluster, "_file_sync_loop", AsyncMock())
+    from core import accounts
+    monkeypatch.setattr(accounts, "reconcile_local", lambda *a: False)
+    clock, state = {"t": 1000.0}, {"sleeps": 0, "sent": 0}
+    lost = []
+
+    class Done(Exception):
+        pass
+
+    async def sleep(_s):                    # 20 s each (under the sleep-jump limit): a heartbeat every second one
+        state["sleeps"] += 1
+        clock["t"] += 20
+        if state["sleeps"] > 2 * rounds:
+            raise Done
+
+    async def push(client, url, blob, seq, now, sync_files=False):
+        state["sent"] += 1
+        res = answer((state["sleeps"] - 1) // 2, url.split("//")[1].split(".")[0])
+        if res is None:
+            raise httpx.ConnectError("down")
+        return res
+
+    async def on_lost(why):
+        lost.append(why)
+
+    async def run():
+        monkeypatch.setattr(cluster, "push_heartbeat_and_state", push)
+        monkeypatch.setattr(cluster, "time", SimpleNamespace(time=lambda: clock["t"]))
+        monkeypatch.setattr(cluster, "asyncio", SimpleNamespace(
+            sleep=sleep, gather=asyncio.gather, create_task=asyncio.create_task, to_thread=asyncio.to_thread))
+        try:
+            await cluster.heartbeat_loop(on_lost)
+        except Done:
+            pass
+
+    asyncio.run(run())
+    assert state["sent"]
+    return lost
+
+
+OK = {"ok": True, "need_yield": False}
+
+
+def _yield_to(holder):
+    return {"ok": True, "need_yield": True, "active_holder": holder}
+
+
+def test_holder_keeps_jarvis_when_a_lower_node_starts_it_too(tmp_path, monkeypatch):
+    lost = _heartbeat_rounds(monkeypatch, tmp_path, "satira",
+                             lambda r, peer: _yield_to("gardtuz") if peer == "gardtuz" else OK, 8)
+    assert lost == []
+
+
+def test_lower_node_stops_when_a_higher_one_holds_jarvis(tmp_path, monkeypatch):
+    lost = _heartbeat_rounds(monkeypatch, tmp_path, "gardtuz",
+                             lambda r, peer: _yield_to("satira") if peer == "satira" else OK, 8)
+    assert len(lost) == 1 and "satira" in lost[0]
+
+
+def test_holder_that_was_cut_off_yields_to_the_node_that_covered(tmp_path, monkeypatch):
+    def answer(r, peer):
+        if r < 5:
+            return None                     # nobody reachable for 200 s: madaniyat takes over meanwhile
+        if peer == "madaniyat":
+            return None if r == 5 else _yield_to("madaniyat")     # reachable one round later than the others
+        return OK
+    lost = _heartbeat_rounds(monkeypatch, tmp_path, "satira", answer, 9)
+    assert len(lost) == 1 and "madaniyat" in lost[0]
+
+
+def test_files_are_copied_before_the_other_node_is_stopped(tmp_path, monkeypatch):
+    _six(monkeypatch, tmp_path, "madaniyat")
+    blob, _ = cluster.pack_state(seq=1, state_ts=1.0)
+    _six(monkeypatch, tmp_path, "satira")
+    calls = []
+
+    def handler(req):
+        calls.append(req.url.path)
+        if req.url.path == "/cluster/files/manifest":
+            return httpx.Response(200, json={"files": {}})
+        if req.url.path == "/cluster/state":
+            return httpx.Response(200, content=blob)
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_transport(monkeypatch, handler)
+    assert asyncio.run(_ops("satira", {"t": 1.0}, {"satira": False}).yield_and_pull_peer("http://madaniyat.test"))
+    assert calls == ["/cluster/files/manifest", "/cluster/yield", "/cluster/state", "/cluster/files/manifest"]
+
+
+def test_pull_skips_expired_app_files_and_keeps_batches_small(tmp_path, monkeypatch):
+    _patch_cluster_dirs(monkeypatch, tmp_path / "sat", "satira")
+    now, mb = int(time.time()), 1024 * 1024
+    old = now - cluster.APP_FILES_KEEP - 60
+    files = {"app_files/old.apk": [50 * mb, old], "app_files/a.apk": [20 * mb, now], "app_files/b.apk": [20 * mb, now],
+             "app_files/c.apk": [90 * mb, now], "inbox/old.jpg": [1, old], "inbox/z.jpg": [1, now]}
+    asked = []
+
+    def handler(req):
+        if req.url.path == "/cluster/files/manifest":
+            return httpx.Response(200, json={"files": files})
+        asked.append(json.loads(req.content)["files"])
+        return httpx.Response(200, content=b"")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            await cluster.pull_files_from(c, "http://madaniyat.test", {})
+
+    asyncio.run(run())
+    assert asked == [["app_files/a.apk"], ["app_files/b.apk"], ["app_files/c.apk"], ["inbox/old.jpg", "inbox/z.jpg"]]
+
+
+def test_mac_that_was_offline_does_not_take_over_when_back(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_PRIMARY", "namangan")
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
+    monkeypatch.setattr(cluster, "node_urls", lambda: dict(URLS))
+    _patch_cluster_dirs(monkeypatch, tmp_path / "mac", "mac")
+    clock, polls = {"t": 0.0}, {"n": 0}
+
+    async def internet():                   # back online just after the servers were asked for the 10th time
+        polls["n"] += 1
+        return polls["n"] >= 10
+
+    monkeypatch.setattr(cluster, "check_internet", internet)
+    monkeypatch.setattr(cluster, "pull_files_from", AsyncMock(return_value=0))
+
+    def handler(req):
+        clock["t"] += 100
+        if polls["n"] < 10:
+            raise httpx.ConnectError("offline")
+        if req.url.path == "/cluster/status":
+            return httpx.Response(200, json={"jarvis_running": True, "server_authored_ts": 1.0})
+        return httpx.Response(404)
+
+    _mock_transport(monkeypatch, handler)
+
+    async def run():
+        await asyncio.wait_for(cluster.wait_while_standby(poll=0.001, clock=lambda: clock["t"]), 0.5)
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(run())

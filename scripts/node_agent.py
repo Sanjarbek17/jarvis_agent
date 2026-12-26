@@ -67,6 +67,7 @@ BOOT_GRACE = int(os.environ.get("JARVIS_BOOT_GRACE", "90"))
 NAMANGAN_EXTRA_WAIT = int(os.environ.get("JARVIS_TIER3_EXTRA_WAIT", "45"))
 FAILBACK_DELAY = int(os.environ.get("JARVIS_FAILBACK_DELAY", "300"))
 SUPERVISOR_TICK = 10
+ISOLATED_MIN_PEERS = 3               # this many peers silent at once means we are the one that's cut off
 GRACEFUL_SHUTDOWN_TIMEOUT = int(os.environ.get("JARVIS_NODE_SHUTDOWN_TIMEOUT", "5"))
 JARVIS_HEALTH_URL = f"http://127.0.0.1:{os.environ.get('JARVIS_APP_PORT', '8790')}/api/health"
 
@@ -334,6 +335,11 @@ class ClusterOps:
         headers = cluster.auth_headers()
         try:
             async with httpx.AsyncClient() as client:
+                # The big files first, while the other node still runs Jarvis: nobody runs it once it has yielded.
+                try:
+                    await cluster.pull_files_from(client, url, headers)
+                except Exception as e:
+                    log.warning("copying files from %s before the handover failed: %s", url, e)
                 yr = await client.post(
                     f"{url}/cluster/yield",
                     json={"requester": self.node_name, "tier": cluster.tier_of(self.node_name)},
@@ -380,7 +386,8 @@ async def supervisor_tick(ops: ClusterOps) -> str:
     whenever it isn't running (acquire_before_start then yields whoever covered for it); a node it
     can't reach directly (the Mac) is first asked to hand back through its heartbeats (reclaim).
     A standby server starts Jarvis only once every higher-priority node is gone: no fresh heartbeat
-    here or at any peer, not running at a reachable higher peer, plus a stagger per tier."""
+    here or at any peer, not running at a reachable higher peer, plus a stagger per tier. If not one of
+    several peers answers, this node is the one that's cut off and it doesn't start."""
     node = ops.node_name.lower()
     order = cluster.tier_order()
     if node == "mac":
@@ -479,8 +486,14 @@ async def supervisor_tick(ops: ClusterOps) -> str:
         if seen and now - seen <= cluster.LEASE_TTL + extra:
             return f"wait-{h}"
 
+    # Our own connection first, the peers after it: the other way round, a connection that came back in between
+    # made a cut-off node believe everyone else was dead.
+    if not await ops.check_internet():
+        return "no-internet"
     peers_to_check = [peer for peer in order if peer != node and peer in urls]
     peer_statuses = await asyncio.gather(*(ops.fetch_peer_status(urls[p]) for p in peers_to_check))
+    if len(peers_to_check) >= ISOLATED_MIN_PEERS and not any(peer_statuses):
+        return "isolated"                 # all of them silent at once: it's our connection, not theirs
     lower_active: list[str] = []
     for peer, st in zip(peers_to_check, peer_statuses):
         if not st:
