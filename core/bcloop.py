@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from . import localboard, relay, storyloop
-from .config import DEV, HERE, PROJECTS, STATE, reload_projects
+from .config import DEV, HERE, NODE_NAME, PROJECTS, STATE, reload_projects
 
 LOOPS_DIR_REL = Path(".jarvis/bc-loops")
 DEFAULT_DIMENSIONS = ("functionality", "quality_polish", "goal_fit", "robustness", "wow_factor")
@@ -46,6 +46,21 @@ def default_repo(project: str) -> Path:
     if not folders:
         raise ValueError(f"project {project!r} has no folders in config/projects.json")
     return (DEV / folders[0]).resolve()
+
+
+def loop_host(project: str, host: str = "") -> str:
+    """Machine the loop's tickets (and its repo) live on: the explicit host, else the project's own."""
+    return (host or "").strip().lower() or str(PROJECTS.get(project, {}).get("host") or "").strip().lower()
+
+
+def is_remote(project: str, repo: Path, host: str = "") -> bool:
+    """The loop's repo is on another server. Decided by the project's host, NOT by whether a clone happens to
+    exist here (a project can have a stale clone on a machine that isn't its host: ticket ec5f9efd).
+    Projects with no host fall back to whether there is a repo on this machine."""
+    h = loop_host(project, host)
+    if h:
+        return h != NODE_NAME
+    return not (repo / ".git").exists()
 
 
 def state_rel(slug: str) -> Path:
@@ -288,9 +303,11 @@ def start_loop(
     repo = (repo or default_repo(project)).resolve()
     # The project may live on another server: then this machine has no copy of the repo, and the Builder
     # ticket (which runs on the project's host) creates the state file there instead (ticket ee36d6c8).
-    remote = not (repo / ".git").exists()
-    if remote and not (host.strip() or PROJECTS.get(project, {}).get("host")):
+    remote = is_remote(project, repo, host)
+    if remote and not loop_host(project, host):
         raise ValueError(f"{repo} is not a git repository and project {project!r} has no host")
+    if not remote and not (repo / ".git").exists():
+        raise ValueError(f"{repo} is not a git repository")
     if not (goal or "").strip():
         raise ValueError("goal is required")
     if not (1 <= max_rounds <= HARD_MAX_ROUNDS):
@@ -303,7 +320,7 @@ def start_loop(
     slug = slugify(slug or goal)
     state = {
         "slug": slug, "project": project, "goal": goal.strip(), "test_plan": test_plan.strip(), "focus": focus.strip(),
-        "host": host.strip() or (PROJECTS.get(project, {}).get("host", "") if remote else ""), "status": "running", "round": 1, "phase": "builder",
+        "host": loop_host(project, host) if remote else host.strip(), "started_at": int(time.time()), "status": "running", "round": 1, "phase": "builder",
         "max_rounds": max_rounds, "min_rounds": min_rounds,
         "quality_bar": {"min_dimension_score": min_score, "min_average_score": min_average,
                         "max_critical_issues": max_critical, "dimensions": dims},
@@ -325,9 +342,53 @@ def start_loop(
     return {"ok": True, "slug": slug, "ticket_ref": ref, "round": 1, "max_rounds": max_rounds, "commit": sha, "remote": remote}
 
 
+def _stop_title(state: dict, at: int) -> str:
+    return f"{tag(state)} STOPPED {at}"
+
+
+def stop_marker_at(state: dict) -> int:
+    """Time of a stop request made from the machine running Jarvis for this loop since it started, else 0.
+    A loop whose repo is on another server can't have its state file edited from here, so stop leaves a marker
+    ticket on the board; the workers there read it (they can reach the board, ticket ec5f9efd)."""
+    t_tag = f"{tag(state)} STOPPED "
+    started = int(state.get("started_at") or 0)
+    best = 0
+    try:
+        out = storyloop._run_board_cli(["list", state["project"], "--all"])
+    except Exception:
+        return 0
+    for line in out.splitlines():
+        if t_tag in line:
+            m = re.search(re.escape(t_tag) + r"(\d+)", line)
+            if m and int(m.group(1)) >= started:
+                best = max(best, int(m.group(1)))
+    return best
+
+
+def _refuse_if_stopped(state: dict) -> None:
+    if stop_marker_at(state):
+        raise RuntimeError(f"loop {state['slug']!r} was stopped by the user; do not continue or queue anything")
+
+
+def mark_stopped(project: str, slug: str, host: str = "") -> str:
+    """Stop a loop whose repo is on another server: leave the marker ticket (done, never queued)."""
+    state = {"project": project, "slug": slug}
+    at = int(time.time())
+    argv = ["add", project, _stop_title(state, at), "--text", "Stop marker for a Builder-Critic loop. Workers refuse to continue it."]
+    if h := loop_host(project, host):
+        argv += ["--host", h]
+    ref = storyloop._run_board_cli(argv).splitlines()[-1].strip()
+    try:
+        storyloop._run_board_cli(["edit", ref, "--status", "Done"])
+    except Exception:
+        pass
+    return ref
+
+
 def record_builder(repo: Path, summary: str, *, slug: str = "", commit_sha: str = "") -> dict:
     repo = repo.resolve()
     state = load_state(repo, find_slug(repo, slug))
+    _refuse_if_stopped(state)
     if state["status"] != "running" or state["phase"] != "builder":
         raise RuntimeError(f"cannot record-builder when status={state['status']!r}, phase={state['phase']!r}")
     if not (summary or "").strip():
@@ -348,6 +409,7 @@ def record_critic(
 ) -> dict:
     repo = repo.resolve()
     state = load_state(repo, find_slug(repo, slug))
+    _refuse_if_stopped(state)
     if state["status"] != "running" or state["phase"] != "critic":
         raise RuntimeError(f"cannot record-critic when status={state['status']!r}, phase={state['phase']!r}")
     rev = (repo / review_file).resolve()
@@ -377,6 +439,8 @@ def record_critic(
 def queue_next(repo: Path, *, slug: str = "", after_ref: str = "", skip_git_check: bool = False) -> dict:
     repo = repo.resolve()
     state = load_state(repo, find_slug(repo, slug))
+    if stop_marker_at(state):
+        return {"ok": True, "queued": False, "status": "stopped", "phase": state["phase"], "reason": "loop was stopped by the user"}
     if state["status"] != "running" or state["phase"] not in ("builder", "critic"):
         return {"ok": True, "queued": False, "status": state["status"], "phase": state["phase"],
                 "reason": f"loop is {state['status']}"}
