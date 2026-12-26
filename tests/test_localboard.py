@@ -56,6 +56,20 @@ def test_unqueue_drop_and_move_between_local_boards(monkeypatch):
     asyncio.run(run())
 
 
+def test_unqueue_puts_a_started_ticket_back_to_todo(monkeypatch):
+    _local(monkeypatch, "A")
+    async def run():
+        t = await board.add_ticket("A", "One", "text", "test")
+        await board.update(t, jarvis="Working", stage="doing")
+        await board.unqueue(t, "stopped")          # t is the stale card from before the worker started
+        t = await board.find_any(t.ref)
+        assert (t.jarvis, t.status) == ("", "To do")
+        await board.mark_done(t, "x")
+        await board.unqueue(t, "later")
+        assert (await board.find_any(t.ref)).status == "Done"
+    asyncio.run(run())
+
+
 def test_copying_a_ticket_again_refreshes_it():
     row = {"ref": "abcd1234", "project": "L", "title": "Old", "created": "2026-01-01", "edited": "2026-01-01"}
     localboard.copy_ticket(row)
