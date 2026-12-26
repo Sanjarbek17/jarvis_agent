@@ -439,7 +439,7 @@ def make_server(source: str) -> MCPServer:
         if t.jarvis == "Working":
             if t.ref in hooks.runner.current:
                 if not stop:
-                    return f"{t.ref} is being worked on right now; stop it first with stop_worker."
+                    return f"{t.ref} ({t.title}) is being worked on right now; stop it first with stop_worker."
                 await hooks.runner.stop_and_wait(t.ref, stop)
                 t = await board.find_any(ticket_ref) or t
         return t
@@ -554,10 +554,10 @@ def make_server(source: str) -> MCPServer:
         if isinstance(t, str):
             return t
         if t.project == to_project:
-            return f"{t.ref} is already on the {to_project} board."
+            return f"{t.ref} is already on the {to_project} board: {t.title}"
         new = await board.move(t, to_project, reason)
         return (f"Moved to {to_project} as {new.ref}" + (" (queued)" if new.jarvis == "Queued" else "")
-                + f"; the old {t.ref} on {t.project} is marked Dropped.")
+                + f": {t.title}; the old {t.ref} on {t.project} is marked Dropped.")
 
     async def _grant_ticket(ticket_ref: str, what: str, label: str, log_verb: str, sanjar_words: str) -> str:
         t = await board.find_any(ticket_ref)
@@ -611,7 +611,7 @@ def make_server(source: str) -> MCPServer:
         await board.append_log(t.page_id, [f"Sanjar answered: {answer}"])
         await board.update(t, jarvis="Queued", note=f"Sanjar's answer: {answer}")
         origin.set(t.ref, origin.from_ctx(ctx))
-        return f"{t.ref} is queued again with the answer"
+        return f"{t.ref} is queued again with the answer: {t.title}"
 
     @server.tool()
     async def live_stats(project: str) -> str:
