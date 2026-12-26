@@ -199,6 +199,37 @@ def _probe_local(port: int, health_path: str = "/health") -> tuple[bool, int]:
     return False, 0
 
 
+def _tunnel_id() -> str:
+    """This server's tunnel id from its cloudflared config (the one serving *.<domain>)."""
+    for conf in (Path("/etc/cloudflared/config.yml"), Path.home() / ".cloudflared" / "config.yml"):
+        try:
+            for line in conf.read_text().splitlines():
+                m = re.match(r"^tunnel:\s*([\w-]+)\s*$", line)
+                if m:
+                    return m.group(1)
+        except OSError:
+            continue
+    return ""
+
+
+def ensure_dns(domain: str) -> dict:
+    """Create the Cloudflare CNAME for domain -> this server's tunnel (idempotent)."""
+    tunnel = _tunnel_id()
+    if not tunnel:
+        return {"ok": False, "error": "no tunnel id found in cloudflared config"}
+    try:
+        r = subprocess.run(
+            ["cloudflared", "tunnel", "route", "dns", tunnel, domain],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "error": str(e)}
+    out = (r.stdout + r.stderr).strip()
+    # "already exists" (record present) counts as success
+    ok = r.returncode == 0 or "already exists" in out.lower()
+    return {"ok": ok, "output": out[-300:]}
+
+
 def start_service(
     slug: str,
     cwd: str,
@@ -295,6 +326,7 @@ def start_service(
         "http_status": status_code,
         "updated_at": time.time(),
     }
+    info["dns"] = ensure_dns(domain)
     reg = _read_registry()
     reg[slug] = info
     _write_registry(reg)
