@@ -33,6 +33,8 @@ def main() -> int:
     p.add_argument("--min-average", type=float, default=bcloop.DEFAULT_MIN_AVERAGE)
     p.add_argument("--no-git", action="store_true")
 
+    p = common(sub.add_parser("init"))
+    p.add_argument("--state", required=True, help="base64 state blob from the Builder prompt")
     common(sub.add_parser("status"))
     p = common(sub.add_parser("record-builder"))
     p.add_argument("--summary", required=True)
@@ -55,6 +57,8 @@ def main() -> int:
         repo = Path(a.repo).resolve() if a.repo else None
         if a.cmd == "status":
             print(bcloop.status_text(repo, slug=a.slug))
+        elif a.cmd == "init":
+            print(json.dumps(bcloop.init_state(repo, a.state), indent=2))
         elif a.cmd == "start":
             dims = [d.strip() for d in a.dimensions.split(",") if d.strip()] or None
             print(json.dumps(bcloop.start_loop(
