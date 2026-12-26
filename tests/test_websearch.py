@@ -80,3 +80,16 @@ def test_via_host_quotes_the_query(monkeypatch):
     monkeypatch.setattr(websearch, "SEARCH_HOST", "h")
     code, body = asyncio.run(websearch._via_host("https://x/", {"q": "a; rm -rf /"}))
     assert (code, body) == (200, "body") and "'q=a; rm -rf /'" in captured["a"][-1]
+
+
+def test_parse_claude_results_keeps_only_real_urls():
+    txt = 'Here: [{"title":"A","url":"https://a.com","snippet":"s"},{"title":"B","url":"nope"},"x"]'
+    assert websearch.parse_claude_results(txt) == [{"title": "A", "url": "https://a.com", "snippet": "s"}]
+    assert websearch.parse_claude_results("sorry") == []
+
+
+def test_search_prefers_claude_websearch(monkeypatch):
+    async def fake(q, n): return [{"title": "T", "url": "https://t.com", "snippet": "unrelated words"}]
+    monkeypatch.setattr(websearch, "_claude_search", fake)
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    assert "https://t.com" in asyncio.run(websearch.search("anything"))
