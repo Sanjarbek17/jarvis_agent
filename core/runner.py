@@ -927,7 +927,8 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   details as short "- " lines: "✅ ..." for done/added, "⚠️ ..." for not done, pending or a problem
   (they are folded under "Details"). Which files, whether tests pass, anything he should know.
   No ```diff or other code blocks, even if an output style asks for them; `backticks` only for
-  short refs and file names. A NEEDS ME line still goes last.
+  short refs and file names. Whenever you name a ticket (even your own), give its title with the ref,
+  never the bare ref. A NEEDS ME line still goes last.
 
 {adhd_text()}"""
 

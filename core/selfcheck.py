@@ -97,7 +97,7 @@ async def gather(runner, runner_alive: Callable[[], bool]) -> tuple[list[str], l
             if idle_s > runner_mod.WORKER_STALL_SECONDS:
                 items.append((f"stalled:{t.ref}", f"Worker stalled ({idle_s / 60:.0f} min on {getattr(proc, 'current_step', '?')}): "
                                                  f"{t.ref} [{t.project}] {t.title}"))
-        working_parts.append(f"{t.ref} [{t.project}]{idle_note}")
+        working_parts.append(f"{t.ref} [{t.project}] {t.title}{idle_note}")
     facts.append("working now: " + (", ".join(working_parts) or "none"))
     queued = await board.queued()
     nxt = runner.pick(queued)
