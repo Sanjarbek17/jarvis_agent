@@ -46,3 +46,5 @@ Not needed after editing config/projects.json: Jarvis reloads that by itself.
 - Boards on the Mac ("local": true in projects.json) are read and changed with `scripts/board.py`, not Notion.
 - Test tools through `core.tools.make_server(...).call_tool(...)`; test Notion changes on
   throwaway cards that are never "Queued" (the live runner would pick them up), then archive them.
+- Hosting a service on a public `<name>.sanjarbek17.uz` link: follow `skills/public-domain/SKILL.md`; never give a
+  link before verifying it from outside (1.1.1.1 + 8.8.8.8 resolve, https 200). `host_service.py` health includes this.
