@@ -250,4 +250,8 @@ def test_concurrent_turns_never_lend_each_other_their_chat():
     assert origin.get_active() == ""
     origin._active_origins[:] = ["app:chat-a", "app:chat-a"]
     assert origin.get_active() == "app:chat-a"
+    # the Telegram/report brain ("") filing a ticket while a Body Tracking chat turn runs, in either order
+    for order in (["", "app:body"], ["app:body", ""]):
+        origin._active_origins[:] = order
+        assert origin.get_active() == ""
     origin._active_origins[:] = []
