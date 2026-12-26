@@ -5,7 +5,15 @@ import time
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+import pytest
+
 from core import ramguard, runner
+
+@pytest.fixture(autouse=True)
+def _mac_sized_ram(monkeypatch):
+    """The numbers below assume the 8 GB Mac; free-percentage readings scale with the host's real RAM."""
+    monkeypatch.setattr(ramguard, "TOTAL_MB", 8192)
+
 
 OK = {"level": 1, "free_pct": 10, "swap_used_mb": 100.0, "swap_total_mb": 1024.0,
       "available_mb": 3000, "worker_mb": 400, "heavy": False}
