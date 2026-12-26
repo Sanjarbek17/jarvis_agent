@@ -1,12 +1,14 @@
 """Jarvis's own web search and page fetch. Runs in the Jarvis process (the server), never on the Mac.
 
-search(): keyed Brave API if set, else DuckDuckGo fetched through ssh from hetzner-small (this server's Uzbek address is blocked by the engines), then direct Bing/DDG/Mojeek. fetch(): downloads a page and returns its text.
+search(): keyed Brave API if set, else a one-shot `claude -p` with only WebSearch allowed (runs on Anthropic's side), then DuckDuckGo fetched via ssh from hetzner-small, then direct Bing/DDG/Mojeek. fetch(): downloads a page and returns its text.
 fetch refuses addresses on private networks so the brain can't be pointed at the server's own services.
 """
 import asyncio
 import base64
 import html
 import ipaddress
+import json
+import logging
 import os
 import re
 import shlex
@@ -14,6 +16,8 @@ import socket
 from urllib.parse import parse_qs, quote_plus, urlparse
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
 MAX_FETCH_BYTES = 2_000_000
@@ -142,6 +146,57 @@ async def _via_host(url: str, params: dict | None = None) -> tuple[int, str]:
     return (int(code) if code.strip().isdigit() else 0), body
 
 
+CLAUDE_MODEL = os.environ.get("JARVIS_SEARCH_MODEL", "claude-haiku-5-5")
+CLAUDE_TIMEOUT = 90
+_CLAUDE_PROMPT = (
+    "Use the WebSearch tool to search the web for: {query}\n"
+    "Reply with ONLY a JSON array of up to {limit} objects {{\"title\", \"url\", \"snippet\"}} taken from the real "
+    "search results (one short factual sentence of snippet each). Never invent a URL. No other text. "
+    "If the search returns nothing, reply [].")
+
+
+def parse_claude_results(text: str, limit: int = 8) -> list[dict]:
+    m = re.search(r"\[.*\]", text or "", re.S)
+    try:
+        data = json.loads(m.group(0)) if m else []
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for x in data if isinstance(data, list) else []:
+        if isinstance(x, dict) and str(x.get("url", "")).startswith(("http://", "https://")):
+            out.append({"title": _clean(str(x.get("title", ""))), "url": str(x["url"]),
+                        "snippet": _clean(str(x.get("snippet", "")))})
+    return out[:limit]
+
+
+async def _claude_search(query: str, limit: int) -> list[dict]:
+    """One-shot `claude -p` allowed only the built-in WebSearch tool: the search runs on Anthropic's side, so
+    this server's address doesn't matter. Uses the shared Claude login (no extra key, no extra charge)."""
+    import shutil
+    if not shutil.which("claude"):
+        return []
+    try:
+        from core import accounts
+        accounts.apply_claude_token()
+    except Exception:
+        pass
+    proc = await asyncio.create_subprocess_exec(
+        "claude", "-p", _CLAUDE_PROMPT.format(query=json.dumps(query), limit=limit), "--model", CLAUDE_MODEL,
+        "--setting-sources", "", "--strict-mcp-config", "--tools", "WebSearch", "--allowedTools", "WebSearch",
+        "--no-session-persistence", "--output-format", "json", cwd="/tmp",
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), CLAUDE_TIMEOUT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise
+    env = json.loads(out)
+    if env.get("is_error"):
+        raise RuntimeError(str(env.get("result") or env.get("api_error") or "error")[:120])
+    return parse_claude_results(env.get("result") or "", limit)
+
+
 async def _ddg_via_host(query: str, limit: int) -> list[dict]:
     code, body = await _via_host("https://html.duckduckgo.com/html/", {"q": query})
     return parse_ddg(body, limit) if code == 200 else []
@@ -157,6 +212,7 @@ async def search(query: str, limit: int = 8) -> str:
     q = quote_plus(query)
     engines = [
         ("Brave API", lambda c: _brave_api(c, query, limit)),
+        ("Claude WebSearch", lambda c: _claude_search(query, limit)),
         (f"DuckDuckGo via {SEARCH_HOST}", lambda c: _ddg_via_host(query, limit)),
         ("Bing", lambda c: _html_engine(c, f"https://www.bing.com/search?q={q}&setlang=en", lambda t: parse_results(t, limit))),
         ("DuckDuckGo", lambda c: _html_engine(c, "https://html.duckduckgo.com/html/", lambda t: parse_ddg(t, limit),
@@ -171,8 +227,9 @@ async def search(query: str, limit: int = 8) -> str:
             except Exception as e:
                 if name != "Brave API":
                     tried.append(f"{name}: {type(e).__name__}")
+                log.warning("web_search engine %s failed: %r", name, e)
                 continue
-            if name == "Brave API" and results:
+            if name in ("Brave API", "Claude WebSearch") and results:
                 return _format(results)
             if results and relevant(query, results):
                 return _format(results)
