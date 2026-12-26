@@ -792,6 +792,20 @@ async def relay_durably(ref: str, args: dict, photos=()):
     reports.clear(ref)
 
 
+async def repair_loops_forever(every: int = 120):
+    """A running builder-critic loop with no open ticket gets its next ticket from Jarvis, silently (ticket 745e8253)."""
+    from core import bcloop
+    from core.config import PROJECTS
+    while True:
+        await asyncio.sleep(every)
+        for project in list(PROJECTS):
+            try:
+                for r in await asyncio.to_thread(bcloop.repair_stalled, project):
+                    log.info("loop repair on %s: %s", project, r)
+            except Exception:
+                log.exception("loop repair on %s failed", project)
+
+
 async def resend_pending_reports():
     """At start: reports that were noted but never delivered (screenshots are not kept) go out now."""
     for ref, args in reports.pending():
@@ -1418,6 +1432,7 @@ async def main():
     else:
         tools.hooks.guard = None
     asyncio.create_task(resend_pending_reports())
+    asyncio.create_task(repair_loops_forever())
     runner_task = {"t": asyncio.create_task(runner.run_forever(), name="runner")}
 
     def restart_runner():                 # the self-check found the runner's task dead: start it again

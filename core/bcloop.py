@@ -262,11 +262,12 @@ A separate Critic worker (fresh context, never sees your thoughts) will test you
    {_cli()} record-builder --repo . --slug {slug} --summary "<1-line: what you built/fixed and how to run/test it>"
    ```
 4. Commit, merge your branch into `dev`, `git push origin dev` (git status must be clean and pushed).
-5. Queue the Critic:
+5. Queue the Critic. `record-builder` alone does NOT create it; without this command the loop stalls:
    ```
    {_cli()} queue-next --repo . --slug {slug}
    ```
    (It chains the round {r} Critic after this ticket via `--after "$JARVIS_OWNER"`.)
+   Your ticket is not finished until that command printed `"queued": true`.
 In your final summary say exactly how the Critic can run/open the result (commands, URL, ports)."""
 
 
@@ -499,3 +500,42 @@ def status_text(repo: Path | None = None, *, project: str = "", slug: str = "") 
         h = s["history"][-1]
         lines.append(f"Last step: R{h.get('round')} {h.get('role')}: {h.get('summary', '')}")
     return "\n".join(lines)
+
+
+def status_of(project: str, slug: str) -> str:
+    """The loop's status ('running', 'passed', 'max_rounds', 'stopped') read from its state file, or '' when that
+    can't be read from this machine (repo on another server, no such loop)."""
+    try:
+        repo = default_repo(project)
+        if is_remote(project, repo):
+            return ""
+        return load_state(repo, slug).get("status", "")
+    except Exception:
+        return ""
+
+
+def repair_stalled(project: str, grace: int = 180) -> list[dict]:
+    """A running loop with no open ticket lost its next step (a worker closed its ticket before queue-next, ticket
+    745e8253). Queue that step so the loop goes on without Sanjar. grace: seconds the state file must have been
+    idle, so a worker that is just about to call queue-next itself is not raced."""
+    out = []
+    try:
+        repo = default_repo(project)
+        if is_remote(project, repo):
+            return out
+        slugs = list_loops(repo)
+    except Exception:
+        return out
+    for slug in slugs:
+        try:
+            state = load_state(repo, slug)
+            if state.get("status") != "running" or state.get("phase") not in ("builder", "critic"):
+                continue
+            if _open_loop_ticket(state) or stop_marker_at(state):
+                continue
+            if time.time() - (repo / state_rel(slug)).stat().st_mtime < grace:
+                continue
+            out.append(queue_next(repo, slug=slug, after_ref=""))
+        except Exception as e:
+            out.append({"ok": False, "slug": slug, "error": str(e)})
+    return out

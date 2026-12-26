@@ -19,12 +19,20 @@ def loop_tag(title: str) -> str:
     return t.split(" R", 1)[0] if _ROUND.search(t) else t.split("]", 1)[0]
 
 
-def is_loop_end(card, siblings) -> bool:
-    """A finished loop ticket that leaves no other ticket of its loop open: the loop ended (PASS or max rounds,
-    or its last ticket failed). A Critic REVISE queues the next Builder before it finishes, so that one has a sibling."""
+def is_loop_end(card, siblings=()) -> bool:
+    """Whether a finished loop ticket was the real end of its loop (PASS or max rounds; a stop is Sanjar's own
+    doing). Judged from the loop's own state, never from missing tickets: a running loop whose next ticket isn't
+    on the board yet (a builder that forgot queue-next, ticket 745e8253) is NOT an end; Jarvis repairs that
+    (bcloop.repair_stalled) instead of telling Sanjar. Only loops whose state can't be read here (other server,
+    story/scenario loops) fall back to the sibling check."""
     tag = loop_tag(card.title)
     if not tag:
         return False
+    if tag.startswith("[BC Loop "):
+        from . import bcloop
+        status = bcloop.status_of(getattr(card, "project", ""), tag[len("[BC Loop "):])
+        if status:
+            return status in ("passed", "max_rounds")
     return not any(t.ref != card.ref and t.title.startswith(tag) and t.jarvis in ("Queued", "Working") for t in siblings)
 
 

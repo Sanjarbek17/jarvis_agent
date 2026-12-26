@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -142,7 +142,9 @@ STUCK_TOLD = STATE / "stuck_told.json"   # ticket ref -> when Sanjar was last to
 RETRIED = STATE / "auto_retried.json"     # ref -> times its failure was queued again by itself
 MAX_RETRIES = 2
 RETRY_GAP = 5 * 60
+LOOP_CUT_OFF = "loop step cut off with work still running"
 _PASSING = (
+    ("its builder-critic loop step was closed with work still running", re.compile(re.escape(LOOP_CUT_OFF), re.I)),
     ("Jarvis restarted or the worker was killed", re.compile(
         r"Worker exited with code (-\d+|130|137|143)\b|terminated by signal|\bSIGTERM\b|\bSIGKILL\b", re.I)),
     ("the worker's engine was interrupted", re.compile(r"engine error: interrupted", re.I)),
@@ -2342,12 +2344,17 @@ class Runner:
                              card.ref, BG_AFTER_RESULT // 60, "; ".join(unfinished[:6]))
                     result += (f"\n\nNote: background work was still running {BG_AFTER_RESULT // 60} min after "
                                "the final answer, so Jarvis stopped it: " + "; ".join(unfinished[:6] or ["?"]))
+                    if unfinished and reports.loop_tag(card.title):
+                        # a loop's next step hangs on this one's real result: not Done, it continues (ticket 745e8253)
+                        is_error, result = True, f"{LOOP_CUT_OFF}: " + result[-400:]
                     break
                 if (is_error or paused or not unfinished or attempt >= MAX_CONTINUES or rc < 0
                         or card.ref in self.stop_reasons):
                     if unfinished and not is_error:
                         result += ("\n\nNote: background work was still unfinished after "
                                    f"{attempt} continuation(s): " + "; ".join(unfinished[:6]))
+                        if reports.loop_tag(card.title):
+                            is_error, result = True, f"{LOOP_CUT_OFF}: " + result[-400:]
                     break
                 # the turn ended while sub-agents / background commands were running: they were
                 # killed, so the ticket isn't done. Resume the same session and finish them.
