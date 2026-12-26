@@ -72,7 +72,14 @@ def review_rel(slug: str, round_num: int) -> str:
 
 
 def _cli() -> str:
-    return f"{HERE / '.venv/bin/python'} {HERE / 'scripts/bc_loop.py'}"
+    """Command a Builder/Critic runs. The ticket may run on another node than the one queueing it,
+    so a path under the home dir is written as $HOME/... (the shell resolves it where the ticket runs;
+    every node keeps Jarvis at the same place under its own home)."""
+    try:
+        base = "$HOME/" + HERE.relative_to(Path.home()).as_posix()
+    except ValueError:
+        base = str(HERE)
+    return f"{base}/.venv/bin/python {base}/scripts/bc_loop.py"
 
 
 def load_state(repo: Path, slug: str) -> dict:
