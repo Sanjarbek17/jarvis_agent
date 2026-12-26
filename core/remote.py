@@ -162,13 +162,31 @@ async def call_node_bytes(host: str, path: str, timeout: float = 25.0) -> bytes 
     return None
 
 
+class LocalOnlyRepoError(RuntimeError):
+    """A project folder is a git checkout with no origin: it can't be cloned on another node and must never be mirrored."""
+
+
+def local_only_repos(rel_folders: list[str]) -> list[str]:
+    """Folders that are git checkouts without an `origin` remote (ticket ce35f75e). discover_project_repos used to class
+    them as non-git, so the sender mirrored a stub over the node's real checkout (or, after the guard, skipped them silently)."""
+    out: list[str] = []
+    for rel in rel_folders:
+        fp = (DEV / rel).resolve()
+        if filesync.is_git_checkout(fp):
+            r = subprocess.run(["git", "-C", str(fp), "remote", "get-url", "origin"], capture_output=True, text=True, timeout=15)
+            if r.returncode != 0 or not r.stdout.strip():
+                out.append(rel)
+    return out
+
+
 def discover_project_repos(rel_folders: list[str]) -> tuple[dict[str, str], list[str]]:
-    """Return (origin_urls_by_folder, non_git_folders) inspecting Mac ~/dev."""
+    """Return (origin_urls_by_folder, non_git_folders) inspecting Mac ~/dev. Git checkouts without an origin are in
+    neither (see local_only_repos): they are not plain folders."""
     origins: dict[str, str] = {}
     non_git: list[str] = []
     for rel in rel_folders:
         fp = (DEV / rel).resolve()
-        if (fp / ".git").exists():
+        if filesync.is_git_checkout(fp):
             r = subprocess.run(
                 ["git", "-C", str(fp), "remote", "get-url", "origin"],
                 capture_output=True, text=True, timeout=15,
@@ -176,7 +194,7 @@ def discover_project_repos(rel_folders: list[str]) -> tuple[dict[str, str], list
             if r.returncode == 0 and r.stdout.strip():
                 origins[rel] = r.stdout.strip()
                 continue
-        if fp.exists():
+        if fp.exists() and not filesync.is_git_checkout(fp):
             non_git.append(rel)
     return origins, non_git
 
@@ -209,6 +227,11 @@ async def sync_to_remote(host: str, rel_folders: list[str]) -> tuple[dict[str, s
     """Ensure repos & non-origin folders + .env secrets exist on target server."""
     if host == "mac":
         return {}, []          # a Mac project's own folders, .env files and checkouts are on the Mac already
+    local_only = await asyncio.to_thread(local_only_repos, rel_folders)
+    if local_only:
+        raise LocalOnlyRepoError(
+            f"{', '.join(local_only)} is a git repo with no origin on this node, so {host} can't clone it and must not be "
+            "overwritten with a copy: add an origin (push it to GitHub) or pin the project to the node that holds it")
     origins, non_git = await asyncio.to_thread(discover_project_repos, rel_folders)
     for rel in non_git:
         local_dir = (DEV / rel).resolve()
