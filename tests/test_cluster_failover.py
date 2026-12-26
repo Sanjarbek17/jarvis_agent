@@ -732,6 +732,23 @@ def test_online_message_says_why_it_restarted(tmp_path):
     assert reason == "loading new code (abc12345)" and not f.exists()
     msg = cluster.startup_online_message(cluster.primary_node(), cluster.primary_node(), restart_reason=reason)
     node = cluster.primary_node().capitalize()
-    assert f"Restarted on {node}: loading new code (abc12345)" in msg
-    assert "restart_namangan" not in msg
-    assert "no reason noted" in cluster.startup_online_message(cluster.primary_node(), cluster.primary_node())
+    assert f"Restarted on {node} to load new code" in msg and "restart_namangan" not in msg
+    changes = ["Workers page: split view"]
+    msg = cluster.startup_online_message(cluster.primary_node(), cluster.primary_node(), restart_reason=reason,
+                                         changes=changes)
+    assert f"Restarted on {node} to load: Workers page: split view." in msg and "abc12345" not in msg
+    assert "crash" in cluster.startup_online_message(cluster.primary_node(), cluster.primary_node())
+    assert "internet was lost" in cluster.startup_online_message(
+        cluster.primary_node(), cluster.primary_node(), restart_reason="the internet was lost")
+
+
+def test_changes_since_last_start_lists_plain_titles(tmp_path):
+    import subprocess
+    def g(*a): return subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, text=True).stdout
+    g("init", "-q", "-b", "dev"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+    (tmp_path / "a").write_text("1"); g("add", "-A"); g("commit", "-qm", "first")
+    mark = tmp_path / "mark"
+    assert cluster.changes_since_last_start(tmp_path, mark) == []
+    (tmp_path / "a").write_text("2"); g("commit", "-qam", "Workers page: list left, details right (ticket c70a5f70)")
+    assert cluster.changes_since_last_start(tmp_path, mark) == ["Workers page: list left, details right"]
+    assert cluster.changes_since_last_start(tmp_path, mark) == []
