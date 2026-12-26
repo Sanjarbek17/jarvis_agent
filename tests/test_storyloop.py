@@ -48,6 +48,13 @@ def _make_repo(tmp_path: Path) -> Path:
 
 
 def _setup_board(monkeypatch, tmp_path: Path) -> None:
+    from core import config
+    pf = tmp_path / "projects.json"
+    pf.write_text('{"Echoes of the Valley": {}}\n')   # an active project, whatever the real projects.json says (it is stopped)
+    monkeypatch.setattr(config, "PROJECTS_FILE", pf)
+    monkeypatch.setitem(config._projects, "mtime", 0.0)
+    config.PROJECTS.clear()
+    config.reload_projects()
     monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")
     monkeypatch.setattr(localboard, "_ready", set())
     monkeypatch.setattr(storyloop, "RUNTIME_FILE", tmp_path / "story_loop_runtime.json")

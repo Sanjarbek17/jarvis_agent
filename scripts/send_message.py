@@ -16,12 +16,12 @@ from telethon import TelegramClient
 
 HERE = Path(__file__).parent.parent
 sys.path.insert(0, str(HERE))
-from core.paths import VAR  # noqa: E402
+from core.paths import ROOT, VAR  # noqa: E402
 
 sys.path.insert(0, str(HERE))
 from core import outbox, relay  # noqa: E402
 
-load_dotenv(HERE / ".env")
+load_dotenv(ROOT / ".env")
 SESSION = VAR / "jarvis.session"
 
 
