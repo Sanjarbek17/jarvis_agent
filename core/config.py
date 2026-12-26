@@ -37,7 +37,7 @@ NOTION_TOKEN = os.environ["NOTION_TOKEN"]
 PROJECTS_URL = "https://app.notion.com/p/39bb8d1c364a814486faef3db95d72e5"   # Notion "Projects" page
 
 DEV = Path.home() / "dev"
-PROJECTS_FILE = HERE / "config" / "projects.json"
+PROJECTS_FILE = Path(os.environ.get("JARVIS_PROJECTS_FILE") or HERE / "config" / "projects.json")   # override: hermetic tests
 PROJECTS_EXAMPLE = HERE / "config" / "projects.json.example"
 RULES_FILE = HERE / "config" / "rules.md"   # Sanjar's standing rules, read live by workers and the brain
 RULES_EXAMPLE = HERE / "config" / "rules.md.example"

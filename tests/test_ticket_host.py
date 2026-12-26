@@ -147,6 +147,15 @@ def test_board_cli_refuses_an_unknown_host(tmp_path):
 
 def test_board_cli_rejects_moving_non_mac_ticket_to_mac(tmp_path):
     base_env = {k: v for k, v in os.environ.items() if k != "JARVIS_OWNER"}
+    # Hermetic: own projects file, not this machine's gitignored config/projects.json (it differs per node).
+    projects = tmp_path / "projects.json"
+    projects.write_text(json.dumps({
+        "Gas Finder": {"host": "namangan", "local": True, "folders": []},
+        "Jarvis": {"host": "namangan", "local": True, "folders": []},
+        "Yo'lchi": {"host": "mac", "local": True, "folders": []}}))
+    base_env.pop("JARVIS_DEFAULT_HOST", None)
+    base_env.pop("JARVIS_PRIMARY", None)
+    base_env["JARVIS_PROJECTS_FILE"] = str(projects)
     env = {**base_env, "JARVIS_VAR": str(tmp_path), "JARVIS_NO_RELAY": "1"}
     cli = [sys.executable, str(HERE / "scripts/board.py")]
 
@@ -188,8 +197,7 @@ def test_board_cli_rejects_moving_non_mac_ticket_to_mac(tmp_path):
                                 capture_output=True, text=True, env=env, cwd=HERE, check=True).stdout.strip()
     bad_jarvis = subprocess.run([*cli, "edit", jarvis_ref, "--host", "mac"],
                                 capture_output=True, text=True, env=worker_env, cwd=HERE)
-    expected_host = json.loads((HERE / "config" / "projects.json").read_text()).get("Jarvis", {}).get("host", "namangan")
-    assert bad_jarvis.returncode == 1 and f"runs on {expected_host}, not the Mac" in bad_jarvis.stderr
+    assert bad_jarvis.returncode == 1 and "runs on namangan, not the Mac" in bad_jarvis.stderr
 
 
 def test_worker_prompts_never_hand_off_server_tickets_to_mac(boards):
