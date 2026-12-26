@@ -401,20 +401,39 @@ async def find_any(ref: str) -> Ticket | None:
     return None
 
 
+async def _live_status(t: Ticket) -> str:
+    """The ticket's Status as the board has it now (the card a caller holds is from before the worker moved it)."""
+    if localboard.is_local_page(t.page_id):
+        return (localboard.get(t.ref) or t).status or ""
+    if not ghboard.is_gh_page(t.page_id):
+        for x in await _query(t.project, fresh=True):
+            if x.page_id == t.page_id:
+                return x.status or ""
+    return t.status or ""
+
+
 async def unqueue(t: Ticket, reason: str) -> None:
-    """Clear the Jarvis column: the runner leaves the ticket alone from now on."""
+    """Clear the Jarvis column: the runner leaves the ticket alone from now on. A ticket the worker had
+    moved to "In progress" goes back to its to-do stage: nobody is working on it any more (ticket fd3f7f8b)."""
     if lt := _local_for_gh(t.page_id, t.project, t.ref):
         t = lt
+    in_progress = (await _live_status(t)).lower() in STAGE_NAMES["doing"]
     if localboard.is_local_page(t.page_id):
         localboard.clear_jarvis(t, reason)
+        if in_progress:
+            localboard.update(t, stage="todo")
         await append_log(t.page_id, [f"Taken off Jarvis's queue: {reason}"])
         return
     if ghboard.is_gh_page(t.page_id):
         await ghboard.clear_jarvis(t, reason)
+        if in_progress:
+            await ghboard.update(t, stage="todo")
         await append_log(t.page_id, [f"Taken off Jarvis's queue: {reason}"])
         return
-    r = await _http.patch(f"/pages/{t.page_id}", json={"properties": {
-        "Jarvis": {"select": None}, "Jarvis note": _rich(reason)}})
+    props = {"Jarvis": {"select": None}, "Jarvis note": _rich(reason)}
+    if in_progress and (value := await _status_value(boards()[t.project], "todo")):
+        props["Status"] = value
+    r = await _http.patch(f"/pages/{t.page_id}", json={"properties": props})
     r.raise_for_status()
     _remember(t.project, r.json())
     await append_log(t.page_id, [f"Taken off Jarvis's queue: {reason}"])
