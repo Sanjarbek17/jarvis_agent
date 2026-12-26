@@ -710,6 +710,27 @@ def _stop_pid_group(pid: int) -> bool:
     return True
 
 
+NODE_BOOT = time.time()   # when this agent process started: a worker that started earlier and died was cut off by a restart
+
+
+def _scoped_cmd(cmd: list[str], ref: str) -> tuple[list[str], dict]:
+    """Run a worker in its own transient systemd scope. A child of jarvis-node.service stays in that unit's cgroup
+    even with start_new_session, so `systemctl restart jarvis-node` (KillMode=control-group) killed every running
+    worker (ticket fe98fc59). `systemd-run --scope` moves the process into its own scope and execs the command, so
+    the pid is unchanged and the worker survives a node restart. Plain command when there is no systemd user session."""
+    extra: dict = {}
+    sd = shutil.which("systemd-run")
+    if not sd or not sys.platform.startswith("linux"):
+        return cmd, extra
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if not Path(runtime_dir, "systemd").exists():
+        return cmd, extra
+    extra["XDG_RUNTIME_DIR"] = runtime_dir
+    safe = "".join(c if c.isalnum() else "-" for c in ref)[:40]
+    unit = f"jarvis-worker-{safe}-{int(time.time())}"
+    return [sd, "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", "--", *cmd], extra
+
+
 def worker_start(data: dict) -> dict:
     """Spawn a detached AI worker on this server writing stream-json output to remote LOGS."""
     project = str(data.get("project") or "")
@@ -773,6 +794,8 @@ def worker_start(data: dict) -> dict:
         "JARVIS_APP_CHAT": app_chat,
         "JARVIS_NODE_NAME": NODE_NAME,
     })
+    cmd, scope_env = _scoped_cmd(cmd, ref)
+    env.update(scope_env)
     with log_path.open("ab") as out:
         proc = subprocess.Popen(
             cmd,
@@ -801,6 +824,14 @@ def worker_start(data: dict) -> dict:
     return {"ok": True, "pid": proc.pid, "log": str(log_path), "offset": offset, "host": NODE_NAME}
 
 
+def _log_has_result(path: Path) -> bool:
+    try:
+        txt = path.read_text(errors="replace").replace('"type": "result"', '"type":"result"')
+        return '"type":"result"' in txt
+    except OSError:
+        return False
+
+
 def worker_status(ref: str, offset: int = 0) -> dict:
     """Read incremental stream-json log bytes and liveness for a remote worker."""
     workers = _load_json_dict(REMOTE_WORKERS)
@@ -826,10 +857,13 @@ def worker_status(ref: str, offset: int = 0) -> dict:
             chunk = raw.decode(errors="replace")
     shots_dir = SHOTS / ref
     shots = sorted(p.name for p in shots_dir.glob("*.png")) if shots_dir.is_dir() else []
+    # it died without a final result and started before this agent did: the agent's restart cut it off (not a real failure)
+    interrupted = bool(not alive and float(w.get("started") or 0) < NODE_BOOT and not _log_has_result(log_path))
     return {
         "ok": True,
         "known": True,
         "alive": alive,
+        "interrupted": interrupted,
         "pid": pid,
         "chunk": chunk,
         "next_offset": next_offset,
