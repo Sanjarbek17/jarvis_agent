@@ -799,11 +799,11 @@ def reply_context(m: dict) -> str:
     return f"[Replying to this earlier message from {who}:\n{(body.strip() or '[no text]')[:3000]}\n]\n\n"
 
 
-async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = (), reply_to=None) -> dict:
+async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = (), reply_to=None, resume: bool = False) -> dict:
     """Sanjar says `text` in this chat; returns Jarvis's message (both are saved). images: names of
     photos he attached (from save_upload); the brain gets their paths and looks at them itself.
     reply_to: the ts of the message he's answering; an unknown one is ignored (the message still goes)."""
-    if (captured := await accounts.capture_claude_token(text)):
+    if not resume and (captured := await accounts.capture_claude_token(text)):
         # a Claude token pasted here: saved before it is redacted below, answered without the brain
         chat["messages"].append({"role": "me", "text": _kept(text), "ts": time.time()})
         msg = {"role": "jarvis", "text": _kept(captured), "ts": time.time()}
@@ -815,9 +815,10 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     earlier = _unseen_pushes(chat)
     chat["seen_pushes"] = time.time()
     answered = find_message(chat, reply_to) if reply_to is not None else None
-    chat["messages"].append({"role": "me", "text": _kept(text), "ts": time.time(), **({"voice": True} if voice else {}),
-                             **({"images": list(images)} if images else {}),
-                             **({"reply": quote(answered)} if answered else {})})
+    if not resume:       # resume: his message is already the chat's last one, saved before the restart (ticket 90e3ca19)
+        chat["messages"].append({"role": "me", "text": _kept(text), "ts": time.time(), **({"voice": True} if voice else {}),
+                                 **({"images": list(images)} if images else {}),
+                                 **({"reply": quote(answered)} if answered else {})})
     is_cmd = not images and not voice and chatcmd.is_command(text)
     if chat["title"] == "New chat" and not is_cmd:
         chat["title"] = (text[:40] + ("…" if len(text) > 40 else "")) if text else "Image"
@@ -1701,23 +1702,57 @@ LOST_WITHIN = 3 * 3600
 
 
 def tell_lost_answers(now: float | None = None) -> list[str]:
-    """At start: a chat whose last message is still his, unanswered and recent, lost its answer when Jarvis
-    stopped (a crash, a restart): say so in that chat instead of staying silent (ticket 11ff3b8a). Returns
-    the chat ids told."""
+    """At start: a chat whose last message was already answered-again once (resume_lost_answers) and is STILL
+    unanswered lost it twice: say so instead of looping on a message that may be what kills the process
+    (ticket 11ff3b8a, 90e3ca19). Returns the chat ids told."""
     now = now or time.time()
     told = []
+    for chat in _lost_chats(now, again=True):
+        said = (chat["messages"][-1].get("text") or "your message").strip().replace("\n", " ")
+        push(f"Sorry, I restarted before I could answer \"{said[:80]}{'…' if len(said) > 80 else ''}\". "
+             "Please send it again.", chat["id"])
+        told.append(chat["id"])
+    if told:
+        log.info("told %d chat(s) their last message lost its answer: %s", len(told), ", ".join(told))
+    return told
+
+
+def _lost_chats(now: float, again: bool = False) -> list[dict]:
+    """Chats whose last message is his, recent and unanswered; again=False: never resumed, True: resumed once."""
+    out = []
     for f in CHATS.glob("*.json") if CHATS.exists() else []:
         with contextlib.suppress(Exception):
             chat = json.loads(f.read_text())
             last = chat["messages"][-1] if chat.get("messages") else None
-            if last and last.get("role") == "me" and now - last.get("ts", 0) < LOST_WITHIN:
-                said = (last.get("text") or "your message").strip().replace("\n", " ")
-                push(f"Sorry, I restarted before I could answer \"{said[:80]}{'…' if len(said) > 80 else ''}\". "
-                     "Please send it again.", chat["id"])
-                told.append(chat["id"])
-    if told:
-        log.info("told %d chat(s) their last message lost its answer: %s", len(told), ", ".join(told))
-    return told
+            if last and last.get("role") == "me" and now - last.get("ts", 0) < LOST_WITHIN \
+                    and (last.get("resumed") == 1 if again else not last.get("resumed")):
+                out.append(chat)
+    return out
+
+
+async def resume_lost_answers(now: float | None = None) -> list[str]:
+    """At start: answer each chat's saved, unanswered last message once, without him resending it (ticket 90e3ca19:
+    a restart made Jarvis ask him to send it again). The message is marked `resumed` and saved BEFORE answering, and
+    the chat files sync between nodes, so the other node (or a second restart) sees it taken and doesn't answer it
+    twice. Returns the chat ids resumed."""
+    now = now or time.time()
+    done = []
+    for chat in _lost_chats(now):
+        last = chat["messages"][-1]
+        last["resumed"] = 1
+        save_chat(chat)
+        done.append(chat["id"])
+        log.info("answering chat %s's saved message again after the restart", chat["id"])
+        asyncio.create_task(_resume_one(chat, last))
+    return done
+
+
+async def _resume_one(chat: dict, last: dict) -> None:
+    try:
+        await ask(chat, last.get("text") or "", voice=bool(last.get("voice")), images=last.get("images") or [],
+                  reply_to=(last.get("reply") or {}).get("ts"), resume=True)
+    except Exception:
+        log.exception("answering chat %s again after the restart failed", chat["id"])
 
 
 async def serve() -> None:
@@ -1726,6 +1761,7 @@ async def serve() -> None:
     server.capture_signals = contextlib.nullcontext   # same reason as core/tools.py
     answering.clear()
     with contextlib.suppress(Exception):
-        tell_lost_answers()
+        tell_lost_answers()                 # the ones already resumed once and lost again
+        await resume_lost_answers()
     log.info("app server on port %s", PORT)
     await asyncio.gather(server.serve(), stop_idle_brains())

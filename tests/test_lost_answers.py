@@ -40,7 +40,7 @@ def test_the_app_marks_its_answer_while_the_brain_thinks(tmp_path, monkeypatch):
     assert seen == [True] and not answering.busy()
 
 
-def test_a_lost_answer_is_owned_up_to_at_start(tmp_path, monkeypatch):
+def _chats(tmp_path, monkeypatch):
     monkeypatch.setattr(appserver, "CHATS", tmp_path / "chats")
     now = time.time()
     lost = appserver.new_chat("Yugur", "lost")
@@ -52,10 +52,43 @@ def test_a_lost_answer_is_owned_up_to_at_start(tmp_path, monkeypatch):
     old = appserver.new_chat("Yugur", "old")
     old["messages"] = [{"role": "me", "text": "last week", "ts": now - 8 * 86400}]
     appserver.save_chat(old)
+    return now, lost
+
+
+def test_a_lost_answer_is_answered_again_once_without_resending(tmp_path, monkeypatch):
+    monkeypatch.setattr(answering, "DIR", tmp_path / "answering")
+    now, lost = _chats(tmp_path, monkeypatch)
+    asked = []
+
+    class Brain:
+        session_id = "s"
+
+        async def reply(self, text):
+            asked.append(text)
+            return "here it is"
+
+    monkeypatch.setattr(appserver, "_brain", lambda c: Brain())
+
+    async def run():
+        assert appserver.tell_lost_answers(now) == []
+        assert await appserver.resume_lost_answers(now) == [lost["id"]]
+        assert await appserver.resume_lost_answers(now) == []       # taken: another node/restart doesn't answer twice
+        await asyncio.sleep(0.2)
+
+    asyncio.run(run())
+    msgs = appserver.load_chat(lost["id"])["messages"]
+    assert [m["role"] for m in msgs] == ["me", "jarvis"]            # his message is not duplicated
+    assert msgs[1]["text"] == "here it is" and len(asked) == 1 and "Show me" in asked[0]
+
+
+def test_a_message_lost_twice_is_owned_up_to(tmp_path, monkeypatch):
+    now, lost = _chats(tmp_path, monkeypatch)
+    lost["messages"][-1]["resumed"] = 1                              # resumed once, still unanswered
+    appserver.save_chat(lost)
     assert appserver.tell_lost_answers(now) == [lost["id"]]
     last = appserver.load_chat(lost["id"])["messages"][-1]
-    assert last["role"] == "jarvis" and "restarted before I could answer" in last["text"] and "Show me" in last["text"]
-    assert appserver.tell_lost_answers(now) == []          # told once: its last message is Jarvis's now
+    assert last["role"] == "jarvis" and "restarted before I could answer" in last["text"]
+    assert appserver.tell_lost_answers(now) == []
 
 
 def test_a_phone_sending_only_silence_is_noticed_once():
