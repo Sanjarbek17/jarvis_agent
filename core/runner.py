@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, serverdocs, tgfmt, usagewatch
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, restartwait, serverdocs, tgfmt, usagewatch
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -133,6 +133,7 @@ REQUEUE_AFTER = STATE / "requeue_after.json"   # {"ref": [refs]}: queue those ag
 AUTO_ANSWERS = STATE / "auto_answers.json"   # ticket ref -> how many questions Jarvis answered itself
 # Sanjar's clarifications to a ticket whose worker is already running (ticket 17b03909): its prompt was built
 # before them, so the runner hands them over when the worker's turn ends, in the same session.
+RESTART_TICKETS = STATE / restartwait.FILE_NAME   # ref -> state of the restart its worker scheduled (ticket 68ca829b)
 ADDED = STATE / "added_to_tickets.json"     # ref -> [his added words, oldest first]
 STUCK_TOLD = STATE / "stuck_told.json"   # ticket ref -> when Sanjar was last told it's stuck
 # A failure whose cause passes by itself (ticket 01bca363: a failed ticket sat on the board for hours because
@@ -1107,6 +1108,29 @@ class Runner:
             STUCK_TOLD.write_text(json.dumps(told))
             await self.message(tgfmt.stuck([(t.ref, t.project, t.title, h, t.jarvis) for t, h in stuck[:15]]))
 
+    async def _settle_restarts(self):
+        """Tickets held as "Waiting" for their restart: Done once it happened, Failed if it never will
+        (ticket 68ca829b: they were marked Done as soon as the restart was only queued)."""
+        for ref in restartwait.refs(RESTART_TICKETS):
+            st = restartwait.state(RESTART_TICKETS, ref)
+            if st == "waiting" or ref in self.current:
+                continue
+            t = await board.find(ref)
+            if t is not None and t.jarvis == "Waiting":
+                if st == "done":
+                    grants.revoke(ref)
+                    await self._write(t, jarvis="Done", note="the restart happened", stage="done",
+                                      log_lines=["Jarvis Done: the restart happened"])
+                    await self.notify(t, "done", "The restart happened; Jarvis is running the new code.", [])
+                else:
+                    why = restartwait.detail(RESTART_TICKETS, ref) or "the restart did not happen"
+                    await self._write(t, jarvis="Failed", note=f"the restart did not happen: {why}",
+                                      log_lines=[f"Jarvis Failed: the restart did not happen ({why})"])
+                    await self.notify(t, "failed", f"The restart did not happen: {why}", [])
+                log.info("%s: restart %s", ref, st)
+            if t is None or t.jarvis != "Working":
+                restartwait.forget(RESTART_TICKETS, ref)
+
     async def _close_stopped(self):
         """A stopped project (projects.json "stopped") gets no workers, and its open tickets (Queued,
         Needs me, Failed) are taken off Jarvis's queue, so they don't sit there for days (ticket 01bca363)."""
@@ -1357,6 +1381,7 @@ class Runner:
         self._track_workers()
         await self._requeue_after()
         await self._flush_pending()
+        await self._settle_restarts()
         cur_ver = projects_version()
         if cur_ver != self._projects_ver:
             self._projects_ver = cur_ver
@@ -2261,6 +2286,14 @@ class Runner:
         status, kind = ("Needs me", "needs_me") if question else ("Failed", "failed") if is_error else ("Done", "done")
         if question and await self._auto_answer(card, question, result):
             return
+        if status == "Done" and restartwait.state(RESTART_TICKETS, card.ref) == "waiting":
+            # its worker only scheduled the restart: Done comes when the restart really happened (ticket 68ca829b)
+            await self._write(card, jarvis="Waiting", note="waiting for the restart to happen",
+                              log_lines=[f"Waiting for the restart (it is scheduled, not done yet): {result[-1500:]}"])
+            self.finished[card.ref] = time.monotonic()
+            log.info("%s: worker finished, waiting for its restart", card.ref)
+            return
+        restartwait.forget(RESTART_TICKETS, card.ref)
         if status == "Failed":
             cause = passing_cause(result)
             if not cause and not await asyncio.to_thread(online):

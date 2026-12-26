@@ -10,8 +10,11 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+from core import restartwait  # noqa: E402  (plain module: tells the runner when this ticket's restart happened)
 LOG = HERE / "var" / "logs" / "restart.log"
 FLAG = HERE / "var" / "restart_pending"
+TICKETS = HERE / "var" / "state" / restartwait.FILE_NAME   # ticket ref -> restart state (ticket 68ca829b)
 WORKERS = HERE / "var" / "state" / "workers.json"
 REMOTE_WORKERS = HERE / "var" / "state" / "remote_workers.json"
 ANSWERING = HERE / "var" / "state" / "answering"
@@ -310,7 +313,20 @@ def parse_args(argv: list[str]) -> tuple[str, int, bool]:
     return my_ref, my_pid, calls
 
 
-def main(
+def main(argv: list[str] | None = None, **kwargs) -> int:
+    """Run the restart and tell the runner the outcome, so the ticket is Done only once Jarvis really restarted."""
+    my_ref = parse_args(sys.argv[1:] if argv is None else argv)[0]
+    restartwait.register(TICKETS, my_ref, NODE_NAME)
+    ok, why = False, "the restart script crashed"
+    try:
+        code = _run(argv, **kwargs)
+        ok, why = code == 0, "" if code == 0 else "the restart gave up or a service didn't restart (see var/logs/restart.log)"
+        return code
+    finally:
+        restartwait.finish(TICKETS, my_ref, ok, why)
+
+
+def _run(
     argv: list[str] | None = None,
     *,
     self_exit_grace: float = 5.0,
