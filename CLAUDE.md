@@ -30,7 +30,9 @@ are adopted by the new instance); on Namangan it waits for active local and remo
 (`workers.json`, `remote_workers.json`, and `jarvis.service` / `jarvis-node.service` cgroups),
 active calls, and active chat answers, then restarts `jarvis-node.service` and `jarvis.service`
 (resolving a subshell PID like `$$` to the enclosing worker PID).
-Only one can wait at a time (a second one exits). Check `var/logs/restart.log`.
+A restart ticket stays "Waiting" (not Done) until the restart really happened: the script records its outcome in
+`var/state/restart_tickets.json` and the runner then marks the ticket Done, or Failed if the restart gave up or died
+(ticket 68ca829b). Only one can wait at a time (a second one exits). Check `var/logs/restart.log`.
 
 Not needed after editing config/projects.json: Jarvis reloads that by itself.
 
