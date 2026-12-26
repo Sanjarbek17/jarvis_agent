@@ -384,7 +384,7 @@ function parseRoute() {
     const [kind, one, two] = location.hash.slice(2).split("/").map(decodeURIComponent);
     if (kind === "p" && one) return { view: "chats", project: one };
     if (kind === "c" && one && two) return { view: "main", project: one, chat: two };
-    if (kind === "workers") return { view: "main", workers: true };
+    if (kind === "workers") return { view: "main", workers: true, worker: one || "" };
     if (kind === "mac") return { view: "main", mac: true };
     if (kind === "b" && one) return { view: "main", project: one, board: true };
     if (kind === "t" && one && two) return { view: "main", project: one, ticket: two };
@@ -402,9 +402,10 @@ function route() {
   if (!shell) return;
   const where = parseRoute();
   // a ticket opened from the Workers page goes back there, not to the board (ticket d0fc36d9)
-  if (where.ticket && location.hash !== lastHash) ticketBackTo = lastHash === "#/workers" ? "#/workers" : "";
+  if (where.ticket && location.hash !== lastHash) ticketBackTo = lastHash.startsWith("#/workers") ? lastHash : "";
   lastHash = location.hash;
   shell.dataset.view = where.view;
+  shell.dataset.page = where.workers ? (where.worker ? "workers-open" : "workers") : "";
   renderSide();
   renderChats(where.project || GENERAL);
   if (where.mac) showMac();
@@ -2273,45 +2274,146 @@ function macLive(pic, pointer, status, view) {
   }, 500);
 }
 
+// The Workers page: list on the left, the opened worker on the right; on a phone one at a time (ticket c70a5f70).
+// #/workers shows the list, #/workers/<ref> opens a worker inside the page.
+const workerSteps = new Map();     // ref -> the ticket's log lines, fetched when a worker is opened
+let workerOpen = "";
+let usageShown = false;
+
+const WICON = {
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
+  chev: '<path d="M6 9l6 6 6-6"/>',
+  ext: '<path d="M9 6l6 6-6 6"/>',
+};
+function wIcon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "ico");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = WICON[name];
+  return svg;
+}
+
 function showWorkers() {
   open = null;
+  workerOpen = parseRoute().worker || "";
   document.getElementById("main").replaceChildren(
     h("header", { class: "top" },
-      h("button", { class: "back", "aria-label": "Back", text: "‹", onclick: () => { location.hash = "#/"; } }),
-      h("div", { class: "grow" }, h("h2", { text: "Workers" }), h("div", { class: "sub", id: "workers-sub" }))),
-    h("div", { class: "workers", id: "workers" }));
+      h("button", { class: "back", "aria-label": "Back", text: "‹", onclick: () => { location.hash = workerOpen ? "#/workers" : "#/"; } }),
+      h("div", { class: "grow" }, h("h2", { text: "Workers" }), h("div", { class: "sub", id: "workers-sub" })),
+      h("div", { class: "usage-chips", id: "usage-chips" })),
+    h("div", { class: "usage-more hide", id: "usage-more" }),
+    h("div", { class: "wsplit", id: "workers", "data-open": workerOpen ? "1" : "" },
+      h("div", { class: "wlist", id: "wlist" }), h("div", { class: "wdetail", id: "wdetail" })));
   drawWorkers();
   pollWorkers();
 }
 
+function leftChip(name, left) {
+  const pct = left == null ? null : Math.min(100, Math.max(0, Math.round(left * 100)));
+  return h("span", { class: "uchip" }, h("b", { text: name }),
+    h("span", { class: "ubar" }, h("i", { class: pct != null && pct <= 20 ? "low" : "", style: `width:${pct || 0}%` })),
+    h("span", { text: pct == null ? "–" : `${pct}%` }));
+}
+
+function stageText(w) {
+  const st = w.stage || {};
+  return st.round ? `Round ${st.round} of ${st.rounds}${st.phase ? ` · ${st.phase}` : ""}` : "";
+}
+
+function stageDots(w) {
+  const st = w.stage || {};
+  if (!st.round) return null;
+  return h("div", { class: "dots" }, ...Array.from({ length: st.rounds }, (_, i) =>
+    h("i", { class: i < st.round - 1 ? "d" : i === st.round - 1 ? "n" : "" })));
+}
+
+function runningFor(w) {
+  const t = ago(w.started);
+  return !t ? "" : t === "now" ? "just now" : `${t} running`;
+}
+
 function drawWorkers() {
-  const box = document.getElementById("workers");
-  if (!box || !workers) return;
+  const list = document.getElementById("wlist");
+  if (!list || !workers) return;
   const n = workers.count;
   document.getElementById("workers-sub").textContent = n ? `${n} running` : "Nobody is working";
+  drawUsage();
+  const items = workers.workers || [];
+  const shown = workerOpen || items[0]?.ref || "";
   const note = workers.error || (workers.waiting ? `Next in line: ${workers.waiting}` : n ? "" : "No tickets are being worked on right now.");
+  list.replaceChildren(...[
+    items.length ? h("div", { class: "wsect", text: "Working now" }) : null,
+    ...items.map(w => h("a", { class: `wrow${w.ref === shown ? " on" : ""}`, href: `#/workers/${encodeURIComponent(w.ref)}`, "data-ref": w.ref },
+      h("span", { class: "wav", style: `background:${avatarColor(w.project)}`, text: (w.project || "?")[0].toUpperCase() }),
+      h("span", { class: "grow" },
+        h("span", { class: "wline" }, h("b", { text: w.project }), h("span", { class: "muted small", text: ago(w.started) === "now" ? "just now" : ago(w.started) })),
+        h("span", { class: "wtitle", text: w.plain_title || w.title }),
+        h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: w.plain_step || w.step || "Getting started" })),
+        stageDots(w)))),
+    note ? h("p", { class: "muted wnote", text: note }) : null].filter(Boolean));
+  drawWorkerDetail(items.find(w => w.ref === shown));
+}
 
-  const elements = [usageCard(workers)].filter(Boolean);
+function drawUsage() {
+  const chips = document.getElementById("usage-chips");
+  const more = document.getElementById("usage-more");
+  if (!chips) return;
+  const limits = workers.limits || {};
+  const geminiLeft = (workers.accounts || []).map(a => accountState(a).q5).filter(v => v != null);
+  const card = usageCard(workers);
+  chips.replaceChildren(
+    leftChip("Claude", (limits.claude || {}).remaining),
+    geminiLeft.length ? leftChip("Gemini", Math.max(...geminiLeft)) : null,
+    card ? h("button", { class: "uchip more", "aria-expanded": String(usageShown), onclick: () => { usageShown = !usageShown; drawUsage(); } },
+      h("span", { text: "Details" }), wIcon("chev")) : null);
+  more.classList.toggle("hide", !usageShown || !card);
+  more.replaceChildren(...(usageShown && card ? [card] : []));
+}
 
-  if (note) elements.push(h("p", { class: "muted", text: note }));
-  for (const w of workers.workers) {
-    const name = `${w.project}: ${w.title}`;
-    const meta = [
-      w.ref,
-      w.model_label || w.model,
-      w.account,
-      w.started ? `started ${ago(w.started)}${ago(w.started) === "now" ? "" : " ago"}` : "",
-    ].filter(Boolean).join(" · ");
-    elements.push(
-      h("article", { class: "worker" },
-        w.ref && w.project
-          ? h("a", { class: "name", href: ticketLink(w.project, w.ref), text: name })
-          : h("div", { class: "name", text: name }),
-        h("div", { class: "muted small", text: meta }),
-        h("div", { class: "step", text: w.step || "working" }))
-    );
+function avatarColor(name) {
+  let x = 0;
+  for (const c of name || "") x = (x * 31 + c.charCodeAt(0)) >>> 0;
+  return ["#8b5cf6", "#f08a3c", "#5b9dff", "#30a46c", "#e5484d", "#d6409f", "#3e9bb5"][x % 7];
+}
+
+function drawWorkerDetail(w) {
+  const box = document.getElementById("wdetail");
+  if (!box) return;
+  document.getElementById("workers").dataset.open = workerOpen ? "1" : "";
+  if (!w) {
+    box.replaceChildren(h("p", { class: "empty", text: workerOpen ? "This worker has finished. Its result is in the ticket." : "" }),
+      workerOpen ? h("a", { class: "btn", href: "#/workers", text: "Back to the workers" }) : null);
+    return;
   }
-  box.replaceChildren(...elements);
+  if (!workerSteps.has(w.ref)) {
+    workerSteps.set(w.ref, null);
+    api(`/api/tickets/${encodeURIComponent(w.ref)}`).then(d => { workerSteps.set(w.ref, d); drawWorkers(); setTimeout(() => workerSteps.delete(w.ref), 20000); }, () => workerSteps.delete(w.ref));
+  }
+  const data = workerSteps.get(w.ref);
+  const done = (data?.log || []).filter(l => l.line.startsWith("• ")).map(l => l.line.slice(2).replace(/^running:\s*/i, "")).map(l => l.charAt(0).toUpperCase() + l.slice(1)).slice(-6);
+  const stage = stageText(w);
+  const tech = [w.ref, w.model_label || w.model, w.account, w.host].filter(Boolean).join(" · ");
+  box.replaceChildren(h("div", { class: "wd" },
+    h("div", { class: "wd-head" },
+      h("span", { class: "tag", text: w.project }),
+      stage ? h("span", { class: "tag ok", text: stage }) : null,
+      h("span", { class: "muted small wd-time" }, wIcon("clock"), h("span", { text: runningFor(w) }))),
+    h("h3", { class: "wd-title", text: w.plain_title || w.title }),
+    h("div", { class: "wd-now" },
+      h("div", { class: "wd-label", text: "Right now" }),
+      h("div", { class: "wd-step", text: w.plain_step || w.step || "Getting started" }),
+      w.stalled ? h("div", { class: "small warn", text: "It seems stuck and is being restarted." }) : null,
+      stageDots(w)),
+    done.length ? h("div", {},
+      h("div", { class: "wsect", text: "What it did" }),
+      h("ul", { class: "wsteps" }, ...done.map((line, i) => h("li", { class: i === done.length - 1 ? "now" : "" },
+        h("span", { class: "mark" }, i === done.length - 1 ? null : wIcon("check")), h("span", { text: line }))))) : null,
+    data?.ticket?.note ? h("div", {}, h("div", { class: "wsect", text: "Result so far" }), h("p", { text: data.ticket.note })) : null,
+    h("a", { class: "btn open-ticket", href: ticketLink(w.project, w.ref) }, h("span", { text: "Open the ticket" }), wIcon("ext")),
+    h("details", { class: "tech" }, h("summary", { text: "Technical details" }),
+      h("div", { class: "small muted", text: tech }), h("div", { class: "small muted", text: w.title }))));
 }
 
 // Every account with what it has left, and buttons to switch account or engine (tickets 984496e8, ff9f2959).

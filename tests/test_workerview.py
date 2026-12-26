@@ -1,0 +1,31 @@
+from core import workerview as wv
+
+
+def test_loop_ticket_gets_plain_title_and_stage():
+    t = "[BC Loop proof-60s-quality R3/5] Builder: fix R2 findings, Bring the 60 s blockchain children's story"
+    assert wv.loop_stage(t) == {"phase": "Building", "round": 3, "rounds": 5}
+    assert wv.plain_title(t, "Visualization") == "Fix R2 findings, Bring the 60 s blockchain children's story"
+
+
+def test_critic_phase_and_repeated_project_name():
+    assert wv.loop_stage("[BC Loop x R1/5] Critic: check it")["phase"] == "Reviewing"
+    assert wv.plain_title("Jarvis: Tickets should show a summary", "Jarvis") == "Tickets should show a summary"
+    assert wv.loop_stage("Jarvis: plain ticket") == {}
+
+
+def test_long_titles_are_cut_at_a_word():
+    t = wv.plain_title("word " * 60)
+    assert len(t) <= 92 and t.endswith("…") and "wor…" not in t
+
+
+def test_plain_steps():
+    assert wv.plain_step("finishing up") == "Wrapping up and saving the result"
+    assert wv.plain_step("editing Api.kt") == "Editing Api.kt"
+    assert wv.plain_step("running: pytest -q") == "Running pytest -q"
+    assert wv.plain_step("starting") == "Getting started"
+    assert wv.plain_step("searching the code") == "Looking through the code"
+
+
+def test_shouting_runs_are_lowercased_but_single_acronyms_stay():
+    assert wv.plain_title("[BC Loop m R1/5] Builder: DESIGN IMAGES ONLY, no app code") == "Design images only, no app code"
+    assert wv.plain_title("Fix the API timeout") == "Fix the API timeout"
