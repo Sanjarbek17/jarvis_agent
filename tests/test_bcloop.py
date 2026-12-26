@@ -215,3 +215,55 @@ def test_cli_path_is_home_relative_not_queueing_machine_absolute(monkeypatch):
                    "$HOME/dev/side_project/projects/jarvis/scripts/bc_loop.py")
     monkeypatch.setattr(bcloop, "HERE", Path("/opt/jarvis"))
     assert bcloop._cli().startswith("/opt/jarvis/.venv/bin/python /opt/jarvis/scripts/bc_loop.py")
+
+
+def test_running_loop_without_open_ticket_is_not_an_end_and_gets_repaired(env, monkeypatch):
+    """Ticket 745e8253: a builder recorded its step but never ran queue-next; the loop must be repaired, not reported."""
+    import os
+    import time
+    from types import SimpleNamespace as T
+    from core import reports
+    repo = env
+    monkeypatch.setattr(bcloop, "default_repo", lambda project: repo)
+    monkeypatch.setattr(bcloop, "is_remote", lambda *a, **k: False)
+    res = bcloop.start_loop(repo, project="Proj", goal="Piano game", slug="piano")
+    b1 = res["ticket_ref"]
+    monkeypatch.setenv("JARVIS_OWNER", b1)
+    bcloop.record_builder(repo, "built", slug="piano")
+    _commit_push(repo, "b1")
+    localboard.set_fields(b1, jarvis="Done", status="Done")      # no queue-next: no Critic ticket
+    card = localboard.get(b1)
+    assert not reports.is_loop_end(card, localboard.tickets("Proj"))      # mid-loop: Sanjar hears nothing
+    assert bcloop.repair_stalled("Proj", grace=3600) == []                 # state just changed: not raced
+    old = time.time() - 600
+    os.utime(repo / bcloop.state_rel("piano"), (old, old))
+    out = bcloop.repair_stalled("Proj")
+    assert len(out) == 1 and out[0]["queued"] and out[0]["phase"] == "critic"
+    assert "Critic" in localboard.get(out[0]["ticket_ref"]).title
+    assert bcloop.repair_stalled("Proj") == []                             # now it has an open ticket
+
+
+def test_real_end_of_loop_is_reported(env, monkeypatch):
+    from core import reports
+    repo = env
+    monkeypatch.setattr(bcloop, "default_repo", lambda project: repo)
+    monkeypatch.setattr(bcloop, "is_remote", lambda *a, **k: False)
+    res = bcloop.start_loop(repo, project="Proj", goal="Piano game", slug="piano")
+    st = bcloop.load_state(repo, "piano")
+    card = localboard.get(res["ticket_ref"])
+    assert not reports.is_loop_end(card, [])
+    st["status"] = "passed"
+    bcloop.save_state(repo, st)
+    assert reports.is_loop_end(card, [])
+    st["status"] = "max_rounds"
+    bcloop.save_state(repo, st)
+    assert reports.is_loop_end(card, [])
+
+
+def test_builder_prompt_says_record_does_not_queue():
+    st = {"round": 3, "max_rounds": 5, "slug": "s", "project": "P", "goal": "g"}
+    assert "does NOT create" in bcloop.build_builder_prompt(st)
+
+
+def test_cut_off_loop_step_is_retried_not_done():
+    assert runner.passing_cause(f"{runner.LOOP_CUT_OFF}: render running")
