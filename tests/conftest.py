@@ -103,6 +103,10 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(aptclient, "APT_CONFIG", tmp_path / "apartment_config.json")
     monkeypatch.setattr(aptclient, "APT_VIEW", tmp_path / "group_view.json")
     monkeypatch.setattr(aptclient, "ORDERS_DIR", tmp_path / "apartment_orders")
+    # Never the real config/projects.json: whether Apartment Search is "stopped" there must not change tests.
+    monkeypatch.setattr(aptclient, "PROJECTS_FILE", tmp_path / "no_projects.json")
+    from core import outbox
+    monkeypatch.setattr(outbox, "PROJECTS_FILE", tmp_path / "no_projects.json")
     monkeypatch.setattr(aptclient, "DEBOUNCE_SECONDS", 0)
     monkeypatch.setattr(aptclient, "_pending", [])
     monkeypatch.setattr(aptclient, "_running", False)

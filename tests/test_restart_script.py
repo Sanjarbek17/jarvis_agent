@@ -31,7 +31,7 @@ def copy(tmp_path):
 
 
 def run(cmd, root):
-    subprocess.run(["/bin/zsh", "-c", cmd], cwd=root, env={**os.environ, "PATH": f"{root}/bin:{os.environ['PATH']}"},
+    subprocess.run(["/bin/sh", "-c", cmd], cwd=root, env={**os.environ, "PATH": f"{root}/bin:{os.environ['PATH']}"},
                    timeout=20)
     log_file = root / "var" / "logs" / "restart.log"
     for _ in range(30):

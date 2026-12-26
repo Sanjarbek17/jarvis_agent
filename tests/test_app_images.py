@@ -1,17 +1,25 @@
 """Ticket 546d965e: screenshots and photos show up in the Jarvis app chat, not only in Telegram."""
 import asyncio
+import shutil
+import struct
 import subprocess
+import zlib
 from types import SimpleNamespace as NS
 
+import pytest
 from starlette.testclient import TestClient
 
 from core import appserver, tools
 
 
 def _png(path, w=2400, h=1600):
-    icon = "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns"
-    subprocess.run(["sips", "-s", "format", "png", "-z", str(h), str(w), icon, "--out", str(path)],
-                   capture_output=True, check=True)
+    """A plain w x h PNG written with the stdlib, so it works without macOS `sips`."""
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+    raw = b"".join(b"\x00" + b"\x80\x80\x80" * w for _ in range(h))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
     return path
 
 
@@ -22,6 +30,7 @@ def _setup(tmp_path, monkeypatch, sign_in):
     return TestClient(appserver.app), {"Authorization": "Bearer t0k"}
 
 
+@pytest.mark.skipif(not shutil.which("sips"), reason="shrinking and measuring use macOS sips")
 def test_images_are_shrunk_stored_and_served(tmp_path, monkeypatch, sign_in):
     client, auth = _setup(tmp_path, monkeypatch, sign_in)
     chat = appserver.new_chat("Jarvis")

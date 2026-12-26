@@ -1,6 +1,7 @@
 """Ticket 3b226456: the guard alerts when the Mac is touched, only while Sanjar has armed it."""
 import asyncio
 import stat
+import sys
 import time
 
 import pytest
@@ -136,6 +137,7 @@ def test_take_photo_times_out_when_macos_waits_for_permission(tmp_path, monkeypa
     assert asyncio.run(guard.capture_photo()) == (None, guard.NO_CAMERA)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses macOS-only APIs")
 def test_real_idle_reading():
     assert guard.idle_seconds() >= 0
 
@@ -168,6 +170,7 @@ def test_he_is_told_when_the_lock_fails(g, monkeypatch):
     assert any("couldn't lock" in t for t in g.texts)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses macOS-only APIs")
 def test_the_real_lock_call_exists_on_this_mac():
     import ctypes
     assert hasattr(ctypes.CDLL(guard.LOGIN_FRAMEWORK), "SACLockScreenImmediate")
@@ -245,6 +248,7 @@ def test_input_right_after_jarvis_automation_doesnt_lock(g, monkeypatch):
     assert asyncio.run(g.check()) and locks == [1]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses macOS-only APIs")
 def test_mac_tool_marks_every_event(tmp_path, monkeypatch):
     import importlib.util
     from pathlib import Path
