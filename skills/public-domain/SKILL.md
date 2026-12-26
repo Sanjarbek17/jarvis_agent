@@ -9,6 +9,10 @@ A link is only "live" when it opens from the **outside**. "Service active" and "
 127.0.0.1" are not enough: ticket 04e925ad (coop-arcade) and the earlier case were both
 announced live while the name had **no public DNS record** (NXDOMAIN).
 
+History (same class of failure, 3 times): effortless-play (54fa313a: DNS only created when the Mac synced),
+coop-arcade (04e925ad: record missing, still reported "active, healthy"), plus the case that hid it: a failed
+DNS step was ignored and health was local-only. Both fixed in `host_service.py`; this skill is the checklist.
+
 ## How it works
 `*.sanjarbek17.uz` → Cloudflare (proxied CNAME to a server's tunnel `<uuid>.cfargotunnel.com`) →
 that server's `cloudflared` (`/etc/cloudflared/config.yml`, wildcard ingress) → user nginx
@@ -48,3 +52,7 @@ and point at the tunnel of the server that actually runs the service.
 ## Testing the steps
 Use a throwaway name (`zz-<ticket>-test`), then remove it: stop the service with `--remove` and delete
 the CNAME (dashboard) — or leave it pointing at nothing harmful. Never test on a real service's name.
+
+Leftover test names: `cloudflared` can't delete DNS records, so throwaway CNAMEs (`zz-*`, `dnstest-*`)
+stay in Cloudflare until removed in the dashboard; they are harmless (the proxy answers 404). Mention them
+in your summary.
