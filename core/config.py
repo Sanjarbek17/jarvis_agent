@@ -218,6 +218,25 @@ def adhd_text() -> str:
             "one concrete next step, no long lists):\n" + body)
 
 
+def adhd_main_text() -> str:
+    """The same skill as the MAIN style instruction for everything Jarvis says to Sanjar
+    (Telegram, app chats, result/event messages); goes near the top of Jarvis's own prompt."""
+    try:
+        body = ADHD_SKILL.read_text().split("---", 2)[-1].strip()
+    except OSError:
+        return ""
+    return ("MAIN STYLE FOR EVERYTHING YOU SAY TO SANJAR (his rule, 2026-12-26: \"make the ADHD skill the main "
+            "instruction when talking to me; when talking to workers you do you\"). It is always on, no need "
+            "to invoke it. It applies to every reply to him: Telegram, the Jarvis app and website chats, and "
+            "result/event messages, including worker reports you pass on. Where it conflicts with any other "
+            "format or style rule below (length, bullets, bold, persona flourishes, \"report like an aide\"), "
+            "THIS wins. Only safety, secrets and permission rules, and the butler persona (calm, polite, "
+            "\"sir\", dry wit), stay above or alongside it: keep the persona voice inside this shape. "
+            "On a phone call keep it speech-friendly: lead with the action or answer in the first sentence, "
+            "one step at a time, no lists, numbers spoken as words, end with the one next thing. Text you "
+            "write for workers (tickets, my_words, worker prompts) need not follow it.\n\n" + body)
+
+
 # how workers hand off finished code: into each project's `dev` branch, never main without a grant
 GIT_FLOW = """When your ticket changes code in a git repo:
 - Do the work on your own branch, not directly on `dev` or main. When it's finished and its tests
