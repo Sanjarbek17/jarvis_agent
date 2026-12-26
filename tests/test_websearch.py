@@ -55,3 +55,28 @@ def test_search_falls_through_and_reports_block(monkeypatch):
     monkeypatch.delenv("BRAVE_API_KEY", raising=False)
     out = asyncio.run(websearch.search("best open source image to video model"))
     assert "unavailable" in out and "Bing: nothing" in out and out != "No results."
+
+
+def test_search_uses_ssh_host_first(monkeypatch):
+    page = ('<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhf.co%2Fm">Image to video models</a>'
+            '<a class="result__snippet" href="x">open source image to video model list</a>')
+    seen = {}
+    async def fake(url, params=None):
+        seen["url"], seen["params"] = url, params
+        return 200, page
+    monkeypatch.setattr(websearch, "_via_host", fake)
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    out = asyncio.run(websearch.search("open source image to video model"))
+    assert "https://hf.co/m" in out and seen["params"] == {"q": "open source image to video model"}
+
+
+def test_via_host_quotes_the_query(monkeypatch):
+    captured = {}
+    class P:
+        async def communicate(self): return b"body\n200", b""
+    async def fake_exec(*a, **k):
+        captured["a"] = a; return P()
+    monkeypatch.setattr(websearch.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(websearch, "SEARCH_HOST", "h")
+    code, body = asyncio.run(websearch._via_host("https://x/", {"q": "a; rm -rf /"}))
+    assert (code, body) == (200, "body") and "'q=a; rm -rf /'" in captured["a"][-1]
