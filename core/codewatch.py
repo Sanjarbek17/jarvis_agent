@@ -92,5 +92,6 @@ async def reload_when_new_code(busy: Callable[[], bool], repo: Path = HERE, load
         with contextlib.suppress(Exception):
             from . import cluster
             cluster.note_restart_reason(f"loading new code ({commit[:8]})")
+            cluster.LAST_START.write_text(loaded[0])   # the version this process runs: the next start lists what came after it
         (stop or (lambda: os.kill(os.getpid(), signal.SIGTERM)))()
         return

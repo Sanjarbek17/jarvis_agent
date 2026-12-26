@@ -155,7 +155,7 @@ def describe_restart(where: str, reason: str = "", changes: list[str] | None = N
         extra = "" if not reason or _generic_reason(reason) else f" ({reason})"
         return f"{where} to load: " + "; ".join(changes) + extra + "."
     if reason and _generic_reason(reason):
-        return f"{where} to load new code, but no new commit was found since the last start."
+        return f"{where}. The reason is unknown: it was asked to reload, but there is no record of which version it ran before."
     if reason:
         return f"{where}: {reason}."
     return (f"{where}: nothing was noted before it stopped and no code changed, so it was a crash, "

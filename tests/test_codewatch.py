@@ -157,3 +157,21 @@ def test_a_pending_reload_looks_for_idle_every_few_seconds(tmp_path, monkeypatch
     asyncio.run(codewatch.reload_when_new_code(busy, repo, loaded, every=60, idle_every=2,
                                                stop=lambda: state.__setitem__("stopped", True)))
     assert state["stopped"] and waits == [60, 2, 2, 2]   # one normal look, then quick ones until it's idle
+
+
+def test_a_reload_saves_the_version_it_ran_as_the_next_start_baseline(tmp_path, monkeypatch):
+    """Ticket af107b5b: a first start with no saved baseline said "no new commit"; the reloading process knows it."""
+    from core import cluster
+    monkeypatch.setattr(cluster, "LAST_START", tmp_path / "last_started_commit")
+    monkeypatch.setattr(cluster, "RESTART_REASON", tmp_path / "restart_reason")
+    repo = _repo(tmp_path)
+    loaded = codewatch.head(repo)
+    _commit(repo, "core/macjobs.py", "new\n")
+
+    async def fast(_s):
+        return None
+
+    monkeypatch.setattr(codewatch.asyncio, "sleep", fast)
+    asyncio.run(codewatch.reload_when_new_code(lambda: False, repo, loaded, stop=lambda: None))
+    assert cluster.LAST_START.read_text() == loaded[0]
+    assert cluster.changes_since_last_start(repo, cluster.LAST_START) == ["change core/macjobs.py"]
