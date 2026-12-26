@@ -132,6 +132,8 @@ def test_host_service_port_allocation_and_vhost(tmp_path, monkeypatch):
     monkeypatch.setattr(host_service, "REGISTRY", tmp_path / "hosted_services.json")
     monkeypatch.setattr(host_service, "_port_in_use", lambda p: False)
     monkeypatch.setattr(host_service, "_probe_local", lambda port, health_path="/health": (True, 200))
+    public = {"live": True, "reason": ""}
+    monkeypatch.setattr(host_service, "check_public", lambda *a, **k: public)
 
     def fake_run(cmd, **kw):
         if cmd[:3] == ["systemctl", "--user", "is-active"]:
@@ -153,6 +155,11 @@ def test_host_service_port_allocation_and_vhost(tmp_path, monkeypatch):
     assert 8900 <= info["port"] <= 8999
     assert info["url"] == "https://school-preview.sanjarbek17.uz"
     assert info["active"] is True and info["healthy"] is True
+
+    # a link that can't be opened publicly is never reported healthy
+    public.update(live=False, reason="no public DNS record")
+    info = host_service.start_service("school-preview", cwd=str(cwd), cmd="python -m http.server $PORT", project="School")
+    assert info["local_healthy"] is True and info["healthy"] is False and "NOT live" in info["problem"]
 
     vhost = (hosted / "conf.d" / "school-preview.conf").read_text()
     assert "server_name school-preview.sanjarbek17.uz;" in vhost

@@ -736,7 +736,7 @@ def _remote_worker_note(t: Ticket, target_host: str) -> str:
     else:
         preview_line = (
             f"- If you build or run a web app, frontend preview, or backend API that Sanjar should inspect live or keep hosted continuously on `{target_host}`:\n"
-            f'  start or update it with `{remote_root}/.venv/bin/python {remote_root}/scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" --health <path> --project "{t.project}"` (use `--preview` for temporary previews; picks an isolated port in `8900-8999`, sets up systemd user unit + nginx on `https://<slug>.sanjarbek17.uz`), test its health locally, and report the live `https://<slug>.sanjarbek17.uz` URL + health status in your summary so Sanjar can keep or stop it.'
+            f'  start or update it with `{remote_root}/.venv/bin/python {remote_root}/scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" --health <path> --project "{t.project}"` (use `--preview` for temporary previews; picks an isolated port in `8900-8999`, sets up systemd user unit + nginx on `https://<slug>.sanjarbek17.uz`), follow the skill `{remote_root}/skills/public-domain/SKILL.md` (read it first), and give Sanjar the `https://<slug>.sanjarbek17.uz` link ONLY after the command exits 0 and you verified it from outside (resolves on 1.1.1.1 and 8.8.8.8, https 200, page works); report the URL + health in your summary so Sanjar can keep or stop it.'
         )
     return f"""
 

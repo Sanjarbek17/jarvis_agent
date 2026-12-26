@@ -180,23 +180,76 @@ def _reload_proxy() -> None:
     subprocess.run(["systemctl", "--user", "reload-or-restart", "jarvis-proxy.service"], check=False, capture_output=True)
 
 
+def _probe_url(base: str, health_path: str, timeout: float = 2.0) -> tuple[bool, int, str]:
+    """GET base+health_path (then base+"/"); return (answered below 500, status or 0, path used)."""
+    path = health_path if health_path.startswith("/") else f"/{health_path}"
+    for candidate in (path, "/"):
+        try:
+            req = urllib.request.Request(f"{base}{candidate}", method="GET", headers={"User-Agent": "jarvis-hosted-check"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status < 500:
+                    return True, resp.status, candidate
+        except urllib.error.HTTPError as e:
+            if e.code < 500:
+                return True, e.code, candidate
+        except Exception:
+            continue
+    return False, 0, ""
+
+
 def _probe_local(port: int, health_path: str = "/health") -> tuple[bool, int]:
     """Return (healthy, http_status_or_0)."""
     if not _port_in_use(port):
         return False, 0
-    path = health_path if health_path.startswith("/") else f"/{health_path}"
-    for candidate in (path, "/"):
+    ok, status, _ = _probe_url(f"http://127.0.0.1:{port}", health_path)
+    return ok, status
+
+
+PUBLIC_RESOLVERS = ("1.1.1.1", "8.8.8.8")
+
+
+def _resolves(resolver: str, domain: str) -> bool:
+    """True when the public resolver answers an A record for domain (direct UDP query, so the
+    server's own, possibly broken or cached, resolver never decides)."""
+    import random
+    import struct
+    qid = random.randrange(65536)
+    q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+    q += b"".join(bytes([len(p)]) + p.encode() for p in domain.rstrip(".").split(".")) + b"\x00" + struct.pack(">HH", 1, 1)
+    for _ in range(2):
         try:
-            req = urllib.request.Request(f"http://127.0.0.1:{port}{candidate}", method="GET")
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
-                if resp.status < 500:
-                    return True, resp.status
-        except urllib.error.HTTPError as e:
-            if e.code < 500:
-                return True, e.code
-        except Exception:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+                sk.settimeout(3.0)
+                sk.sendto(q, (resolver, 53))
+                data, _addr = sk.recvfrom(1500)
+        except OSError:
             continue
-    return False, 0
+        if len(data) < 12 or struct.unpack(">H", data[:2])[0] != qid:
+            continue
+        rcode, ancount = data[3] & 0x0F, struct.unpack(">H", data[6:8])[0]
+        return rcode == 0 and ancount > 0
+    return False
+
+
+def check_public(domain: str, health_path: str, local_status: int, wait: float = 0.0) -> dict:
+    """Is https://<domain> really reachable from outside? Resolves on 1.1.1.1 and 8.8.8.8, and the
+    public HTTPS answer matches what the local app answers (a different server's catch-all 404
+    is not "live"). Retries up to `wait` seconds for DNS to propagate."""
+    deadline = time.time() + wait
+    while True:
+        dns = {r: _resolves(r, domain) for r in PUBLIC_RESOLVERS}
+        ok, status, _ = _probe_url(f"https://{domain}", health_path, timeout=6.0) if all(dns.values()) else (False, 0, "")
+        live = all(dns.values()) and ok and (not local_status or status == local_status)
+        if live or time.time() >= deadline:
+            reason = ""
+            if not all(dns.values()):
+                reason = "no public DNS record (" + ", ".join(r for r, v in dns.items() if not v) + " can't resolve it)"
+            elif not ok:
+                reason = "https did not answer"
+            elif not live:
+                reason = f"https answers {status} but the app answers {local_status}: the name points at another server"
+            return {"live": live, "dns": dns, "https_status": status, "reason": reason, "checked_at": time.time()}
+        time.sleep(2.0)
 
 
 def _tunnel_id() -> str:
@@ -212,22 +265,28 @@ def _tunnel_id() -> str:
     return ""
 
 
+RESERVED_PREFIXES = ("node-", "ssh-", "grafana-", "jarvis", "www")
+
+
 def ensure_dns(domain: str) -> dict:
-    """Create the Cloudflare CNAME for domain -> this server's tunnel (idempotent)."""
+    """Point domain's Cloudflare CNAME at THIS server's tunnel. `--overwrite-dns` so a name that
+    moved from another server is re-pointed (without it cloudflared says "already exists" and the
+    name keeps serving the old server). Never overwrites infrastructure names."""
+    label = domain.split(".")[0]
+    if label.startswith(RESERVED_PREFIXES):
+        return {"ok": False, "error": f"{label!r} is a reserved infrastructure name"}
     tunnel = _tunnel_id()
     if not tunnel:
         return {"ok": False, "error": "no tunnel id found in cloudflared config"}
     try:
         r = subprocess.run(
-            ["cloudflared", "tunnel", "route", "dns", tunnel, domain],
+            ["cloudflared", "tunnel", "route", "dns", "--overwrite-dns", tunnel, domain],
             capture_output=True, text=True, timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"ok": False, "error": str(e)}
     out = (r.stdout + r.stderr).strip()
-    # "already exists" (record present) counts as success
-    ok = r.returncode == 0 or "already exists" in out.lower()
-    return {"ok": ok, "output": out[-300:]}
+    return {"ok": r.returncode == 0, "output": out[-300:]}
 
 
 def start_service(
@@ -327,6 +386,12 @@ def start_service(
         "updated_at": time.time(),
     }
     info["dns"] = ensure_dns(domain)
+    # "healthy" means the PUBLIC link opens, not just the local port (ticket 04e925ad).
+    info["public"] = check_public(domain, health_path, status_code, wait=45.0 if healthy else 0.0)
+    info["local_healthy"] = healthy
+    info["healthy"] = bool(healthy and info["public"]["live"])
+    if healthy and not info["public"]["live"]:
+        info["problem"] = f"{domain} is NOT live: {info['public']['reason']}; DNS step: {info['dns'].get('error') or info['dns'].get('output', '')}"
     reg = _read_registry()
     reg[slug] = info
     _write_registry(reg)
@@ -358,21 +423,31 @@ def stop_service(slug: str, remove: bool = False) -> dict:
     return {"ok": True, "slug": slug, "stopped": True, "removed": remove}
 
 
+def _status_of(slug: str, info: dict) -> dict:
+    unit_name = info.get("unit") or f"jarvis-host-{slug}.service"
+    active = (
+        subprocess.run(["systemctl", "--user", "is-active", unit_name], capture_output=True, text=True)
+        .stdout.strip()
+        == "active"
+    )
+    port = int(info.get("port") or 0)
+    healthy, status_code = _probe_local(port, info.get("health_path") or "/health") if active and port else (False, 0)
+    public = (
+        check_public(info.get("domain") or domain_for(slug), info.get("health_path") or "/health", status_code)
+        if healthy else {"live": False, "reason": "service not running locally"}
+    )
+    return {**info, "active": active, "local_healthy": healthy, "healthy": bool(healthy and public["live"]),
+            "public": public, "http_status": status_code}
+
+
 def list_services() -> list[dict]:
-    """Return live status and local health for every registered hosted/preview service."""
-    reg = _read_registry()
-    out = []
-    for slug, info in sorted(reg.items()):
-        unit_name = info.get("unit") or f"jarvis-host-{slug}.service"
-        active = (
-            subprocess.run(["systemctl", "--user", "is-active", unit_name], capture_output=True, text=True)
-            .stdout.strip()
-            == "active"
-        )
-        port = int(info.get("port") or 0)
-        healthy, status_code = _probe_local(port, info.get("health_path") or "/health") if active and port else (False, 0)
-        out.append({**info, "active": active, "healthy": healthy, "http_status": status_code})
-    return out
+    """Live status for every registered service. `healthy` includes the public URL (DNS + https)."""
+    from concurrent.futures import ThreadPoolExecutor
+    items = sorted(_read_registry().items())
+    if not items:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+        return list(pool.map(lambda kv: _status_of(*kv), items))
 
 
 def main() -> int:
@@ -408,7 +483,9 @@ def main() -> int:
             project=args.project,
         )
         print(json.dumps(res, indent=2))
-        return 0 if res.get("active") else 1
+        if res.get("problem"):
+            print(f"WARNING: {res['problem']}", file=sys.stderr)
+        return 0 if res.get("active") and res.get("healthy") else 1
     if args.action == "stop":
         print(json.dumps(stop_service(args.slug, remove=args.remove), indent=2))
         return 0
