@@ -116,7 +116,7 @@ def test_current_status_includes_model_and_account_for_both_engines(tmp_path, mo
     stat_c = usagewatch.current_status()
     assert stat_c["engine"] == "claude"
     assert stat_c["active_model"] == config.CLAUDE_BRAIN_MODEL
-    assert stat_c["active_model_label"] == "Claude Fable 5.2"
+    assert stat_c["active_model_label"] == "Claude Opus 5.5"
     assert stat_c["active_account"] == "javokhir@humanola.com"
     assert stat_c["antigravity_account"] == "sanjarsaidov173@gmail.com"
 

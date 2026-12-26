@@ -125,7 +125,7 @@ JARVIS_ENGINE = os.environ.get("JARVIS_ENGINE", "antigravity").lower()
 AGY_CLI = os.environ.get("AGY_CLI", shutil.which("agy") or str(Path.home() / ".local/bin/agy"))
 AGY_BRAIN_MODEL = os.environ.get("AGY_BRAIN_MODEL", "gemini-4-hydrogen-high")
 AGY_WORKER_MODEL = os.environ.get("AGY_WORKER_MODEL", "gemini-4-hydrogen-high")
-CLAUDE_BRAIN_MODEL = os.environ.get("CLAUDE_BRAIN_MODEL", "claude-fable-5-2")
+CLAUDE_BRAIN_MODEL = os.environ.get("CLAUDE_BRAIN_MODEL", "claude-opus-5-5")
 
 _MODEL_EFFORTS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "XHigh", "max": "Max"}
 _SPECIAL_MODELS = {
