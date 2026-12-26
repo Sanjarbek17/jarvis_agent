@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, restartwait, serverdocs, tgfmt, usagewatch, workerscope
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, restartwait, serverdocs, tgfmt, usagewatch, workerscope
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -321,8 +321,10 @@ class WorkerProc:
     """A worker running detached from Jarvis (its own session, output straight into its log file), so a Jarvis
     restart no longer kills it (ticket 2475b845). Either our child (proc) or one adopted after a restart (pid)."""
 
-    def __init__(self, pid: int, proc: asyncio.subprocess.Process | None = None, initial_idle: float = 0.0):
+    def __init__(self, pid: int, proc: asyncio.subprocess.Process | None = None, initial_idle: float = 0.0,
+                 entry: dict | None = None):
         self.pid, self.proc = pid, proc
+        self.entry = entry or {}   # adopted: its workers.json entry, to notice when the pid goes to another process
         self.host = NODE_NAME
         self.end_by = 0.0          # it gave its final answer with background work still running: stop it at this time
         self.ended_late = False    # ...and that happened
@@ -338,7 +340,7 @@ class WorkerProc:
     def returncode(self) -> int | None:
         if self.proc is not None:
             return self.proc.returncode
-        return None if _pid_alive(self.pid, check_cmd=False) else 0
+        return None if _pid_alive(self.pid, check_cmd=False) and not procid.reused(self.entry) else 0
 
     def touch(self, step: str = "") -> None:
         self.last_activity = time.monotonic()
@@ -355,11 +357,15 @@ class WorkerProc:
     def terminate(self) -> None:
         if not self.terminate_at:
             self.terminate_at = time.monotonic()
+        if procid.reused(self.entry):
+            return                 # it's gone and its pid is another process's now
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(self.pid, signal.SIGTERM)     # the worker leads its own group: its tools stop too
 
     def force_kill(self) -> None:
         self.force_killed = True
+        if procid.reused(self.entry):
+            return
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(self.pid, signal.SIGKILL)
 
@@ -424,15 +430,79 @@ def _workers() -> dict:
     return _load_json(WORKERS)
 
 
-async def _forget_worker(ref: str, w: dict | None) -> None:
+def _forget_worker(ref: str, w: dict | None) -> None:
     """Drop a worker we won't follow any more. A worker on another node also has its own entry in that node's
     remote_workers.json; only the runner knows it is no longer wanted, so it must say so there, or the entry
-    stays for ever (b51ccdf8 and 94bd0866 stayed for days)."""
-    _set_worker(ref, None)
+    stays for ever (b51ccdf8 and 94bd0866 stayed for days). Only noted here: the runner loop tells the node, so
+    an unreachable one can't hold up the start."""
     host = str((w or {}).get("host") or NODE_NAME)
     if host != NODE_NAME and host in (*_remote_hosts(), "mac"):
-        with contextlib.suppress(Exception):
-            await remote.cleanup_remote_worker(host, ref, remove_worktrees=True)
+        _owe_cleanup(host, ref, int((w or {}).get("pid") or 0))
+    _set_worker(ref, None)
+
+
+# Cleanups another node still owes us an answer to: "host/ref" -> {host, ref, pid, stop, at}. On disk before the call
+# and gone only once the node has confirmed it: a node that was unreachable just then, or a Jarvis restart in the
+# middle, lost the one call there was, and the entry stayed on that node for ever (ticket ce881bd7).
+FORGET = STATE / "forget_workers.json"
+FORGET_EVERY = 60
+_forgetting: dict[str, asyncio.Task] = {}     # ref -> the call under way, so a new start of the ticket waits for it
+
+
+def _owe_cleanup(host: str, ref: str, pid: int, stop: bool = False) -> None:
+    _save_owed({**_load_json(FORGET), f"{host}/{ref}": {"host": host, "ref": ref, "pid": pid, "stop": stop,
+                                                        "at": time.time()}})
+
+
+def _save_owed(data: dict) -> None:
+    try:
+        tmp = FORGET.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(FORGET)
+    except OSError as e:
+        log.warning("couldn't save %s: %s", FORGET.name, e)
+
+
+def _settle_owed(host: str, ref: str, pid: int | None = None) -> None:
+    data = _load_json(FORGET)
+    owed = data.get(f"{host}/{ref}")
+    if owed and (pid is None or owed.get("pid") == pid):
+        data.pop(f"{host}/{ref}")
+        _save_owed(data)
+
+
+async def _release_remote(host: str, ref: str, pid: int, stop: bool) -> dict:
+    """Tell the node we're done with this worker (already noted with _owe_cleanup). Raises when it can't be reached:
+    it stays owed then."""
+    call = remote.stop_remote_worker if stop else remote.cleanup_remote_worker
+    res = await call(host, ref, remove_worktrees=True, pid=pid)
+    if not res.get("ok"):
+        raise RuntimeError(res.get("error") or f"{host} refused the cleanup")
+    _settle_owed(host, ref, pid)
+    return res
+
+
+async def _pay_owed(in_use: Callable[[str, str], bool] = lambda host, ref: False) -> None:
+    """Send the owed cleanups to every node that can be reached now. `in_use(host, ref)`: the ticket is starting or
+    running there again, so its worktree is wanted; the start settles what was owed."""
+    for key, owed in _load_json(FORGET).items():
+        host, ref = owed["host"], owed["ref"]
+        if host not in (*_remote_hosts(), "mac"):
+            _settle_owed(host, ref)                 # that node was taken out of Jarvis: nobody to tell
+            continue
+        if not await remote.node_available(host):
+            continue
+        if in_use(host, ref) or _load_json(FORGET).get(key) != owed:
+            continue                                # (checked after the wait, right before the call)
+        _forgetting[ref] = asyncio.create_task(
+            _release_remote(host, ref, int(owed.get("pid") or 0), bool(owed.get("stop"))))
+        try:
+            await _forgetting[ref]
+            log.info("%s: %s dropped its worker entry", ref, host)
+        except Exception as e:
+            log.warning("%s: cleanup on %s failed, trying again later: %s", ref, host, e)
+        finally:
+            _forgetting.pop(ref, None)
 
 
 def _set_worker(ref: str, entry: dict | None) -> None:
@@ -1061,6 +1131,8 @@ class Runner:
         self._gemini_checked = -1e9                     # last look for a free Gemini account at Claude's 80% (b9f896e7)
         self._projects_ver = projects_version()
         self._sync_task: asyncio.Task | None = None
+        self._pay_task: asyncio.Task | None = None     # telling other nodes to drop workers (_pay_owed)
+        self._paid_at = float("-inf")
         self.retry_at: dict[str, float] = {}           # ref -> not started again before this (monotonic)
         self._last_track = 0.0
         self._last_orphan_check = time.monotonic()
@@ -1194,7 +1266,7 @@ class Runner:
         w_host = (w.get("host") or NODE_NAME) if w else NODE_NAME
         adopted = False
         if w and w_host == NODE_NAME:
-            if _pid_alive(int(w.get("pid", 0))) or _has_result(Path(w.get("log", ""))):
+            if (_pid_alive(int(w.get("pid", 0))) and not procid.reused(w)) or _has_result(Path(w.get("log", ""))):
                 adopted = True
         elif w and w_host in (*_remote_hosts(), "mac"):   # any primary follows its workers on the other nodes
             with contextlib.suppress(Exception):
@@ -1207,7 +1279,7 @@ class Runner:
             self._adopt(t, w)             # still running (or finished meanwhile): carry on with it
             return True
         if w is not None:
-            await _forget_worker(t.ref, w)
+            _forget_worker(t.ref, w)
         n = counts.get(t.ref, 0) + 1
         if n <= MAX_REQUEUES:
             counts[t.ref] = n
@@ -1228,7 +1300,7 @@ class Runner:
             await self._recover_ticket(t, pending, counts, alive)
         REQUEUED.write_text(json.dumps(counts))
         for ref in set(alive) - {p_ref for p_ref in self._adopted}:
-            await _forget_worker(ref, alive[ref])      # its ticket isn't Working any more
+            _forget_worker(ref, alive[ref])      # its ticket isn't Working any more
 
     async def _recover_orphans(self):
         """Periodically recover Working tickets across all projects whose worker vanished mid-run."""
@@ -1401,6 +1473,11 @@ class Runner:
         await self._requeue_after()
         await self._flush_pending()
         await self._settle_restarts()
+        if (time.monotonic() - self._paid_at > FORGET_EVERY and (self._pay_task is None or self._pay_task.done())
+                and _load_json(FORGET)):
+            self._paid_at = time.monotonic()
+            self._pay_task = asyncio.create_task(_pay_owed(lambda host, ref: self.hosts.get(ref) == host),
+                                                 name="owed-worker-cleanups")
         cur_ver = projects_version()
         if cur_ver != self._projects_ver:
             self._projects_ver = cur_ver
@@ -1837,6 +1914,8 @@ class Runner:
         need_parallel = bool(not adopt and busy_main and busy_main != card.ref and busy_main in self.current)
 
         tried_hosts: set[str] = set()
+        if not adopt and (call := _forgetting.get(card.ref)):
+            await asyncio.wait([call])         # it may be removing the very worktree we're about to ask for
         while is_remote and not adopt:
             try:
                 origins, non_git = await remote.sync_to_remote(host, rel_folders)
@@ -2005,6 +2084,7 @@ class Runner:
                         })
                         if not start_res.get("ok"):
                             raise RuntimeError(start_res.get("error") or f"failed starting worker on {host}")
+                        _settle_owed(host, card.ref)     # the new entry replaced the old one there
                         remote_off = int(start_res.get("offset") or 0)
                         handle = RemoteWorkerProc(host, card.ref, int(start_res["pid"]), path, remote_off)
                         _set_worker(card.ref, {
@@ -2019,7 +2099,7 @@ class Runner:
                 else:
                     if adopt:                      # still running from before the restart: read its log from its start
                         offset, replay_until = int(adopt.get("offset", 0)), path.stat().st_size if path.exists() else 0
-                        handle = WorkerProc(int(adopt["pid"]), initial_idle=_adopt_idle(path, adopt))
+                        handle = WorkerProc(int(adopt["pid"]), initial_idle=_adopt_idle(path, adopt), entry=adopt)
                         adopt = None
                     else:
                         # detached (own session) and writing straight into its log, so a Jarvis restart doesn't
@@ -2036,7 +2116,8 @@ class Runner:
                                      "JARVIS_OWNER": card.ref, **scope_env},
                                 stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
                         handle = WorkerProc(proc.pid, proc)
-                        _set_worker(card.ref, {"pid": proc.pid, "project": card.project, "log": str(path),
+                        _set_worker(card.ref, {"pid": proc.pid, "born": procid.identity(proc.pid),
+                                               "project": card.project, "log": str(path),
                                                "offset": offset, "attempt": attempt, "started": time.time(),
                                                "host": NODE_NAME, "engine": run_engine,
                                                "worktrees": [[str(a), str(b)] for a, b in worktrees]})
@@ -2259,13 +2340,14 @@ class Runner:
             if stopped is not None:          # stopped on purpose: off the queue, not "Failed"
                 self.finished[card.ref] = time.monotonic()
             if not cancelled:
+                if is_remote:                  # noted before we forget it, so no restart in between can lose it
+                    release = {"pid": remote_handle.pid if remote_handle else 0,
+                               "stop": bool(remote_handle and remote_handle.returncode is None)}
+                    _owe_cleanup(host, card.ref, **release)
                 _set_worker(card.ref, None)
                 try:
                     if is_remote:
-                        if remote_handle and remote_handle.returncode is None:
-                            clean = await remote.stop_remote_worker(host, card.ref, remove_worktrees=True)
-                        else:
-                            clean = await remote.cleanup_remote_worker(host, card.ref, remove_worktrees=True)
+                        clean = await _release_remote(host, card.ref, **release)
                         kept = list(clean.get("kept") or [])
                         if remote_handle and remote_handle.remote_shots:
                             await remote.download_remote_shots(host, card.ref, remote_handle.remote_shots, shots)

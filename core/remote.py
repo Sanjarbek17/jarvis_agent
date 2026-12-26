@@ -295,12 +295,15 @@ async def poll_remote_worker(host: str, ref: str, offset: int) -> dict:
     return await call_node(host, "GET", f"/workers/status/{ref}?offset={offset}", None, timeout=20.0)
 
 
-async def stop_remote_worker(host: str, ref: str, remove_worktrees: bool = True) -> dict:
-    return await call_node(host, "POST", f"/workers/stop/{ref}", {"remove_worktrees": remove_worktrees}, timeout=30.0)
+async def stop_remote_worker(host: str, ref: str, remove_worktrees: bool = True, pid: int = 0) -> dict:
+    """`pid`: only that worker, not a newer one of the same ticket (0 = whichever the node has)."""
+    return await call_node(host, "POST", f"/workers/stop/{ref}",
+                           {"remove_worktrees": remove_worktrees, "pid": pid}, timeout=30.0)
 
 
-async def cleanup_remote_worker(host: str, ref: str, remove_worktrees: bool = True) -> dict:
-    return await call_node(host, "POST", f"/workers/cleanup/{ref}", {"remove_worktrees": remove_worktrees}, timeout=30.0)
+async def cleanup_remote_worker(host: str, ref: str, remove_worktrees: bool = True, pid: int = 0) -> dict:
+    return await call_node(host, "POST", f"/workers/cleanup/{ref}",
+                           {"remove_worktrees": remove_worktrees, "pid": pid}, timeout=30.0)
 
 
 async def download_remote_shots(host: str, ref: str, shot_names: list[str], local_dir: Path) -> list[Path]:
