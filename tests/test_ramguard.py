@@ -197,9 +197,9 @@ def test_one_start_per_gap(monkeypatch):
     asyncio.run(go())
 
 
-def test_no_new_workers_while_a_restart_waits(monkeypatch, tmp_path):
+def test_a_waiting_restart_does_not_hold_the_queue(monkeypatch, tmp_path):
     flag = runner.RESTART_PENDING
-    flag.touch()
+    flag.write_text("chat answer active (chat-1)")
 
     async def queued():
         return [T("a1", "A")]
@@ -215,11 +215,11 @@ def test_no_new_workers_while_a_restart_waits(monkeypatch, tmp_path):
 
         r._work = work
         await r._tick()
-        assert started == []
-        flag.unlink()
-        await r._tick()
         await asyncio.sleep(0)
         assert started == ["a1"]
+        assert "waiting for: chat answer active" in r.restart_note()
+        flag.unlink()
+        assert r.restart_note() == ""
 
     asyncio.run(go())
 

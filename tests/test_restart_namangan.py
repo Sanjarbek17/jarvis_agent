@@ -179,7 +179,7 @@ def test_restart_namangan_busy_reason_checks(tmp_path, monkeypatch):
     monkeypatch.setattr(restart_namangan, "pid_alive", lambda pid: pid == 99999)
     monkeypatch.setattr(restart_namangan, "NODE_NAME", "namangan")
 
-    assert "local worker w1" in restart_namangan.busy_reason(0)
+    assert restart_namangan.busy_reason(0) == ""   # a scoped worker survives the restart: not waited for
 
     workers.write_text("{}")
     ans = tmp_path / "var" / "state" / "answering" / "chat-1"
@@ -199,7 +199,7 @@ def test_restart_namangan_busy_reason_checks_remote_workers_and_node_cgroup(tmp_
         "540bfe44": {"pid": 22222, "host": "namangan"},
     }))
     monkeypatch.setattr(restart_namangan, "pid_alive", lambda pid: pid in (22222, 33333, 44444))
-    assert "remote worker 540bfe44 (pid 22222)" in restart_namangan.busy_reason(0)
+    assert restart_namangan.busy_reason(0) == ""   # remote workers run in their own scope: not waited for
 
     # Dead remote worker entry is ignored, and jarvis-node.service cgroup active workers still block
     remote.write_text(json.dumps({"stale1": {"pid": 11111, "host": "namangan"}}))

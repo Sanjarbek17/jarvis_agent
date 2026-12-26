@@ -173,23 +173,8 @@ def resolve_worker_pid(my_ref: str, my_pid: int) -> int:
 
 
 def busy_reason(jpid: int, calls: bool = True) -> str:
-    # 1. Active local workers in workers.json
-    for ref, info in _load_json_dict(WORKERS).items():
-        if not isinstance(info, dict):
-            continue
-        host = (info.get("host") or NODE_NAME).lower()
-        pid = int(info.get("pid") or 0)
-        if host == NODE_NAME and pid_alive(pid):
-            return f"local worker {ref} (pid {pid}) still active"
-
-    # 2. Active remote workers in remote_workers.json (started by jarvis-node.service)
-    for ref, info in _load_json_dict(REMOTE_WORKERS).items():
-        if not isinstance(info, dict):
-            continue
-        pid = int(info.get("pid") or 0)
-        if pid_alive(pid):
-            return f"remote worker {ref} (pid {pid}) still active"
-
+    # Workers (local and remote) run in their own systemd scopes and survive both restarts (ticket 7b8178cf): not waited
+    # for. Only workers still inside a unit's cgroup (started before that change) would die, so wait for those.
     # 3. Any ticket worker process still inside jarvis.service or jarvis-node.service cgroup (KillMode=control-group)
     for unit in ("jarvis.service", "jarvis-node.service"):
         cgroup_procs = resolve_cgroup_procs(unit)
@@ -380,6 +365,7 @@ def _run(
             if reason != last_reason:
                 log(f"waiting before restart: {reason}")
                 last_reason = reason
+                FLAG.write_text(reason)
             time.sleep(5)
         else:
             log(f"gave up after 3h: still busy ({last_reason})")

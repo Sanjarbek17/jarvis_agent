@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, restartwait, serverdocs, tgfmt, usagewatch
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, ramguard, remote, restartwait, serverdocs, tgfmt, usagewatch, workerscope
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -1395,11 +1395,9 @@ class Runner:
             self._projects_ver = cur_ver
             if gitsync.auto_enabled() and (self._sync_task is None or self._sync_task.done()):
                 self._sync_task = asyncio.create_task(gitsync.sync_all_local_async(), name="gitsync-projects-reload")
-        if RESTART_PENDING.exists():         # let the waiting restart happen; the queue resumes right after
-            if time.monotonic() - self.held_logged > 300:
-                log.info("restart pending: not starting new workers")
-                self.held_logged = time.monotonic()
-            return
+        # A waiting restart no longer holds the queue (ticket 7b8178cf): workers run in their own systemd scope and
+        # survive it, so there is nothing to drain. The restart script only waits for calls, chat answers and old
+        # workers still inside the unit's cgroup; get_status shows what it waits for (restart_note).
         until = limited_until()
         state = limit_state()
         eff_engine = accounts.active_engine(JARVIS_ENGINE)
@@ -1530,6 +1528,17 @@ class Runner:
                 await usagewatch.sender(note)
             except Exception:
                 log.exception("couldn't send a usage note")
+
+    @staticmethod
+    def restart_note() -> str:
+        """get_status line while a safe restart waits (its script writes what it waits for into the flag file)."""
+        if not RESTART_PENDING.exists():
+            return ""
+        try:
+            why = RESTART_PENDING.read_text().strip()
+        except OSError:
+            why = ""
+        return "Restart pending" + (f", waiting for: {why}" if why else "") + ". The queue is NOT held: new workers keep starting."
 
     def _waiting(self, t: Ticket | None, why: str):
         """Remember (and log, at most every 5 min) why the next ticket waits; Jarvis shows it in get_status."""
@@ -2007,11 +2016,13 @@ class Runner:
                         if not attempt:
                             path.unlink(missing_ok=True)
                         offset, replay_until = path.stat().st_size if attempt and path.exists() else 0, -1
+                        # own systemd scope, so restarting jarvis.service doesn't kill it (ticket 7b8178cf)
+                        wcmd, scope_env = workerscope.scoped_cmd(make_cmd(prompt, run_engine), card.ref)
                         with path.open("ab") as out:
                             proc = await asyncio.create_subprocess_exec(
-                                *make_cmd(prompt, run_engine), cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
+                                *wcmd, cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
                                 env={**os.environ, **GIT_ENV, "JARVIS_APP_CHAT": origin.get(card.ref).get("chat", ""),
-                                     "JARVIS_OWNER": card.ref},
+                                     "JARVIS_OWNER": card.ref, **scope_env},
                                 stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
                         handle = WorkerProc(proc.pid, proc)
                         _set_worker(card.ref, {"pid": proc.pid, "project": card.project, "log": str(path),

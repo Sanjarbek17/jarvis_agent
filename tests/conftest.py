@@ -45,6 +45,7 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")
     monkeypatch.setattr(runner, "REQUEUE_AFTER", tmp_path / "requeue_after.json")
     monkeypatch.setattr(runner, "RESTART_PENDING", tmp_path / "restart_pending")
+    monkeypatch.setattr("core.workerscope.shutil", __import__("types").SimpleNamespace(which=lambda n: None))   # tests never wrap workers in a real systemd scope
     monkeypatch.setattr(runner, "HEARTBEAT", tmp_path / "runner_heartbeat")
     monkeypatch.setattr(runner, "PENDING", tmp_path / "pending_results.json")
     monkeypatch.setattr(runner, "REQUEUED", tmp_path / "requeued_after_restart.json")

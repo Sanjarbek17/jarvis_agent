@@ -8,18 +8,18 @@ from pathlib import Path
 
 import pytest
 
-from scripts import node_agent
+from core import workerscope
 
 
 def test_scoped_cmd_wraps_in_scope(monkeypatch):
-    monkeypatch.setattr(node_agent.shutil, "which", lambda n: "/usr/bin/systemd-run")
-    monkeypatch.setattr(node_agent.Path, "exists", lambda self: True)
-    cmd, env = node_agent._scoped_cmd(["claude", "-p", "x"], "ab/c d")
+    monkeypatch.setattr(workerscope.shutil, "which", lambda n: "/usr/bin/systemd-run")
+    monkeypatch.setattr(workerscope.Path, "exists", lambda self: True)
+    cmd, env = workerscope.scoped_cmd(["claude", "-p", "x"], "ab/c d")
     assert cmd[:4] == ["/usr/bin/systemd-run", "--user", "--scope", "--quiet"]
     assert cmd[-3:] == ["claude", "-p", "x"] and "--unit=jarvis-worker-ab-c-d-" in " ".join(cmd)
     assert "XDG_RUNTIME_DIR" in env
 
 
 def test_scoped_cmd_plain_without_systemd(monkeypatch):
-    monkeypatch.setattr(node_agent.shutil, "which", lambda n: None)
-    assert node_agent._scoped_cmd(["a"], "r") == (["a"], {})
+    monkeypatch.setattr(workerscope.shutil, "which", lambda n: None)
+    assert workerscope.scoped_cmd(["a"], "r") == (["a"], {})

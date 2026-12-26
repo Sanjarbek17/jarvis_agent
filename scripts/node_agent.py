@@ -48,7 +48,7 @@ if str(HERE) not in sys.path:
 
 load_dotenv(HERE / ".env")
 
-from core import accounts, appserver, cluster, codewatch, filesync, gitsync, maclink, outbox, relay  # noqa: E402
+from core import accounts, appserver, cluster, codewatch, filesync, gitsync, maclink, outbox, relay, workerscope  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service, theater_preview  # noqa: E402
 
@@ -714,21 +714,7 @@ NODE_BOOT = time.time()   # when this agent process started: a worker that start
 
 
 def _scoped_cmd(cmd: list[str], ref: str) -> tuple[list[str], dict]:
-    """Run a worker in its own transient systemd scope. A child of jarvis-node.service stays in that unit's cgroup
-    even with start_new_session, so `systemctl restart jarvis-node` (KillMode=control-group) killed every running
-    worker (ticket fe98fc59). `systemd-run --scope` moves the process into its own scope and execs the command, so
-    the pid is unchanged and the worker survives a node restart. Plain command when there is no systemd user session."""
-    extra: dict = {}
-    sd = shutil.which("systemd-run")
-    if not sd or not sys.platform.startswith("linux"):
-        return cmd, extra
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    if not Path(runtime_dir, "systemd").exists():
-        return cmd, extra
-    extra["XDG_RUNTIME_DIR"] = runtime_dir
-    safe = "".join(c if c.isalnum() else "-" for c in ref)[:40]
-    unit = f"jarvis-worker-{safe}-{int(time.time())}"
-    return [sd, "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", "--", *cmd], extra
+    return workerscope.scoped_cmd(cmd, ref)
 
 
 def worker_start(data: dict) -> dict:
