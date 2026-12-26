@@ -394,10 +394,16 @@ function parseRoute() {
 
 const activeProject = () => parseRoute().project || GENERAL;
 
+let lastHash = "";
+let ticketBackTo = "";
+
 function route() {
   const shell = document.getElementById("shell");
   if (!shell) return;
   const where = parseRoute();
+  // a ticket opened from the Workers page goes back there, not to the board (ticket d0fc36d9)
+  if (where.ticket && location.hash !== lastHash) ticketBackTo = lastHash === "#/workers" ? "#/workers" : "";
+  lastHash = location.hash;
   shell.dataset.view = where.view;
   renderSide();
   renderChats(where.project || GENERAL);
@@ -2015,11 +2021,11 @@ function drawBoardForm() {
 async function showTicket(project, ref) {
   open = null;
   const main = document.getElementById("main");
-  const backToBoard = () => { location.hash = boardLink(project); };
+  const backToBoard = () => { location.hash = ticketBackTo || boardLink(project); };
   main.replaceChildren(
     h("header", { class: "top" },
-      h("button", { class: "back", "aria-label": "Back to the board", text: "‹", onclick: backToBoard }),
-      h("div", { class: "grow" }, h("h2", { id: "ticket-head", text: ref }), h("div", { class: "sub" }, h("a", { href: boardLink(project), text: `${project} board` })))),
+      h("button", { class: "back", "aria-label": ticketBackTo ? "Back to the workers" : "Back to the board", text: "‹", onclick: backToBoard }),
+      h("div", { class: "grow" }, h("h2", { id: "ticket-head", text: ref }), h("div", { class: "sub" }, ticketBackTo ? h("a", { href: ticketBackTo, text: "Workers" }) : h("a", { href: boardLink(project), text: `${project} board` })))),
     h("div", { class: "ticket", id: "ticket" }, h("p", { class: "empty", text: "Loading…" })));
   try {
     const data = await api(`/api/tickets/${encodeURIComponent(ref)}`);
@@ -2298,8 +2304,8 @@ function drawWorkers() {
     ].filter(Boolean).join(" · ");
     elements.push(
       h("article", { class: "worker" },
-        /^https:\/\//.test(w.url || "")
-          ? h("a", { class: "name", href: w.url, target: "_blank", rel: "noopener noreferrer", text: name })
+        w.ref && w.project
+          ? h("a", { class: "name", href: ticketLink(w.project, w.ref), text: name })
           : h("div", { class: "name", text: name }),
         h("div", { class: "muted small", text: meta }),
         h("div", { class: "step", text: w.step || "working" }))
