@@ -101,8 +101,8 @@ def call(server, **args):
 
 
 def test_queued_ticket_gets_his_words_in_its_log(jarvis_board):
-    t = localboard.add_ticket("Jarvis App", "Updates badge stays", "Sanjar's words: badge stays")
-    out = call(jarvis_board, ticket=t.ref, my_words="I open it in the chat itself")
+    t = localboard.add_ticket("Jarvis App", "Updates badge stays", "badge stays")
+    out = call(jarvis_board, ticket=t.ref, request="I open it in the chat itself")
     assert "will read it when it starts" in out
     assert localboard.body_lines(t.page_id)[-1] == "Sanjar added (Telegram): I open it in the chat itself"
     assert localboard.get(t.ref).jarvis == "Queued" and len(localboard.tickets("Jarvis App")) == 1
@@ -111,9 +111,10 @@ def test_queued_ticket_gets_his_words_in_its_log(jarvis_board):
 def test_working_ticket_goes_to_its_running_worker(jarvis_board):
     t = localboard.add_ticket("Jarvis App", "Updates badge stays", "")
     localboard.set_fields(t.ref, jarvis="Working")
-    out = call(jarvis_board, ticket="badge stays", my_words="in the chat itself", context="not from Updates")
+    out = call(jarvis_board, ticket="badge stays", request="in the chat itself", assumptions="not from Updates")
     assert "gets it when its current turn ends" in out
-    assert runner.take_added(t.ref) == ["Sanjar added (Telegram): in the chat itself (Context: not from Updates)"]
+    assert runner.take_added(t.ref) == ["Sanjar added (Telegram): in the chat itself\n"
+                                        "Assumed by Jarvis, NOT said by Sanjar: not from Updates"]
     assert localboard.get(t.ref).jarvis == "Working"
 
 
@@ -121,10 +122,10 @@ def test_working_ticket_goes_to_its_running_worker(jarvis_board):
 def test_finished_or_waiting_ticket_is_queued_again(jarvis_board, state):
     t = localboard.add_ticket("Jarvis App", "Updates badge stays", "")
     localboard.set_fields(t.ref, jarvis=state)
-    out = call(jarvis_board, ticket=t.ref, my_words="still unread in the chat")
+    out = call(jarvis_board, ticket=t.ref, request="still unread in the chat")
     assert "queued it again" in out and localboard.get(t.ref).jarvis == "Queued"
     assert runner.take_added(t.ref) == []
 
 
 def test_unknown_ticket_says_so(jarvis_board):
-    assert "0 tickets match" in call(jarvis_board, ticket="nothing like it", my_words="x")
+    assert "0 tickets match" in call(jarvis_board, ticket="nothing like it", request="x")

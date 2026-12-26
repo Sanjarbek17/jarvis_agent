@@ -32,7 +32,7 @@ flowchart LR
 
 | Tool | Does |
 |---|---|
-| `add_task` | new ticket on the project's board, Jarvis = Queued |
+| `add_task` | new ticket on the project's board, Jarvis = Queued. Jarvis writes the instruction (goal, limits, done when, its assumptions); my message is only a reference line (`core/tickettext.py`) |
 | `queue_ticket` | hand an existing ticket to Jarvis |
 | `get_status` | what Jarvis is doing (Queued / Working / Needs me / recent Done) |
 | `project_board` | whole board: counts + open tickets |

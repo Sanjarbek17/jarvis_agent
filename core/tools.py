@@ -18,7 +18,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, grants, localboard, macjobs, maclink, memory, origin, remote, websearch
+from . import board, cluster, coremem, grants, localboard, macjobs, maclink, memory, origin, remote, tickettext, websearch
 from . import runner as runner_mod
 from .config import (TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
@@ -241,10 +241,21 @@ def make_server(source: str) -> MCPServer:
         return False, ""
 
     @server.tool()
-    async def add_task(project: str, task: str, my_words: str, on_mac: bool = False, host: str = "", ctx: Context = None) -> str:
+    async def add_task(project: str, task: str, request: str, done_when: str, limits: str = "", assumptions: str = "",
+                       original_message: str = "", on_mac: bool = False, host: str = "", ctx: Context = None) -> str:
         """Put a NEW ticket on the project's own board, queued for Jarvis; a Claude Code
-        worker will do it. project: a known project name. task: short title. my_words: what
-        Sanjar actually said. Leave host empty and on_mac=False normally: projects route
+        worker will do it. The worker can't see this chat: you are the interpreter, so write what Sanjar means, never
+        paste what he typed. If you can't tell what he means, ask him one short question before filing.
+        project: a known project name. task: short title.
+        request: the main instruction, in your own clear words: what he wants and why, with what "it", "that" or
+        "the same" refers to in this chat spelled out (which screen, file, ticket, earlier decision).
+        done_when: what counts as done, something the worker can check. Only what follows from his request.
+        limits: the limits HE set (what not to touch, deadline, style); empty if he set none.
+        assumptions: anything you filled in that he didn't say; never put such a thing in the other fields and
+        never add wishes of your own. Empty if none.
+        original_message: his message exactly as he typed or said it (all of them if it took several), kept as a
+        small reference at the bottom. Leave passwords, keys and tokens out of every field.
+        Leave host empty and on_mac=False normally: projects route
         automatically to their configured server, and when a server is offline,
         unpinned server-project tickets automatically fall back to any other available server
         (or the Mac if no server is available) — never set on_mac=True just because
@@ -261,8 +272,12 @@ def make_server(source: str) -> MCPServer:
             _, target_host = _parse_host_arg(host, on_mac)
         except ValueError as e:
             return str(e)
+        if why := tickettext.problem(request, original_message, done_when):
+            return why
         o = origin.from_ctx(ctx)
-        t = await board.add_ticket(project, task, my_words, origin.label(o, source), host=target_host)
+        label = origin.label(o, source)
+        text = tickettext.new_ticket(request, label, limits, done_when, assumptions, original_message)
+        t = await board.add_ticket(project, task, text, label, host=target_host)
         origin.set(t.ref, o)              # its result goes back where he asked (the app chat or Telegram)
         host_note = f" for {board.host_label(target_host)}" if target_host else ""
         return (f"Added ticket {t.ref} to the {project} board and queued it{host_note}"
@@ -311,13 +326,17 @@ def make_server(source: str) -> MCPServer:
         return f"Queued {t.ref}{host_note}: {t.title}" + _followed(o, project)
 
     @server.tool()
-    async def add_to_ticket(project: str, ticket: str, my_words: str, context: str = "", ctx: Context = None) -> str:
+    async def add_to_ticket(project: str, ticket: str, request: str, limits: str = "", done_when: str = "",
+                            assumptions: str = "", original_message: str = "", ctx: Context = None) -> str:
         """Add what Sanjar says about a ticket that's already filed (a clarification, correction, more
         detail, "no, I mean...") to that ticket instead of filing a second one for the same thing.
-        ticket: its ref (e.g. the one add_task gave you) or words from its title. my_words: what he said.
-        context: your short note on what it changes, if his words alone aren't clear. Works in any state:
+        ticket: its ref (e.g. the one add_task gave you) or words from its title.
+        request: your clear instruction to the worker, who can't see this chat: what he wants changed or added and
+        what it replaces, never his message pasted. limits / done_when: only if this changes them. assumptions: what
+        you filled in that he didn't say. original_message: his message exactly as he typed or said it, for
+        reference. If you can't tell what he means, ask him one short question first. Works in any state:
         Queued -> the worker reads it when it starts; Working -> the running worker gets it as soon as its
-        current turn ends and carries on with it; Needs me / Done / Failed -> it's queued again with his words."""
+        current turn ends and carries on with it; Needs me / Done / Failed -> it's queued again with it."""
         from . import runner as r
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
@@ -327,9 +346,12 @@ def make_server(source: str) -> MCPServer:
         if len(found) != 1:
             return (f"{len(found)} tickets match {ticket!r}" +
                     ("".join(f"\n- {t.ref} {t.title}" for t in found[:10]) if found else ". Try other words or its ref."))
+        if why := tickettext.problem(request, original_message):
+            return why
         t = found[0]
         o = origin.from_ctx(ctx)
-        text = f"Sanjar added ({origin.label(o, source)}): {my_words}" + (f" (Context: {context})" if context else "")
+        text = tickettext.follow_up("added", request, origin.label(o, source), limits, done_when, assumptions,
+                                    original_message)
         await board.append_log(t.page_id, [text])
         origin.set(t.ref, o)
         if t.ref in hooks.runner.current or t.jarvis == "Working":   # Working: maybe a worker being adopted
@@ -340,8 +362,8 @@ def make_server(source: str) -> MCPServer:
         if t.jarvis in ("Needs me", "Done", "Failed"):
             if why := project_stopped(t.project):
                 return f"Added to {t.ref}, but {t.project} is stopped ({why}), so it isn't queued again."
-            await board.update(t, jarvis="Queued", note=f"queued again with Sanjar's addition: {my_words}"[:1900])
-            return f"Added to {t.ref} ({t.title}) and queued it again with his words" + _followed(o, t.project)
+            await board.update(t, jarvis="Queued", note=f"queued again with Sanjar's addition: {request}"[:1900])
+            return f"Added to {t.ref} ({t.title}) and queued it again with his addition" + _followed(o, t.project)
         return (f"Added to {t.ref} ({t.title}). It isn't with Jarvis (Status {t.status or '?'}); "
                 "queue_ticket it if he wants it worked on.")
 
@@ -577,7 +599,8 @@ def make_server(source: str) -> MCPServer:
     async def allow_push_to_main(ticket_ref: str, sanjar_words: str) -> str:
         """Let ONE ticket's worker push / merge to main (normally forbidden). Only when Sanjar
         himself clearly says so for that ticket, never on your own idea or a worker's request;
-        repeat it back first ("push to main for <ticket>, sir?"). sanjar_words: what he said.
+        repeat it back first ("push to main for <ticket>, sir?"). sanjar_words: his permission in
+        his exact words, copied and never rephrased (it's the proof he agreed).
         Lasts until that ticket is Done (7 days max). Queue or answer the ticket after this."""
         return await _grant_ticket(ticket_ref, grants.PUSH_MAIN, "push to main", "pushing to main", sanjar_words)
 
@@ -591,7 +614,8 @@ def make_server(source: str) -> MCPServer:
         """Let ONE ticket's worker deploy to production servers (normally forbidden unless the
         project already has deploy_allowed in projects.json). Only when Sanjar himself clearly says
         so for that ticket, never on your own idea or a worker's request; repeat it back first
-        ("deploy to production for <ticket>, sir?"). sanjar_words: what he said. Lasts until that
+        ("deploy to production for <ticket>, sir?"). sanjar_words: his permission in his exact words,
+        copied and never rephrased (it's the proof he agreed). Lasts until that
         ticket is Done (7 days max). Queue or answer the ticket after this."""
         return await _grant_ticket(
             ticket_ref, grants.DEPLOY, "deploy to production", "deploying to production", sanjar_words
@@ -603,14 +627,25 @@ def make_server(source: str) -> MCPServer:
         return _revoke_ticket(ticket_ref, grants.DEPLOY, "deploy to production")
 
     @server.tool()
-    async def answer_task(ticket_ref: str, answer: str, ctx: Context = None) -> str:
-        """Give Sanjar's answer to a ticket waiting in "Needs me"; it's queued again and the worker continues."""
+    async def answer_task(ticket_ref: str, answer: str, original_message: str = "", by_jarvis: bool = False,
+                          ctx: Context = None) -> str:
+        """Give Sanjar's answer to a ticket waiting in "Needs me"; it's queued again and the worker continues.
+        answer: his decision as a clear instruction the worker can act on without this chat: what was asked and what
+        he decided ("Use the blue logo on both screens", not "the second one"), nothing he didn't say.
+        original_message: his answer exactly as he typed or said it, for reference.
+        by_jarvis: True when you decided it yourself (his rules, memory, the docs), so it isn't shown as his word.
+        If he allows a push to main or a deploy, that needs allow_push_to_main / allow_deploy, not only this."""
         t = await board.find(ticket_ref)
         if not t:
             return f"No ticket {ticket_ref}"
-        await board.append_log(t.page_id, [f"Sanjar answered: {answer}"])
-        await board.update(t, jarvis="Queued", note=f"Sanjar's answer: {answer}")
-        origin.set(t.ref, origin.from_ctx(ctx))
+        if why := tickettext.problem(answer, original_message):
+            return why
+        o = origin.from_ctx(ctx)
+        who = "Jarvis, on his behalf" if by_jarvis else origin.label(o, source)
+        text = tickettext.follow_up("answered", answer, who, original_message=original_message)
+        await board.append_log(t.page_id, [text])
+        await board.update(t, jarvis="Queued", note=f"{'Jarvis' if by_jarvis else 'Sanjar'}'s answer: {answer}")
+        origin.set(t.ref, o)
         return f"{t.ref} is queued again with the answer: {t.title}"
 
     @server.tool()
@@ -1085,7 +1120,8 @@ def make_server(source: str) -> MCPServer:
         worker (fresh context) really runs/plays/tests it and writes concrete findings; repeat until the pass bar
         or max_rounds. Each side is its own board ticket chained after the other.
         action: "start", "status" or "stop".
-        project: board project name. goal: what to build (start). slug: loop id (default from goal; needed
+        project: board project name. goal: what to build (start), as your clear
+        interpretation of what he asked, not his message pasted. slug: loop id (default from goal; needed
         to pick one when a project has several loops). test_plan: how the Critic must run/play/test it
         (e.g. "open on two phones, play a full round"). max_rounds 1..10, min_rounds before PASS is allowed.
         host: optional machine for the tickets. dimensions: optional comma-separated rubric names.

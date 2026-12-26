@@ -344,15 +344,16 @@ async def with_jarvis(state: str) -> list[Ticket]:
     return await _each_board(_jarvis_is(state))
 
 
-async def add_ticket(project: str, title: str, my_words: str, source: str, queued: bool = True,
+async def add_ticket(project: str, title: str, text: str, source: str, queued: bool = True,
                      host: str = "") -> Ticket:
-    """A new ticket on the project's board, queued for Jarvis unless queued=False. host: the machine this one
+    """A new ticket on the project's board, queued for Jarvis unless queued=False. text: the whole ticket text
+    (core/tickettext.py writes it for a request from Sanjar). source: where he asked. host: the machine this one
     ticket must run on (boards on the Mac only; others take their project's host)."""
     if localboard.is_local(project):
-        return localboard.add_ticket(project, title, f"Sanjar's words ({source}): {my_words}", queued=queued,
+        return localboard.add_ticket(project, title, text, queued=queued,
                                      note=f"added from {source}", host=clean_host(host))
     if ghboard.is_gh(project):
-        return await ghboard.add_ticket(project, title, f"Sanjar's words ({source}): {my_words}", queued=queued)
+        return await ghboard.add_ticket(project, title, text, queued=queued)
     db = boards()[project]
     schema = await _schema(db)
     props = {schema["title"]: {"title": [{"text": {"content": title[:200]}}]},
@@ -361,8 +362,9 @@ async def add_ticket(project: str, title: str, my_words: str, source: str, queue
         props["Jarvis"] = {"select": {"name": "Queued"}}
     if todo := await _status_value(db, "todo"):
         props["Status"] = todo
-    body = [{"object": "block", "type": "paragraph",
-             "paragraph": {"rich_text": [{"text": {"content": f"Sanjar's words ({source}): {my_words}"[:1900]}}]}}]
+    chunks = [p[i:i + 1900] for p in text.split("\n\n") if p.strip() for i in range(0, len(p), 1900)]
+    body = [{"object": "block", "type": "paragraph", "paragraph": {"rich_text": [{"text": {"content": c}}]}}
+            for c in chunks[:100]]
     r = await _http.post("/pages", json={"parent": {"database_id": db}, "properties": props, "children": body})
     r.raise_for_status()
     return _remember(project, r.json())

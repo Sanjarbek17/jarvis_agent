@@ -179,7 +179,7 @@ def _tools_roundtrip(monkeypatch):
     assert "is stopped" in out and "n" in unqueued and config.project_stopped("Apartment Search").endswith("found a flat")
     assert stopped_svcs == ["Apartment Search"]
     assert "namangan:apt-svc" in out
-    out = str(asyncio.run(srv.call_tool("add_task", {"project": "Apartment Search", "task": "x", "my_words": "x"})))
+    out = str(asyncio.run(srv.call_tool("add_task", {"project": "Apartment Search", "task": "x", "request": "x", "done_when": "y"})))
     assert "resume_project" in out or "Unknown project" in out
     out = str(asyncio.run(srv.call_tool("resume_project", {"project": "Apartment Search"})))
     assert "active again" in out and config.project_stopped("Apartment Search") == ""

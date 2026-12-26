@@ -269,7 +269,7 @@ def test_tools_queue_ticket_and_add_task_support_explicit_host(monkeypatch, tmp_
         queue_fn = srv._tool_manager._tools["queue_ticket"].fn
 
         # add_task with host="andijon"
-        out = await add_fn(project="Theater", task="GPU check", my_words="run on andijon", host="andijon")
+        out = await add_fn(project="Theater", task="GPU check", request="Check the GPU works", done_when="its status is reported", host="andijon")
         assert "for andijon" in out
         ref = out.split("Added ticket ")[1].split(" ")[0]
         assert localboard.get(ref).host == "andijon"

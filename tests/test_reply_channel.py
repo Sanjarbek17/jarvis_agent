@@ -54,7 +54,7 @@ def test_app_brain_sends_its_chat_in_the_tool_header(tmp_path, monkeypatch):
 def test_tools_record_the_origin_over_real_http(monkeypatch):
     added = []
 
-    async def add_ticket(project, title, words, source, host=""):
+    async def add_ticket(project, title, text, source, host=""):
         added.append(source)
         return NS(ref="j-1")
 
@@ -91,7 +91,7 @@ def test_tools_record_the_origin_over_real_http(monkeypatch):
                 assert r.status_code == 200 and not r.json()["result"]["isError"], r.text
 
         try:
-            await call("add_task", {"project": "Jarvis", "task": "t", "my_words": "w"}, {"x-jarvis-origin": "app:c9"})
+            await call("add_task", {"project": "Jarvis", "task": "t", "request": "w", "done_when": "d"}, {"x-jarvis-origin": "app:c9"})
             await call("queue_ticket", {"project": "Jarvis", "ticket": "x"}, {})
         finally:
             server.should_exit = True
@@ -221,7 +221,7 @@ def test_antigravity_brain_exec_and_tools_attribution(tmp_path, monkeypatch):
     # Test tool call attribution during active origin
     added = []
 
-    async def fake_add_ticket(project, title, words, source, host=""):
+    async def fake_add_ticket(project, title, text, source, host=""):
         added.append(source)
         return NS(ref="ag-1")
 
@@ -231,7 +231,7 @@ def test_antigravity_brain_exec_and_tools_attribution(tmp_path, monkeypatch):
     async def call_tools():
         with origin.active(b.origin):
             server = tools.make_server("Telegram")
-            await server.call_tool("add_task", {"project": "Jarvis", "task": "Task from app", "my_words": "words"})
+            await server.call_tool("add_task", {"project": "Jarvis", "task": "Task from app", "request": "words", "done_when": "d"})
 
     asyncio.run(call_tools())
     assert added == ["the app"]
