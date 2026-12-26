@@ -424,6 +424,17 @@ def _workers() -> dict:
     return _load_json(WORKERS)
 
 
+async def _forget_worker(ref: str, w: dict | None) -> None:
+    """Drop a worker we won't follow any more. A worker on another node also has its own entry in that node's
+    remote_workers.json; only the runner knows it is no longer wanted, so it must say so there, or the entry
+    stays for ever (b51ccdf8 and 94bd0866 stayed for days)."""
+    _set_worker(ref, None)
+    host = str((w or {}).get("host") or NODE_NAME)
+    if host != NODE_NAME and host in (*_remote_hosts(), "mac"):
+        with contextlib.suppress(Exception):
+            await remote.cleanup_remote_worker(host, ref, remove_worktrees=True)
+
+
 def _set_worker(ref: str, entry: dict | None) -> None:
     """Remember (or forget) a live worker for adoption after a restart. Only bookkeeping: a failed write (disk
     full) is logged, never raised: it ended the following of a healthy worker on 18 Nov (ticket 9304deae)."""
@@ -1196,7 +1207,7 @@ class Runner:
             self._adopt(t, w)             # still running (or finished meanwhile): carry on with it
             return True
         if w is not None:
-            _set_worker(t.ref, None)
+            await _forget_worker(t.ref, w)
         n = counts.get(t.ref, 0) + 1
         if n <= MAX_REQUEUES:
             counts[t.ref] = n
@@ -1217,7 +1228,7 @@ class Runner:
             await self._recover_ticket(t, pending, counts, alive)
         REQUEUED.write_text(json.dumps(counts))
         for ref in set(alive) - {p_ref for p_ref in self._adopted}:
-            _set_worker(ref, None)           # its ticket isn't Working any more
+            await _forget_worker(ref, alive[ref])      # its ticket isn't Working any more
 
     async def _recover_orphans(self):
         """Periodically recover Working tickets across all projects whose worker vanished mid-run."""
