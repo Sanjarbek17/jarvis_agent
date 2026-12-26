@@ -949,7 +949,13 @@ async def auto_ensure_project(project: str) -> list[dict]:
             folder = (DEV / rel).resolve()
             if not folder.exists():
                 continue
-            root = git_root(folder) or folder
+            root = git_root(folder)
+            host = str(PROJECTS.get(project, {}).get("host") or "").strip().lower()
+            if root is None and host and host != NODE_NAME:
+                # a plain (non-git) copy of a project hosted on another node: git-init-ing it here makes an
+                # origin-less stub that diverges from the real checkout (satira effortless_english, ticket 6536eac9)
+                continue
+            root = root or folder
             if github_remote_url(root):
                 continue
             r = await asyncio.to_thread(ensure_private_github_repo, folder, project, "", "", True)

@@ -428,3 +428,18 @@ def test_ssh_run_quotes_args_with_spaces(monkeypatch):
         "'game/Echoes of the Valley'",
         "dev",
     ]
+
+
+def test_auto_ensure_project_does_not_git_init_non_git_copy_of_other_nodes_project(tmp_path, monkeypatch):
+    import asyncio
+
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    (folder / "a.txt").write_text("x")
+    monkeypatch.setattr(gitsync, "DEV", tmp_path)
+    monkeypatch.setattr(gitsync, "NODE_NAME", "satira")
+    monkeypatch.setattr(gitsync, "reload_projects", lambda: None)
+    monkeypatch.setattr(gitsync, "PROJECTS", {"P": {"folders": ["proj"], "host": "namangan"}})
+    monkeypatch.setattr(gitsync, "auto_enabled", lambda: True)
+    assert asyncio.run(gitsync.auto_ensure_project("P")) == []
+    assert not (folder / ".git").exists()
