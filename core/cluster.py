@@ -110,8 +110,60 @@ def take_restart_reason(path: Path | None = None) -> str:
     return text
 
 
+LAST_START = VAR / "last_started_commit"
+
+
+def changes_since_last_start(repo: Path | None = None, path: Path | None = None, limit: int = 3) -> list[str]:
+    """Plain titles of the work committed since the previous start (merges skipped, '(ticket xxxx)' cut), and
+    remember this start's commit. [] when unknown or nothing new."""
+    import re
+    import subprocess
+    from .config import HERE
+    repo, p = repo or HERE, path or LAST_START
+    try:
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              timeout=15).stdout.strip()
+        old = p.read_text().strip() if p.exists() else ""
+        if head:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(head)
+        if not head or not old or old == head:
+            return []
+        out = subprocess.run(["git", "-C", str(repo), "log", "--no-merges", "--format=%s", f"{old}..{head}"],
+                             capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    titles: list[str] = []
+    for line in out.splitlines():
+        t = re.sub(r"\s*\((?:ticket|tickets)\s+[0-9a-f, -]+\)\s*$", "", line.strip(), flags=re.I).strip()
+        if t and t not in titles:
+            titles.append(t)
+    if len(titles) > limit:
+        titles = titles[:limit] + [f"and {len(titles) - limit} more changes"]
+    return titles
+
+
+def _generic_reason(reason: str) -> bool:
+    r = reason.lower()
+    return "new code" in r and ("load" in r)
+
+
+def describe_restart(where: str, reason: str = "", changes: list[str] | None = None) -> str:
+    """One plain sentence: what was loaded or what happened, never a script name or a bare commit."""
+    changes = changes or []
+    if changes:
+        extra = "" if not reason or _generic_reason(reason) else f" ({reason})"
+        return f"{where} to load: " + "; ".join(changes) + extra + "."
+    if reason and _generic_reason(reason):
+        return f"{where} to load new code, but no new commit was found since the last start."
+    if reason:
+        return f"{where}: {reason}."
+    return (f"{where}: nothing was noted before it stopped and no code changed, so it was a crash, "
+            "a kill or a manual restart.")
+
+
 def startup_online_message(node: str, primary: str, recovered_from: str = "", standby_end: str = "",
-                           restart_reason: str = "") -> str | None:
+                           restart_reason: str = "", changes: list[str] | None = None) -> str | None:
     """Message for Sanjar when Jarvis comes up; routine standby failovers only log (ticket 62a81522)."""
     if not is_primary(node):
         log.info("failed over to %s (%s is offline%s%s)", node, primary,
@@ -119,7 +171,7 @@ def startup_online_message(node: str, primary: str, recovered_from: str = "", st
                  f", state synced from {recovered_from}" if recovered_from else "")
         return None
     where = f"Restarted on {node.capitalize()}"
-    why = f" {where}: {restart_reason}." if restart_reason else f" {where}: no reason noted (crash or manual restart)."
+    why = " " + describe_restart(where, restart_reason, changes)
     if recovered_from:
         return f"🟢 Jarvis is back online on {node.capitalize()} (state synced from {recovered_from.capitalize()}).{why}"
     return f"🟢 Jarvis is online.{why} Call me, message me, or /status."

@@ -1442,7 +1442,8 @@ async def main():
     me = await tg.get_me()
     log.info("Jarvis is up on %s as @%s", NODE_NAME, me.username)
     online_msg = cluster.startup_online_message(NODE_NAME, cluster.primary_node(), recovered_from, standby_end,
-                                                  cluster.take_restart_reason())
+                                                  cluster.take_restart_reason(),
+                                                  cluster.changes_since_last_start())
     if online_msg:
         await tg.send_message(OWNER_ID, online_msg, silent=True)
     if IS_MAC:
