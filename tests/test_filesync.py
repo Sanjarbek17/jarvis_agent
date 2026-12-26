@@ -195,3 +195,19 @@ def test_worker_files_put_skips_jarvis_repo_and_refuses_tree(tmp_path, monkeypat
     assert tree_res["ok"] is False
     assert (jarvis / "a.txt").read_text() == "hi\n"
     assert not (jarvis / "other.txt").exists()
+
+
+def test_mirror_tree_refuses_git_checkout(tmp_path):
+    """Ticket 163d8705: mirroring into a git checkout deleted ~9k tracked files and overwrote .gitignore."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "app.py").write_text("x")
+    dst = tmp_path / "dst"
+    (dst / ".git").mkdir(parents=True)
+    (dst / "tracked.py").write_text("keep")
+    (dst / ".gitignore").write_text("mine")
+    with pytest.raises(filesync.GitCheckoutError):
+        filesync.mirror_tree(dst, filesync.pack_tree(src))
+    assert (dst / "tracked.py").read_text() == "keep"
+    assert (dst / ".gitignore").read_text() == "mine"
+    assert not (dst / "app.py").exists()
