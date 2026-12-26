@@ -736,6 +736,14 @@ async def relay(report: str, photos: list[Path] = (), label: str = "", must: boo
         app_push(reply, app_chat, list(photos)[:10])
     elif reply and not is_silent(reply):
         await tgfmt.send(tg, OWNER_ID, tgfmt.md(reply), link_preview=False)
+        if not project_chat:
+            # a report nobody asked for (the stuck list...): the project it names owns the message. Several projects
+            # in one report fit no single chat, so those stay in Updates (ticket b87d15a0)
+            try:
+                named = appserver.projects_in(report)
+                project_chat = appserver.project_chat(named[0]) if len(named) == 1 else ""
+            except Exception:
+                log.exception("finding the chat of a report failed")
         app_push(reply, project_chat, list(photos)[:10])   # the app shows it too, in the project's chat
         if photos:
             await send_photos(list(photos)[:10], label)

@@ -626,6 +626,17 @@ def find_project(name: str) -> str:
     return next((p for p in (GENERAL, *PROJECTS) if p.lower() == wanted), "")
 
 
+def projects_in(text: str) -> list[str]:
+    """The projects a report is about (ticket b87d15a0): the "[Project]" tag a ticket report carries and the
+    "ref Project · title" rows of a list like the stuck one. Not any word match: "Jarvis" is also what reports say
+    about Jarvis itself."""
+    reload_projects()
+    found = re.findall(r"\[([^\]\n]+)\]", text or "") + re.findall(r"^\W*\S+ (.+?) · ", text or "", re.M) \
+        + re.findall(r"\A\W*([^:\n]{1,40}): ", text or "")
+    wanted = {f.strip().lower() for f in found}
+    return [n for n in PROJECTS if n.lower() in wanted]
+
+
 def move_chat(chat_id: str, project: str, when_created: bool = False) -> dict | None:
     """Put a chat in another project; its next message tells its Claude conversation (context_line).
     when_created: the project doesn't exist yet, so wait for it (finish_moves). None: can't be moved."""
@@ -994,6 +1005,9 @@ async def push_file(path, caption: str = "", chat_id: str = "") -> dict | None:
     """A file sent to Sanjar on Telegram also shows in the app and website, in chat_id or else in Updates."""
     path = Path(path)
     text = caption.strip() or f"File: {path.name}"
+    if not chat_id:       # a worker's file with a "Project: ..." caption belongs in that project's chat (ticket b87d15a0)
+        named = projects_in(text)
+        chat_id = project_chat(named[0]) if len(named) == 1 else ""
     if path.suffix.lower() in IMAGE_TYPES:
         return push(text, chat_id, [path])
     saved = await asyncio.to_thread(save_file, path)
