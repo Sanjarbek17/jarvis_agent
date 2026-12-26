@@ -725,6 +725,14 @@ def _entry_alive(w: dict | None) -> bool:
     return _remote_pid_alive(int(w.get("pid") or 0)) and not procid.reused(w)
 
 
+def _in_our_cgroup(pid: int) -> bool:
+    """True also when that can't be told: then a restart of this agent may take the process with it."""
+    try:
+        return Path(f"/proc/{pid}/cgroup").read_text() == Path("/proc/self/cgroup").read_text()
+    except OSError:
+        return True
+
+
 def _stop_pid_group(pid: int) -> bool:
     if pid <= 0 or not _remote_pid_alive(pid):
         return False
@@ -1274,8 +1282,11 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
                 start_new_session=True,
             )
 
-    def _any_remote_worker_alive() -> bool:
-        return any(_entry_alive(w) for w in _load_json_dict(REMOTE_WORKERS).values())
+    def _restart_would_hurt() -> bool:
+        """Jarvis runs here (its safe restart restarts this agent too), or a worker would die with us: one that isn't
+        in a systemd scope of its own (core/workerscope.py)."""
+        return runtime.is_jarvis_running() or any(
+            _entry_alive(w) and _in_our_cgroup(int(w["pid"])) for w in _load_json_dict(REMOTE_WORKERS).values())
 
     async def cluster_follow_dev(request: Request) -> JSONResponse:
         if not _auth_ok(request):
@@ -1299,7 +1310,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
                 p == "scripts/node_agent.py" or p.startswith("core/") or p == "jarvis.py"
                 for p in changed
             )
-            if need_restart and not runtime.is_jarvis_running() and not _any_remote_worker_alive():
+            if need_restart and not _restart_would_hurt():
                 restart_fn = runtime.restart_node_agent or _default_restart_node_agent
                 asyncio.get_running_loop().call_later(1.5, restart_fn)
                 restart_scheduled = True
@@ -1501,6 +1512,9 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
         bg_task.append(asyncio.create_task(_supervisor_bg(), name="failover-supervisor"))
+        bg_task.append(asyncio.create_task(codewatch.reload_when_new_code(
+            _restart_would_hurt, stop=runtime.restart_node_agent or _default_restart_node_agent,
+            runtime=(*codewatch.RUNTIME, "scripts/node_agent.py")), name="reload-new-code"))
         try:
             yield
         finally:
