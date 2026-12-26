@@ -303,3 +303,29 @@ def test_web_chat_view_reports_read_to_server():
     body = src.split("function reportRead(", 1)[1].split("async function loadMessages", 1)[0]
     assert "/read`" in body and 'method: "POST"' in body
     assert "reportRead(chat, msgs);" in src.split("async function loadMessages", 1)[1]
+
+
+def test_notifications_wait_wakes_on_read_mark(app, monkeypatch):
+    """Ticket 6191ed9d: the phone's waiting request returns as soon as any device marks a chat read."""
+    import threading
+    import time
+
+    monkeypatch.setattr(appserver, "NOTIFY_WAIT", 5.0)
+    chat = app.post("/api/chats", json={"project": "General", "title": "W"}, headers=AUTH).json()
+    first = app.get("/api/notifications/wait", headers=AUTH).json()
+    assert first["changed"] is False and first["rv"]
+    # nothing happens: it holds, then says unchanged
+    monkeypatch.setattr(appserver, "NOTIFY_WAIT", 0.5)
+    quiet = app.get("/api/notifications/wait", params={"rv": first["rv"]}, headers=AUTH).json()
+    assert quiet == {"rv": first["rv"], "changed": False}
+    # a read mark from the website wakes it well before the hold ends
+    monkeypatch.setattr(appserver, "NOTIFY_WAIT", 5.0)
+    threading.Timer(0.5, lambda: app.post(f"/api/chats/{chat['id']}/read", json={"ts": 9.0}, headers=AUTH)).start()
+    t0 = time.monotonic()
+    woke = app.get("/api/notifications/wait", params={"rv": first["rv"]}, headers=AUTH).json()
+    assert woke["changed"] is True and woke["rv"] != first["rv"]
+    assert time.monotonic() - t0 < 3
+
+
+def test_notifications_wait_needs_login(app):
+    assert app.get("/api/notifications/wait").status_code == 401

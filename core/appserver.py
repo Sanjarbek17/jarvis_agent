@@ -1435,6 +1435,35 @@ async def file_(req: Request):
                                                       "Content-Security-Policy": "sandbox"})
 
 
+NOTIFY_WAIT = 25.0     # seconds a phone's waiting request is held open (under the tunnel's 100 s limit)
+
+
+def _notify_signature() -> str:
+    """Changes whenever the phone has something new to hear: a push, an answer note, or a read mark from any device."""
+    parts = []
+    for path in (READS, REPLIES, _path(UPDATES)):
+        try:
+            st = path.stat()
+            parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            parts.append("-")
+    return "|".join(parts)
+
+
+async def notifications_wait(req: Request):
+    """GET /api/notifications/wait?rv=<last signature>: held open until something changes (ticket 6191ed9d), so the
+    phone hears about a read mark made on the website within a second instead of at its next 15-minute poll."""
+    if not _authorized(req):
+        return _deny(req)
+    rv = req.query_params.get("rv", "")
+    sig = _notify_signature()
+    deadline = time.monotonic() + NOTIFY_WAIT
+    while rv and sig == rv and time.monotonic() < deadline:
+        await asyncio.sleep(0.4)
+        sig = _notify_signature()
+    return JSONResponse({"rv": sig, "changed": bool(rv) and sig != rv})
+
+
 async def notifications(req: Request):
     if not _authorized(req):
         return _deny(req)
@@ -1705,6 +1734,7 @@ app = Starlette(routes=[
     Route("/api/images/{name}", image),
     Route("/api/uploads", upload, methods=["POST"]),
     Route("/api/files/{name}", file_),
+    Route("/api/notifications/wait", notifications_wait),
     Route("/api/notifications", notifications),
     Route("/api/board", board_view, methods=["GET", "POST"]),
     Route("/api/tickets/{ref}", ticket_view, methods=["GET", "POST"]),
