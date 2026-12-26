@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from core import ghboard, runner
 from core.board import Ticket
 
@@ -95,6 +97,81 @@ def test_worker_survives_a_jarvis_stop_and_is_adopted(monkeypatch, tmp_path):
     steps = [s for x in log["append"] for s in x if s.startswith("• ")]
     assert len(steps) == len(set(steps))           # steps from before the restart weren't pushed twice
     assert pushed_before > 0
+
+
+@pytest.mark.parametrize("host", ["local", "far"])
+def test_restart_while_a_finished_worker_is_wrapped_up_keeps_its_result(host, monkeypatch, tmp_path):
+    """Live on 26 Dec: f3ec4d17's worker was done, the restart came during the cleanup after it, and the whole
+    ticket ran again (ticket ce881bd7)."""
+    log = setup(monkeypatch, tmp_path)
+    entered = asyncio.Event()
+
+    async def hang(*a, **kw):
+        entered.set()
+        await asyncio.sleep(60)
+
+    async def notify(c, kind, text, photos):
+        log["told"].append(kind)
+
+    result = json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "all built"}) + "\n"
+    if host == "far":
+        node = {"r-1": result}              # the far node's log of the worker, until it is told to forget it
+
+        async def poll(h, ref, offset):
+            if ref not in node:
+                return {"ok": True, "known": False, "alive": False, "chunk": "", "next_offset": offset}
+            return {"ok": True, "known": True, "alive": False, "chunk": node[ref][offset:], "next_offset": len(node[ref]),
+                    "file_size": len(node[ref])}
+
+        async def cleanup(h, ref, remove_worktrees=True, pid=0):
+            node.pop(ref, None)
+            return {"ok": True, "kept": []}
+
+        async def nothing(*a, **kw):
+            return []
+
+        monkeypatch.setattr(runner, "_remote_hosts", lambda: ("far",))
+        monkeypatch.setattr(runner.remote, "poll_remote_worker", poll)
+        monkeypatch.setattr(runner.remote, "cleanup_remote_worker", cleanup)
+        monkeypatch.setattr(runner.remote, "sync_from_remote", hang)
+        monkeypatch.setattr(runner.remote, "sync_hosted_dns", nothing)
+        f = tmp_path / "Yugur-r-1.jsonl"
+        f.write_text("")
+        entry = {"pid": 7, "project": "Yugur", "log": str(f), "host": "far", "engine": "claude"}
+        runner._set_worker("r-1", entry)
+    else:
+        entry = None
+        monkeypatch.setattr(runner, "close_chrome_of", hang)
+
+    async def first_jarvis():
+        task = asyncio.create_task(runner.Runner(notify)._work(card(), adopt=entry))
+        await asyncio.wait_for(entered.wait(), 15)
+        task.cancel()                       # the restart, in the middle of the wrap-up
+        with __import__("contextlib").suppress(asyncio.CancelledError):
+            await task
+
+    asyncio.run(first_jarvis())
+    assert log["told"] == [] and "r-1" in runner._workers()
+
+    async def with_jarvis(state):
+        return [card("Working")] if state == "Working" else []
+
+    async def done(*a, **kw):
+        return []
+
+    monkeypatch.setattr(runner.board, "with_jarvis", with_jarvis)
+    monkeypatch.setattr(runner.remote, "sync_from_remote", done)
+    monkeypatch.setattr(runner, "close_chrome_of", done)
+
+    async def second_jarvis():
+        r = runner.Runner(notify)
+        await r._recover()
+        await asyncio.wait_for(r.running["r-1"], 20)
+
+    asyncio.run(second_jarvis())
+    assert log["told"] == ["done"] and log["update"][-1]["jarvis"] == "Done"
+    assert not any("queued again" in (u.get("note") or "") for u in log["update"])
+    assert runner._workers() == {}
 
 
 def test_a_dead_worker_without_a_result_is_requeued_as_before(monkeypatch, tmp_path):
