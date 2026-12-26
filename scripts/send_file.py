@@ -41,7 +41,13 @@ async def direct(path: Path, caption: str):
 def main(path: Path, caption: str):
     if not path.is_file():
         sys.exit(f"No such file: {path}")
-    if outbox.jarvis_running() or relay.target():     # the node running Jarvis sends it (ticket 757ea014)
+    if not outbox.jarvis_running() and relay.configured() and not relay.runs_jarvis_here() and not relay.target_retrying():
+        # Root cause of ticket 7c8f49c4: when asking the nodes failed once, this fell through to direct(), which opens
+        # this node's own (never logged-in) session and says "isn't logged in". On a cluster node Jarvis's Telegram
+        # lives only on the node running it, so say what really happened instead of trying a session that can't work.
+        sys.exit("Couldn't reach the node running Jarvis (all node agents were asked, 4 times). "
+                 "Try again in a minute; the file was NOT sent.")
+    if outbox.jarvis_running() or relay.target_retrying():     # the node running Jarvis sends it (ticket 757ea014)
         # big files take a while to upload: allow about a minute per 20 MB, at least 2 minutes
         r = outbox.send(file=path, caption=caption, document=True, app=True,
                         chat=os.environ.get("JARVIS_APP_CHAT", ""),   # the chat this was asked from

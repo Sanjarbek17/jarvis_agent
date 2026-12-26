@@ -110,6 +110,24 @@ def _request(url: str, token: str, data: dict | None = None, timeout: float = 8)
 _cache = {"at": 0.0, "url": ""}
 
 
+def configured() -> bool:
+    """This node is part of the cluster (has the token) and isn't told to skip relaying."""
+    env = _env()
+    return bool(env.get("JARVIS_CLUSTER_TOKEN", "").strip()) and not env.get(NO_RELAY)
+
+
+def target_retrying(tries: int = 4, pause: float = 5) -> str:
+    """target(), asked again a few times: one node agent restarting (they reload new code by themselves) or a
+    slow Cloudflare answer must not look like "no node runs Jarvis" (ticket 7c8f49c4)."""
+    for i in range(max(1, tries)):
+        if url := target():
+            return url
+        if runs_jarvis_here() or not configured() or i == tries - 1:
+            break
+        time.sleep(pause)
+    return ""
+
+
 def target() -> str:
     """The node agent URL of the server running Jarvis when that isn't this node; "" = do it here (this node runs
     Jarvis, or no server does, e.g. the Mac runs it and can't be reached: then the old local way is all there is)."""
@@ -132,7 +150,8 @@ def target() -> str:
                 break
         except Exception:
             continue
-    _cache.update(at=time.monotonic(), url=found)
+    if found:                                   # a miss is never remembered: it may be a node agent mid-restart
+        _cache.update(at=time.monotonic(), url=found)
     return found
 
 

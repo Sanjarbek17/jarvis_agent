@@ -40,7 +40,7 @@ async def direct(to: int | str, text: str):
 def send_message(to: int | str, text: str):
     if not text.strip():
         sys.exit("Empty message text.")
-    if outbox.jarvis_running() or relay.target():
+    if outbox.jarvis_running() or relay.target_retrying():
         r = outbox.send(text=text, to=to, wait=60)
         if not r.get("ok"):
             sys.exit(f"Jarvis couldn't send it: {r.get('error')}")

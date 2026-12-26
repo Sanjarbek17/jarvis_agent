@@ -188,7 +188,7 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
         log.info("outbox send suppressed: %s is stopped (%s)", proj, why)
         return {"ok": True, "suppressed": True, "project": proj, "reason": why}
     from . import relay
-    if url := relay.target():          # this node doesn't run Jarvis (e.g. the Mac as a standby): the one that does sends it
+    if url := relay.target_retrying():          # this node doesn't run Jarvis (e.g. the Mac as a standby): the one that does sends it
         return _send_there(url, note, wait)
     return wait_done(drop(note), wait)
 

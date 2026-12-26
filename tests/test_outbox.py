@@ -268,3 +268,23 @@ def test_outbox_relay_preserves_multi_file_album_order(tmp_path, monkeypatch):
     assert len(relayed_note["files"]) == 2
     assert Path(relayed_note["files"][0]).read_bytes() == b"first"
     assert Path(relayed_note["files"][1]).read_bytes() == b"second"
+
+
+def test_target_retrying_survives_one_failed_lookup(monkeypatch):
+    """Ticket 7c8f49c4: one failed lookup of the node running Jarvis must not read as "nobody runs it"."""
+    from core import relay
+    answers = iter(["", "", "https://node-x"])
+    monkeypatch.setattr(relay, "target", lambda: next(answers))
+    monkeypatch.setattr(relay, "runs_jarvis_here", lambda: False)
+    monkeypatch.setattr(relay, "configured", lambda: True)
+    monkeypatch.setattr(relay.time, "sleep", lambda s: None)
+    assert relay.target_retrying(tries=4) == "https://node-x"
+
+
+def test_target_retrying_gives_up_when_not_clustered(monkeypatch):
+    from core import relay
+    calls = []
+    monkeypatch.setattr(relay, "target", lambda: calls.append(1) or "")
+    monkeypatch.setattr(relay, "runs_jarvis_here", lambda: False)
+    monkeypatch.setattr(relay, "configured", lambda: False)
+    assert relay.target_retrying() == "" and len(calls) == 1
