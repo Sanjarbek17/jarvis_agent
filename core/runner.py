@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope
+from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -1737,6 +1737,9 @@ class Runner:
                       else max(0.0, time.time() - active) if active
                       else max(0.0, time.time() - self.started.get(ref, time.time())))
             workers.append({"project": card.project, "ref": ref, "title": card.title, "url": card.url,
+                            "plain_title": workerview.plain_title(card.title, card.project),
+                            "stage": workerview.loop_stage(card.title),
+                            "plain_step": workerview.plain_step(step),
                             "host": self.hosts.get(ref, NODE_NAME),
                             "engine": info.get("engine", ""),
                             "model": info.get("model", ""),
