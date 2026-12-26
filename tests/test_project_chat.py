@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from core import appserver, origin, tools
+from core import appserver, localboard, origin, reports, tools
 
 
 @pytest.fixture
@@ -87,7 +87,7 @@ def run_notify(monkeypatch, asked: str, record: bool = True):
     async def no_photos(*a):
         pass
 
-    g = _jarvis({"relay", "notify"}, chat=NS(reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
+    g = _jarvis({"relay", "notify", "relay_durably"}, reports=reports, localboard=localboard, chat=NS(reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
                 appserver=appserver, origin=origin, call=None, runner=NS(from_sanjar=lambda r: False),
                 tgfmt=NS(send=send, md=lambda t: t), app_push=lambda t, c="", ph=(): app.append(c),
                 send_photos=no_photos, log=logging.getLogger(), asyncio=asyncio, Path=__import__("pathlib").Path, Ticket=object)
