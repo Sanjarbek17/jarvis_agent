@@ -1,6 +1,6 @@
 """Jarvis's own web search and page fetch. Runs in the Jarvis process (the server), never on the Mac.
 
-search(): Bing's HTML results page, parsed (no API key). fetch(): downloads a page and returns its text.
+search(): keyed Brave API if set, else DuckDuckGo fetched through ssh from hetzner-small (this server's Uzbek address is blocked by the engines), then direct Bing/DDG/Mojeek. fetch(): downloads a page and returns its text.
 fetch refuses addresses on private networks so the brain can't be pointed at the server's own services.
 """
 import asyncio
@@ -9,6 +9,7 @@ import html
 import ipaddress
 import os
 import re
+import shlex
 import socket
 from urllib.parse import parse_qs, quote_plus, urlparse
 
@@ -117,8 +118,37 @@ async def _html_engine(c: httpx.AsyncClient, url: str, parser, **kw) -> list[dic
     return parser(r.text)
 
 
+SEARCH_HOST = os.environ.get("JARVIS_SEARCH_SSH_HOST", "hetzner-small")
+
+
+async def _via_host(url: str, params: dict | None = None) -> tuple[int, str]:
+    """GET a page by running curl on SEARCH_HOST over ssh (a non-Uzbek address the engines don't block).
+    Nothing is installed or left running there; nothing listens, so it is not reachable from outside."""
+    if not SEARCH_HOST:
+        return 0, ""
+    cmd = ["curl", "-s", "-4", "-m", "20", "-A", UA, "-H", "Accept-Language: en-US,en;q=0.9",
+           "-w", "\n%{http_code}", "-G", url]
+    for k, v in (params or {}).items():
+        cmd += ["--data-urlencode", f"{k}={v}"]
+    proc = await asyncio.create_subprocess_exec(
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", SEARCH_HOST, shlex.join(cmd),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 35)
+    except asyncio.TimeoutError:
+        proc.kill()
+        raise
+    body, _, code = out.decode("utf-8", "replace").rpartition("\n")
+    return (int(code) if code.strip().isdigit() else 0), body
+
+
+async def _ddg_via_host(query: str, limit: int) -> list[dict]:
+    code, body = await _via_host("https://html.duckduckgo.com/html/", {"q": query})
+    return parse_ddg(body, limit) if code == 200 else []
+
+
 async def search(query: str, limit: int = 8) -> str:
-    """Try a keyed API if configured, then Bing, DuckDuckGo and Mojeek. An engine only counts when its
+    """Try a keyed API if configured, then DuckDuckGo fetched from SEARCH_HOST (non-Uzbek address), then Bing, DuckDuckGo and Mojeek. An engine only counts when its
     results actually relate to the query, so a distrusted request falls through to the next engine
     instead of ending as "No results." or a page of unrelated homepages."""
     query = query.strip()
@@ -127,6 +157,7 @@ async def search(query: str, limit: int = 8) -> str:
     q = quote_plus(query)
     engines = [
         ("Brave API", lambda c: _brave_api(c, query, limit)),
+        (f"DuckDuckGo via {SEARCH_HOST}", lambda c: _ddg_via_host(query, limit)),
         ("Bing", lambda c: _html_engine(c, f"https://www.bing.com/search?q={q}&setlang=en", lambda t: parse_results(t, limit))),
         ("DuckDuckGo", lambda c: _html_engine(c, "https://html.duckduckgo.com/html/", lambda t: parse_ddg(t, limit),
                                               params={"q": query})),
