@@ -154,7 +154,7 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
          delete_key: str = "", document: bool = False, whoami: bool = False, accept_login: bytes = b"",
          wait: float = 120, app: bool = False, chat: str = "", announce: dict | None = None,
          spambot: bool = False, to: int | str = 0, project: str = "", kind: str = "",
-         flat: dict | None = None, files: list[str | Path] | tuple[str | Path, ...] = ()) -> dict:
+         flat: dict | None = None, ticket: str = "", files: list[str | Path] | tuple[str | Path, ...] = ()) -> dict:
     """Queue a message for Jarvis to send to Sanjar (or another recipient) and wait for the result.
     to: recipient (user ID, chat ID, or username); defaults to 0 (sends to Sanjar/owner_id).
     key: name this message; a later message with the same key replaces it (old one deleted).
@@ -183,6 +183,8 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
         note["kind"] = kind
     if flat:
         note["flat"] = flat
+    if ticket:
+        note["ticket"] = ticket
     if suppressed := suppressed_for_stopped_project(note):
         proj, why = suppressed
         log.info("outbox send suppressed: %s is stopped (%s)", proj, why)
@@ -357,6 +359,12 @@ async def run(tg, owner_id: int, on_file=None) -> None:
                                 elif m is not None:
                                     sent_msgs.append(m)
                             msg = sent_msgs or None
+                    if note.get("ticket"):       # the finish report must not repeat these (ticket 6a72603f)
+                        try:
+                            from . import reports
+                            reports.note_files(note["ticket"], note.get("chat") or "")
+                        except Exception:
+                            log.exception("noting the files of %s failed", note["ticket"])
                     if note.get("app") and on_file:
                         for mf in media_files:
                             try:

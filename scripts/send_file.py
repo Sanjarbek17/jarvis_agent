@@ -51,6 +51,7 @@ def main(path: Path, caption: str):
         # big files take a while to upload: allow about a minute per 20 MB, at least 2 minutes
         r = outbox.send(file=path, caption=caption, document=True, app=True,
                         chat=os.environ.get("JARVIS_APP_CHAT", ""),   # the chat this was asked from
+                        ticket=os.environ.get("JARVIS_OWNER", ""),
                         wait=max(120, path.stat().st_size / 20e6 * 60))
         if not r.get("ok"):
             sys.exit(f"Jarvis couldn't send it: {r.get('error')}")

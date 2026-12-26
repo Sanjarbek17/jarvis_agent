@@ -53,3 +53,46 @@ def pending() -> list[tuple[str, dict]]:
         except (OSError, json.JSONDecodeError):
             p.unlink(missing_ok=True)
     return out
+
+
+# --- files a ticket's worker already sent (ticket 6a72603f) ------------------------------------------------------
+# Root cause: the worker's pictures went out through the outbox and the finish report went out separately through
+# the brain, and nothing linked the two, so after he saw the pictures and answered "ok good" the report still
+# described them and asked the same question again.
+FILES = VAR / "state" / "ticket_files.json"      # ref -> {"at": ts, "chat": app chat the files went to}
+KEEP = 30 * 86400
+
+
+def _files_load() -> dict:
+    try:
+        return json.loads(FILES.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def note_files(ref: str, chat: str = "") -> None:
+    """A worker's files for ticket `ref` reached Sanjar (first time wins: the question was asked then)."""
+    if not ref:
+        return
+    import time
+    now = time.time()
+    data = {k: v for k, v in _files_load().items() if now - v.get("at", 0) < KEEP}
+    data.setdefault(ref, {"at": now, "chat": chat})
+    FILES.parent.mkdir(parents=True, exist_ok=True)
+    FILES.write_text(json.dumps(data))
+
+
+def files_sent(ref: str) -> dict:
+    return _files_load().get(ref, {})
+
+
+def files_answered(ref: str, chat_messages=None) -> bool:
+    """He wrote in the chat the files went to after they arrived."""
+    info = files_sent(ref)
+    if not info:
+        return False
+    if chat_messages is None:
+        from . import appserver
+        chat = appserver.load_chat(info.get("chat", "")) if info.get("chat") else None
+        chat_messages = (chat or {}).get("messages", [])
+    return any(m.get("role") == "me" and float(m.get("ts") or 0) > info["at"] for m in chat_messages)

@@ -778,6 +778,14 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
     except Exception:
         log.exception("finding %s's chat failed", card.project)
         where = asked
+    text = text.strip()
+    if kind == "done" and not must and reports.files_sent(card.ref):
+        # his files from this ticket already reached him (ticket 6a72603f): one result, one announcement
+        if reports.files_answered(card.ref):
+            log.info("%s: finish report kept back, he already got its files and answered", card.ref)
+            return
+        text += ("\n(NOTE: this ticket's worker already sent him its files with their question: do NOT describe "
+                 "them or ask again; reply NO_REPLY unless this adds something new that matters.)")
     args = dict(report=f"Ticket {card.ref} [{card.project}] \"{card.title}\" is {kind.replace('_', ' ')}.\n{text}",
                 label=f"{card.title[:60]}", must=must, app_chat=where if asked else "", project_chat="" if asked else where)
     asyncio.create_task(relay_durably(card.ref, args, photos))
