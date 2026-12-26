@@ -666,6 +666,8 @@ def project_chat(project: str, prefer: str = "") -> str:
     asked = load_chat(prefer) if prefer and prefer != UPDATES else None
     if asked and asked["project"] != GENERAL:
         return prefer
+    if name == "Jarvis" and not asked:
+        return ""        # Jarvis's own news (restarts...) belongs to no conversation: Updates (ticket 831d73c8)
     latest = chats_of(name)
     return latest[0]["id"] if latest else new_chat(name, f"{name} updates")["id"]
 
@@ -676,6 +678,8 @@ def follow_ticket(chat_id: str, project: str) -> str:
     chat = load_chat(chat_id)
     name = find_project(project)
     if not chat or chat_id == UPDATES or not name or name == GENERAL:
+        return ""
+    if chat.get("move_to"):      # waiting for a project it asked to create: the setup ticket sits on another board
         return ""
     filed = set(chat.get("ticket_projects", [])) | {name}
     chat["ticket_projects"] = sorted(filed)
