@@ -7,6 +7,7 @@ import asyncio
 import base64
 import html
 import ipaddress
+import os
 import re
 import socket
 from urllib.parse import parse_qs, quote_plus, urlparse
@@ -50,19 +51,107 @@ def parse_results(page: str, limit: int = 8) -> list[dict]:
     return out
 
 
+_STOP = {"the", "a", "an", "of", "to", "in", "for", "and", "or", "best", "how", "what", "is", "on", "with"}
+_PAGE_HEADERS = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"}
+
+
+def parse_ddg(page: str, limit: int = 8) -> list[dict]:
+    """DuckDuckGo's html.duckduckgo.com results (links are wrapped as /l/?uddg=<url>)."""
+    out = []
+    for blk in page.split('class="result__a"')[1:]:
+        m = re.search(r'href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S)
+        if not m:
+            continue
+        href = html.unescape(m.group(1))
+        real = (parse_qs(urlparse(href).query).get("uddg") or [href])[0]
+        sn = re.search(r'class="result__snippet"[^>]*>(.*?)</(?:a|td|div)>', blk, re.S)
+        out.append({"title": _clean(m.group(2)), "url": real, "snippet": _clean(sn.group(1)) if sn else ""})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def parse_mojeek(page: str, limit: int = 8) -> list[dict]:
+    out = []
+    for blk in page.split('<li class="r')[1:]:
+        m = re.search(r'<a[^>]*class="title"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S) or \
+            re.search(r'<a[^>]*href="([^"]+)"[^>]*class="title"[^>]*>(.*?)</a>', blk, re.S)
+        if not m:
+            continue
+        sn = re.search(r'<p class="s">(.*?)</p>', blk, re.S)
+        out.append({"title": _clean(m.group(2)), "url": html.unescape(m.group(1)), "snippet": _clean(sn.group(1)) if sn else ""})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def relevant(query: str, results: list[dict]) -> bool:
+    """Bing answers requests it distrusts (datacenter / odd regions) with an empty page or with unrelated
+    stock results (homepages, a local weather page). Real results mention the query's words somewhere."""
+    words = {w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2 and w not in _STOP}
+    if not words:
+        return bool(results)
+    hit = 0
+    for r in results:
+        text = f"{r['title']} {r['snippet']} {r['url']}".lower()
+        if sum(w in text for w in words) >= min(2, len(words)):
+            hit += 1
+    return hit >= max(1, len(results) // 3)
+
+
+async def _brave_api(c: httpx.AsyncClient, query: str, limit: int) -> list[dict]:
+    key = os.environ.get("BRAVE_API_KEY", "")
+    if not key:
+        return []
+    r = await c.get("https://api.search.brave.com/res/v1/web/search", params={"q": query, "count": limit},
+                    headers={"X-Subscription-Token": key, "Accept": "application/json"})
+    r.raise_for_status()
+    return [{"title": _clean(x.get("title", "")), "url": x.get("url", ""), "snippet": _clean(x.get("description", ""))}
+            for x in (r.json().get("web") or {}).get("results", [])[:limit]]
+
+
+async def _html_engine(c: httpx.AsyncClient, url: str, parser, **kw) -> list[dict]:
+    r = await c.get(url, **kw)
+    if r.status_code != 200:   # DuckDuckGo answers 202 + a bot-check page
+        return []
+    return parser(r.text)
+
+
 async def search(query: str, limit: int = 8) -> str:
+    """Try a keyed API if configured, then Bing, DuckDuckGo and Mojeek. An engine only counts when its
+    results actually relate to the query, so a distrusted request falls through to the next engine
+    instead of ending as "No results." or a page of unrelated homepages."""
     query = query.strip()
     if not query:
         return "Nothing to search for."
-    try:
-        async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": UA}) as c:
-            r = await c.get(f"https://www.bing.com/search?q={quote_plus(query)}&setlang=en")
-            r.raise_for_status()
-    except Exception as e:
-        return f"Web search failed: {e}"
-    results = parse_results(r.text, limit)
-    if not results:
-        return "No results."
+    q = quote_plus(query)
+    engines = [
+        ("Brave API", lambda c: _brave_api(c, query, limit)),
+        ("Bing", lambda c: _html_engine(c, f"https://www.bing.com/search?q={q}&setlang=en", lambda t: parse_results(t, limit))),
+        ("DuckDuckGo", lambda c: _html_engine(c, "https://html.duckduckgo.com/html/", lambda t: parse_ddg(t, limit),
+                                              params={"q": query})),
+        ("Mojeek", lambda c: _html_engine(c, f"https://www.mojeek.com/search?q={q}", lambda t: parse_mojeek(t, limit))),
+    ]
+    tried = []
+    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers=_PAGE_HEADERS) as c:
+        for name, run in engines:
+            try:
+                results = await run(c)
+            except Exception as e:
+                if name != "Brave API":
+                    tried.append(f"{name}: {type(e).__name__}")
+                continue
+            if name == "Brave API" and results:
+                return _format(results)
+            if results and relevant(query, results):
+                return _format(results)
+            if name != "Brave API":
+                tried.append(f"{name}: {'unrelated results' if results else 'nothing'}")
+    return ("Web search is unavailable from this server right now (" + "; ".join(tried) + "). That does NOT mean "
+            "nothing exists; the search engines refuse this server's address. Tell Sanjar plainly instead of guessing.")
+
+
+def _format(results: list[dict]) -> str:
     return "\n\n".join(f"{i}. {x['title']}\n{x['url']}\n{x['snippet']}" for i, x in enumerate(results, 1))
 
 

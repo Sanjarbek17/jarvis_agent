@@ -25,3 +25,33 @@ def test_tools_registered():
     from core.tools import make_server
     names = {t.name for t in asyncio.run(make_server("Chat").list_tools())}
     assert {"web_search", "web_fetch"} <= names
+
+
+def test_relevant_rejects_stock_results():
+    junk = [{"title": "ChatGPT", "url": "https://chatgpt.com/", "snippet": "Continue with Google"},
+            {"title": "OpenAI", "url": "https://openai.com/", "snippet": "Research"}]
+    assert not websearch.relevant("best open source image to video model", junk)
+    ok = [{"title": "Wan 2.1: open source image to video model", "url": "https://x.org/wan", "snippet": ""}]
+    assert websearch.relevant("best open source image to video model", ok)
+
+
+def test_parse_ddg():
+    page = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpython.org%2F&amp;rut=1">'
+            'Python <b>tutorial</b></a><a class="result__snippet" href="x">Learn it</a>')
+    assert websearch.parse_ddg(page) == [{"title": "Python tutorial", "url": "https://python.org/", "snippet": "Learn it"}]
+
+
+def test_search_falls_through_and_reports_block(monkeypatch):
+    class R:
+        status_code = 200
+        text = '<li class="b_no">no results</li>'
+    class C:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def get(self, *a, **k):
+            r = R(); r.status_code = 202 if "duckduckgo" in a[0] else 200; return r
+    monkeypatch.setattr(websearch.httpx, "AsyncClient", C)
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    out = asyncio.run(websearch.search("best open source image to video model"))
+    assert "unavailable" in out and "Bing: nothing" in out and out != "No results."
