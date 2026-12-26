@@ -55,8 +55,12 @@ def _node_url(host: str) -> str:
 async def _ssh_rpc(host: str, method: str, path: str, payload: dict | None = None, timeout: float = 30.0) -> dict:
     ssh_host = node_ssh_host(host)
     cmd_remote = f"cd {REMOTE_JARVIS_DIR} && .venv/bin/python scripts/node_agent.py --rpc {shlex.quote(method)} {shlex.quote(path)}"
+    # Our own node: run the agent here. SSHing to ourselves needs our own host key in known_hosts, which
+    # nobody ever adds, so it failed with "Host key verification failed" (ticket 261d680e).
+    argv = (("bash", "-c", cmd_remote.replace(REMOTE_JARVIS_DIR, shlex.quote(str(config.HERE)), 1))
+            if host.strip().lower() == config.NODE_NAME and not under_tests() else ("ssh", *_SSH_OPTS, ssh_host, cmd_remote))
     proc = await asyncio.create_subprocess_exec(
-        "ssh", *_SSH_OPTS, ssh_host, cmd_remote,
+        *argv,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
