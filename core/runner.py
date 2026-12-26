@@ -188,6 +188,22 @@ _BLOCKED = re.compile(
     r"|(can'?t|cannot) (continue|proceed|go on) (until|without)", re.I)
 
 
+# a "NEEDS ME:" line whose text says nothing is needed ("NEEDS ME: nothing", "none - all done"): not a question
+_NOTHING_NEEDED = re.compile(
+    r"^\W*((nothing|none|n/?a)\W*($|[-–—:,.]\s*\w[^?]*$)|no(thing)?\b[^.\n]{0,30}\b(needed|required|waiting|pending)"
+    r"|nothing (is |else )?(is )?(needed|required|waiting|pending|to (decide|do|approve|answer))"
+    r"|no (decision|action|answer|input|approval|question)s? (is |are )?(needed|required|pending))", re.I)
+
+
+def needs_me_question(last_line: str) -> str:
+    """The question of a final `NEEDS ME: ...` line; empty when the line only says nothing is needed
+    (ticket c0693d28: a finished ticket went to Needs me with "Nothing is waiting on Sanjar")."""
+    q = last_line.split(":", 1)[1].strip() if ":" in last_line else ""
+    if not q or _NOTHING_NEEDED.search(q) or re.search(r"\bnothing\b[^?\n]{0,40}\b(waiting|needed|pending)\b", q, re.I) and "?" not in q:
+        return ""
+    return q
+
+
 def blocked_question(result: str) -> str:
     """If a finished worker's last lines say it's waiting on Sanjar but it didn't use NEEDS ME,
     return a question for him built from those lines; empty string if it isn't blocked."""
@@ -2430,7 +2446,7 @@ class Runner:
         question = ""
         lines = result.strip().splitlines()
         if lines and lines[-1].strip().upper().startswith(NEEDS_ME):
-            question = lines[-1].split(":", 1)[1].strip()
+            question = needs_me_question(lines[-1])
         elif not is_error:
             question = blocked_question(result)   # safety net: it waits on Sanjar but didn't say so
         status, kind = ("Needs me", "needs_me") if question else ("Failed", "failed") if is_error else ("Done", "done")
