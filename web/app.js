@@ -336,6 +336,13 @@ function activeStatusSummary(w) {
   return [model, acct].filter(Boolean).join(" · ");
 }
 
+// Where the project list is scrolled to. Kept here, not read off the list, because the list is rebuilt on
+// every route change and on phones it is hidden (reads 0) while a project's chats are on screen.
+let sideScroll = 0;
+document.addEventListener("scroll", e => {
+  if (e.target?.matches?.("#side .list")) sideScroll = e.target.scrollTop;
+}, true);
+
 function renderSide() {
   const side = document.getElementById("side");
   if (!side) return;
@@ -371,6 +378,9 @@ function renderSide() {
       }, avatar(p.name), h("span", { class: "grow" }, h("div", { class: "name", text: p.name }),
         h("div", { class: "about", text: p.about }))))),
     h("footer", { class: "foot" }, h("button", { text: "Log out", onclick: logout })));
+  // a rebuilt list starts at the top: put the remembered scroll back (ticket 7fe0ad32)
+  const fresh = side.querySelector(".list");
+  if (fresh && sideScroll) fresh.scrollTop = sideScroll;
   document.title = unread ? `(${unread}) Jarvis` : "Jarvis";
 }
 
@@ -2552,13 +2562,7 @@ async function pollWorkers() {
   }
 }
 
-function renderSideKeepingScroll() {
-  const list = document.querySelector("#side .list");
-  const top = list?.scrollTop || 0;
-  renderSide();
-  const fresh = document.querySelector("#side .list");
-  if (fresh) fresh.scrollTop = top;
-}
+const renderSideKeepingScroll = renderSide;
 
 // --- what Jarvis wrote on its own ------------------------------------------------------------
 
