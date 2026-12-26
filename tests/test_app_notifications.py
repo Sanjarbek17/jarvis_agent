@@ -31,7 +31,7 @@ def test_push_lands_in_updates_chat_and_feed(tmp_path, monkeypatch, sign_in):
 
     # the updates chat shows up under General like any other chat
     chats = client.get("/api/chats?project=General", headers=auth).json()
-    assert chats[0]["id"] == appserver.UPDATES and chats[0]["title"] == "Updates from Jarvis"
+    assert chats[0]["id"] == appserver.UPDATES and chats[0]["title"] == "Notifications"
 
 
 def test_push_keeps_only_recent(tmp_path, monkeypatch, sign_in):

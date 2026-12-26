@@ -353,7 +353,7 @@ function renderSide() {
     h("nav", { class: "list", "aria-label": "Jarvis" },
       h("a", { class: `row ${here === updates ? "on" : ""}`, href: updates },
         avatar("Updates"),
-        h("span", { class: "grow" }, h("div", { class: "name", text: "Updates from Jarvis" }),
+        h("span", { class: "grow" }, h("div", { class: "name", text: "Notifications" }),
           h("div", { class: "about", text: "Ticket news and questions" })),
         unread ? h("span", { class: "badge", text: String(unread) }) : null),
       h("a", { class: `row ${count ? "busy" : ""} ${here === "#/workers" ? "on" : ""}`, href: "#/workers" },
@@ -472,7 +472,7 @@ async function newChat(project) {
 function showChat(project, id) {
   if (open?.id === id && open.project === project && document.getElementById("messages")) return;
   const chat = open = { id, project, msgs: [], key: null, found: true, pinned: true, newest: null, bubbles: new Map() };
-  const title = id === UPDATES ? "Updates from Jarvis" : chats.find(c => c.id === id)?.title || "Chat";
+  const title = id === UPDATES ? "Notifications" : chats.find(c => c.id === id)?.title || "Chat";
   document.getElementById("main").replaceChildren(
     h("header", { class: "top" },
       h("button", { class: "back", "aria-label": "Back to chats", text: "‹", onclick: () => { location.hash = projectLink(project); } }),

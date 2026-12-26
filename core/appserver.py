@@ -57,10 +57,10 @@ with a login session.
 Each chat is its own Claude conversation (resumed by session id, stopped when idle), told which
 project it is about, so Sanjar doesn't have to say it. Chats live in var/state/app_chats/.
 
-"Updates from Jarvis" is the same conversation as Telegram: same brain, and what is said on one side
+"Notifications" is the same conversation as Telegram: same brain, and what is said on one side
 shows on the other (commands like /status and /2fa stay on Telegram; shared commands like
 /help, /engine, /switch, /claude, /gemini, /account work in both Telegram and app/website chats).
-Whatever Jarvis tells Sanjar on its own (push()) also lands in the "Updates from Jarvis" chat (ticket
+Whatever Jarvis tells Sanjar on its own (push()) also lands in the "Notifications" chat (ticket
 e028892d); the app polls /api/notifications and shows a phone notification, no Google services needed.
 """
 import asyncio
@@ -116,7 +116,8 @@ CODE_GAP = 60                          # at most one code a minute...
 CODES_PER_HOUR = 5                     # ...and this many an hour
 IDLE_STOP = 15 * 60                    # stop a chat's Claude process after this long unused
 GENERAL = "General"
-UPDATES = "updates"                    # chat id of "Updates from Jarvis", the same conversation as Telegram
+UPDATES_TITLE = "Notifications"
+UPDATES = "updates"                    # chat id of "Notifications", the same conversation as Telegram
 KEEP_UPDATES = 300
 WEB = Path(__file__).resolve().parent.parent / "web"
 WEB_FILES = {"": "index.html", "app.js": "app.js", "style.css": "style.css",   # only these are served
@@ -489,9 +490,12 @@ def load_chat(chat_id: str) -> dict | None:
     if not chat_id.replace("-", "").isalnum():
         return None
     try:
-        return json.loads(_path(chat_id).read_text())
+        chat = json.loads(_path(chat_id).read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         return None
+    if chat_id == UPDATES:
+        chat["title"] = UPDATES_TITLE  # chats saved under the old name "Notifications"
+    return chat
 
 
 def save_chat(chat: dict) -> None:
@@ -1030,7 +1034,7 @@ def add_images(chat_id: str, paths, caption: str = "") -> dict | None:
 
 
 def _updates_chat() -> dict:
-    return load_chat(UPDATES) or {"id": UPDATES, "project": GENERAL, "title": "Updates from Jarvis",
+    return load_chat(UPDATES) or {"id": UPDATES, "project": GENERAL, "title": UPDATES_TITLE,
                                   "created": time.time(), "session": "", "messages": []}
 
 
@@ -1287,7 +1291,7 @@ async def chat_delete(req: Request):
         return _deny(req)
     cid = req.path_params["chat"]
     if cid == UPDATES:
-        return JSONResponse({"error": "Updates from Jarvis can't be deleted."}, status_code=400)
+        return JSONResponse({"error": "Notifications can't be deleted."}, status_code=400)
     if not load_chat(cid):
         return JSONResponse({"error": "no such chat"}, status_code=404)
     hit = _brains.pop(cid, None)
@@ -1442,7 +1446,7 @@ async def notifications(req: Request):
     updates_read = max(float(reads.get(UPDATES, 0.0)), float(chat.get("last_read", 0.0)) if chat else 0.0)
     unseen = [m["ts"] for m in (chat["messages"] if chat else [])
               if m.get("pushed") and not _is_update_read(m, updates_read, reads)]
-    return JSONResponse({"chat": UPDATES, "title": "Updates from Jarvis", "items": items, "replies": replies,
+    return JSONResponse({"chat": UPDATES, "title": UPDATES_TITLE, "items": items, "replies": replies,
                          "reads": reads, "unseen_updates": len(unseen), "unseen_ts": unseen})
 
 
