@@ -257,3 +257,8 @@ def test_stop_project_services_stops_active_matching_services(monkeypatch):
     stopped = asyncio.run(remote.stop_project_services("taxi app"))
     assert stopped == ["namangan:taxi-api"]
     assert ("namangan", "POST", "/services/stop", {"slug": "taxi-api", "remove": False}) in calls
+
+
+def test_worker_prompt_forbids_killing_by_broad_pattern():
+    # the worker's argv holds its whole prompt, so `pkill -f chrome` kills the worker itself (ticket 9aaebbf1)
+    assert "Never stop processes by a broad name or pattern" in runner._worker_prompt(card(), runner.SHOTS)
