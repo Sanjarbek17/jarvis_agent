@@ -17,7 +17,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .paths import VAR
+from .paths import ROOT, VAR
 
 HERE = Path(__file__).resolve().parent.parent
 STANDBY = VAR / "state" / "cluster_standby"     # cluster.wait_while_standby(): the Mac's Jarvis waits as a standby
@@ -31,7 +31,7 @@ def _env() -> dict[str, str]:
     """Jarvis's settings: the process environment, else Jarvis's own .env (scripts of other projects have none)."""
     env: dict[str, str] = {}
     try:
-        for line in (HERE / ".env").read_text().splitlines():
+        for line in (ROOT / ".env").read_text().splitlines():
             k, sep, v = line.strip().partition("=")
             if sep and k and not k.startswith("#"):
                 env[k.strip()] = v.strip().strip('"').strip("'")

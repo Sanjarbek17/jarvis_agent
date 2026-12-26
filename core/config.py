@@ -10,7 +10,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .paths import VAR, under_tests     # everything made while running (not in git); tests get a temporary one
+from .paths import ROOT, VAR, under_tests     # everything made while running (not in git); tests get a temporary one
 
 HERE = Path(__file__).parent.parent      # the jarvis folder
 IS_MAC = sys.platform == "darwin"
@@ -22,7 +22,7 @@ SESSION_NAME = os.environ.get("JARVIS_SESSION_NAME", "").strip() or (
     "jarvis" if NODE_NAME == "mac" else f"jarvis_{NODE_NAME}"
 )
 SESSION = VAR / SESSION_NAME             # Telegram login of this host's Jarvis account (.session)
-load_dotenv(HERE / ".env")
+load_dotenv(ROOT / ".env")
 
 # IPv6 to Google here takes 1-10 s and times out the Gemini handshake; IPv4 takes 0.1 s
 _getaddrinfo = socket.getaddrinfo
