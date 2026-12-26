@@ -21,7 +21,8 @@ def test_long_titles_are_cut_at_a_word():
 def test_plain_steps():
     assert wv.plain_step("finishing up") == "Wrapping up and saving the result"
     assert wv.plain_step("editing Api.kt") == "Editing Api.kt"
-    assert wv.plain_step("running: pytest -q") == "Running pytest -q"
+    assert wv.plain_step("running: pytest -q") == "Running the tests"
+    assert wv.plain_step("running: Build the APK") == "Build the APK"
     assert wv.plain_step("starting") == "Getting started"
     assert wv.plain_step("searching the code") == "Looking through the code"
 
@@ -29,3 +30,15 @@ def test_plain_steps():
 def test_shouting_runs_are_lowercased_but_single_acronyms_stay():
     assert wv.plain_title("[BC Loop m R1/5] Builder: DESIGN IMAGES ONLY, no app code") == "Design images only, no app code"
     assert wv.plain_title("Fix the API timeout") == "Fix the API timeout"
+
+
+def test_raw_commands_never_reach_the_line():
+    raw = ["running: cd /tmp; TOK=$(ssh satira cat /etc/secret); curl -H \"Authorization: $TOK\" https://x",
+           "running: cd /home/a/proj && ./gradlew assembleRelease", "running: git status", "running: ls -la /var/x",
+           "running: python3 - <<'EOF'", "running: " + "a=b; " * 30]
+    for r in raw:
+        out = wv.plain_step(r)
+        assert not any(c in out for c in "$;/=|&<>`"), out
+    assert wv.plain_step(raw[0]) == "Working on another computer"
+    assert wv.plain_step(raw[1]) == "Building the project"
+    assert wv.plain_step("running: ") == "Running a command"

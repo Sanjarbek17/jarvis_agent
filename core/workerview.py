@@ -40,6 +40,40 @@ def plain_title(title: str, project: str = "") -> str:
     return t or (title or "").strip()
 
 
+# What a shell command is for, by the program it uses. Checked in order, first hit wins.
+_KINDS = [
+    (r"\b(pytest|unittest|jest|vitest|npm (run )?test|cargo test|go test)\b|gradlew?\b.*\b(test|check)", "Running the tests"),
+    (r"\b(gradlew?|xcodebuild|flutter build|cargo build|npm run build|make|docker build|tsc)\b", "Building the project"),
+    (r"\bgit\s+(commit|merge|push|pull|checkout|switch|rebase|stash|branch|worktree|add|status|diff|log|fetch|clone)\b", "Working with git"),
+    (r"\b(ssh|scp|rsync|sftp)\b", "Working on another computer"),
+    (r"\b(curl|wget|http)\b", "Contacting a web service"),
+    (r"\b(playwright|chromium|chrome|firefox|selenium|screenshot)\b", "Checking the page in a browser"),
+    (r"\b(ffmpeg|ffprobe|manim|sox|convert|magick)\b", "Processing video or images"),
+    (r"\b(docker|docker-compose|systemctl|journalctl|nginx|service)\b", "Managing a service"),
+    (r"\b(pip|uv|npm|yarn|pnpm|apt|apt-get|brew)\s+(install|add|update|sync)\b", "Installing packages"),
+    (r"\b(grep|rg|find|ls|cat|head|tail|sed|awk|wc|tree|stat|diff)\b", "Looking through files"),
+    (r"\b(python3?|node|bash|sh|ruby|perl)\b", "Running a script"),
+    (r"\b(mkdir|cp|mv|rm|touch|chmod|ln)\b", "Managing files"),
+]
+_CMDISH = re.compile(r"[;&|$`<>(){}\\=]|(^|\s)(~|\.{0,2}/)|\s-{1,2}[A-Za-z]|\b[\w.-]+/[\w.-]+")
+_BIN = re.compile(r"^(cd|sudo|export|echo|source|git|npm|pip|uv|python3?|node|ls|cat|make|docker|ssh|curl|gradlew?|\./\S+)\b", re.I)
+
+
+def describe_command(text: str) -> str:
+    """A plain sentence for the 'running: ...' part of a step. Claude's own one-line description of a command
+    is kept; a raw shell command (chains, pipes, variables, paths) is never shown, as it can hold secrets and
+    paths. It becomes what the command is for ('Building the project')."""
+    t = " ".join((text or "").split())
+    if not t:
+        return "Running a command"
+    if len(t.split()) >= 2 and not _CMDISH.search(t) and not _BIN.match(t):
+        return t[:1].upper() + t[1:]
+    for pat, label in _KINDS:
+        if re.search(pat, t, re.I):
+            return label
+    return "Running a command"
+
+
 def plain_step(step: str) -> str:
     """One plain sentence for the runner's terse step ('editing Api.kt', 'running: pytest')."""
     s = " ".join((step or "").split())
@@ -55,8 +89,7 @@ def plain_step(step: str) -> str:
         what = s[8:]
         return "Reading the project" if what == "files" else f"Reading {what}"
     if low.startswith("running:"):
-        cmd = s[8:].strip()
-        return f"Running {cmd}" if cmd else "Running a command"
+        return describe_command(s[8:].strip())
     if low == "searching the code":
         return "Looking through the code"
     if low == "planning the steps":
