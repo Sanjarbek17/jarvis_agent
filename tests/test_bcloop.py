@@ -203,3 +203,15 @@ def test_remote_stop_marker_stops_workers(env, monkeypatch):
     # a restart of the same slug later is not affected by the old marker
     state["started_at"] = state["started_at"] + 100
     assert bcloop.stop_marker_at(state) == 0
+
+
+def test_cli_path_is_home_relative_not_queueing_machine_absolute(monkeypatch):
+    from pathlib import Path
+    from core import bcloop
+    monkeypatch.setattr(bcloop, "HERE", Path.home() / "dev/side_project/projects/jarvis")
+    cmd = bcloop._cli()
+    assert str(Path.home()) not in cmd
+    assert cmd == ("$HOME/dev/side_project/projects/jarvis/.venv/bin/python "
+                   "$HOME/dev/side_project/projects/jarvis/scripts/bc_loop.py")
+    monkeypatch.setattr(bcloop, "HERE", Path("/opt/jarvis"))
+    assert bcloop._cli().startswith("/opt/jarvis/.venv/bin/python /opt/jarvis/scripts/bc_loop.py")
