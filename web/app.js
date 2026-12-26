@@ -2350,7 +2350,7 @@ function drawWorkers() {
       h("span", { class: "grow" },
         h("span", { class: "wline" }, h("b", { text: w.project }), h("span", { class: "muted small", text: ago(w.started) === "now" ? "just now" : ago(w.started) })),
         h("span", { class: "wtitle", text: w.plain_title || w.title }),
-        h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: w.plain_step || w.step || "Getting started" })),
+        h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: w.plain_step || "Getting started" })),
         stageDots(w)))),
     note ? h("p", { class: "muted wnote", text: note }) : null].filter(Boolean));
   drawWorkerDetail(items.find(w => w.ref === shown));
@@ -2403,7 +2403,7 @@ function drawWorkerDetail(w) {
     h("h3", { class: "wd-title", text: w.plain_title || w.title }),
     h("div", { class: "wd-now" },
       h("div", { class: "wd-label", text: "Right now" }),
-      h("div", { class: "wd-step", text: w.plain_step || w.step || "Getting started" }),
+      h("div", { class: "wd-step", text: w.plain_step || "Getting started" }),
       w.stalled ? h("div", { class: "small warn", text: "It seems stuck and is being restarted." }) : null,
       stageDots(w)),
     done.length ? h("div", {},
