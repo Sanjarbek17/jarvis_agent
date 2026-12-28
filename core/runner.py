@@ -1614,7 +1614,7 @@ class Runner:
                 log.info("claude at %.0f%%: back to Antigravity account %s", over["util"] * 100, sw.new_email)
         if not over:
             if note := usagewatch.end_claude_pause(engine):
-                log.info("claude 80%% pause over: the queue goes on")
+                log.info("claude usage pause over: the queue goes on")
                 await self._usage_note(note)
             return False
         if engine != "claude":               # Gemini has room: Claude workers move over, the queue goes on

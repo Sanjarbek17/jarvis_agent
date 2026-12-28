@@ -1,4 +1,4 @@
-"""Ticket b9f896e7: workers stop when a Claude window reaches 80% and carry on by themselves after it resets."""
+"""Claude usage pause: off by default (ticket 8b08295d), opt-in via CLAUDE_PAUSE_AT (ticket b9f896e7)."""
 import asyncio
 import json
 import time
@@ -16,6 +16,11 @@ def on_claude(monkeypatch):
     monkeypatch.setattr(runner.accounts, "configured_engine", lambda *a, **k: "claude")
 
 
+@pytest.fixture
+def pause_at_80(monkeypatch):
+    monkeypatch.setattr(u, "PAUSE_AT", 0.8)
+
+
 def live(monkeypatch, five, week=0.1, five_reset=None, week_reset=None):
     now = time.time()
     data = {"five_hour": {"util": five, "resets_at": five_reset or now + 3600},
@@ -23,7 +28,93 @@ def live(monkeypatch, five, week=0.1, five_reset=None, week_reset=None):
     monkeypatch.setattr(u, "_claude_live", {"data": data, "at": now})       # fresh: no refresh is started
 
 
-def test_over_reads_the_newest_window(monkeypatch):
+def test_default_pause_is_off(monkeypatch):
+    assert u.PAUSE_AT == 0.0
+    reset = time.time() + 3600
+    for five, week in ((0.8, 0.2), (0.85, 0.99), (0.99, 0.99)):
+        live(monkeypatch, five, week=week, five_reset=reset, week_reset=reset + 86400)
+        assert u.claude_over() == {}
+    u.observe({"status": "allowed", "unifiedWindows": {
+        "five_hour": {"utilization": 0.95, "resetsAt": reset, "status": "allowed_warning"},
+        "seven_day": {"utilization": 0.99, "resetsAt": reset + 86400, "status": "allowed_warning"}}})
+    assert u.claude_over() == {}
+
+
+def test_80_to_99_neither_stops_workers_nor_holds_queue(monkeypatch, on_claude):
+    reset = time.time() + 3600
+    tickets = [NS(ref="q1", project="B", due="")]
+
+    async def queued():
+        return tickets
+
+    monkeypatch.setattr(runner.board, "queued", queued)
+    monkeypatch.setattr(runner.board, "startable", lambda t: True)
+    monkeypatch.setattr(runner, "online", lambda: True)
+    monkeypatch.setattr(runner.board, "ticket_host", lambda t: "elsewhere")
+    monkeypatch.setattr(runner.board, "pinned_to", lambda t: "")
+    notes, started = [], []
+
+    async def note(t):
+        notes.append(t)
+
+    monkeypatch.setattr(u, "sender", note)
+
+    warn_notes = u.observe({"status": "allowed", "unifiedWindows": {
+        "five_hour": {"utilization": 0.92, "resetsAt": reset, "status": "allowed_warning"},
+        "seven_day": {"utilization": 0.99, "resetsAt": reset + 86400, "status": "allowed_warning"}}})
+    assert len(warn_notes) == 1 and warn_notes[0].startswith("⚠️") and "92%" in warn_notes[0]
+
+    async def go():
+        r = runner.Runner(lambda *a: None)
+        r._launch = lambda t: started.append(t.ref)
+        claude = FakeProc()
+        r.procs = {"c1": claude}
+        r.worker_info = {"c1": {"engine": "claude"}}
+        live(monkeypatch, 0.85, week=0.99, five_reset=reset, week_reset=reset + 86400)
+        await r._tick()
+        assert not claude.terminated and r.limit_stops == {}
+        assert u.claude_pause() == {} and r.wait_reason == ""
+        assert notes == [] and started == ["q1"]
+
+    asyncio.run(go())
+
+
+def test_previously_paused_tickets_start_again_with_pause_off(monkeypatch, on_claude):
+    until = time.time() + 3600
+    u.start_claude_pause({"kind": "5-hour", "util": 0.85, "until": until}, ["q1"])
+    runner.USAGE_LIMIT.write_text(json.dumps({"refs": ["q1"], "engine": "Claude"}))
+    live(monkeypatch, 0.88)
+    assert "paused" not in u.current_status()["claude"]
+
+    tickets = [NS(ref="q1", project="B", due="")]
+
+    async def queued():
+        return tickets
+
+    monkeypatch.setattr(runner.board, "queued", queued)
+    monkeypatch.setattr(runner.board, "startable", lambda t: True)
+    monkeypatch.setattr(runner, "online", lambda: True)
+    monkeypatch.setattr(runner.board, "ticket_host", lambda t: "elsewhere")
+    monkeypatch.setattr(runner.board, "pinned_to", lambda t: "")
+    notes, started = [], []
+
+    async def note(t):
+        notes.append(t)
+
+    monkeypatch.setattr(u, "sender", note)
+
+    async def go():
+        r = runner.Runner(lambda *a: None)
+        r._launch = lambda t: started.append(t.ref)
+        await r._tick()
+        assert u.claude_pause() == {}
+        assert started == ["q1"]
+        assert len(notes) == 1 and notes[0] == "▶️ Claude's usage pause is off. Workers are running again."
+
+    asyncio.run(go())
+
+
+def test_over_reads_the_newest_window(monkeypatch, pause_at_80):
     live(monkeypatch, 0.5)
     assert u.claude_over() == {}
     live(monkeypatch, 0.8)
@@ -34,7 +125,7 @@ def test_over_reads_the_newest_window(monkeypatch):
     assert u.claude_over() == {"kind": "weekly", "util": 0.9, "until": week_reset}   # the longer one holds it
 
 
-def test_over_from_the_workers_rate_limit_events(monkeypatch):
+def test_over_from_the_workers_rate_limit_events(monkeypatch, pause_at_80):
     reset = time.time() + 3600
     u.observe({"status": "allowed", "unifiedWindows": {
         "five_hour": {"utilization": 0.3, "resetsAt": reset, "status": "allowed"},
@@ -50,13 +141,13 @@ def test_off_switch(monkeypatch):
     assert u.claude_over() == {}
 
 
-def test_no_separate_80_warning_when_workers_pause(monkeypatch, on_claude):
+def test_no_separate_80_warning_when_workers_pause(monkeypatch, on_claude, pause_at_80):
     r = time.time() + 3600
     win = {"unifiedWindows": {"five_hour": {"utilization": 0.82, "resetsAt": r, "status": "allowed"}}}
     assert u.observe(win) == []                                   # the pause note says it instead
 
 
-def test_pause_and_resume_notes_once_each(monkeypatch):
+def test_pause_and_resume_notes_once_each(monkeypatch, pause_at_80):
     over = {"kind": "5-hour", "util": 0.81, "until": time.time() + 3600}
     note = u.start_claude_pause(over, ["a1"])
     assert note.startswith("⏸") and "81%" in note and "a1" in note
@@ -76,7 +167,7 @@ class FakeProc:
         return ""
 
 
-def test_tick_stops_claude_workers_holds_queue_then_resumes(monkeypatch, on_claude):
+def test_tick_stops_claude_workers_holds_queue_then_resumes(monkeypatch, on_claude, pause_at_80):
     tickets = [NS(ref="q1", project="B", due="")]
 
     async def queued():
@@ -119,7 +210,7 @@ def test_tick_stops_claude_workers_holds_queue_then_resumes(monkeypatch, on_clau
     asyncio.run(go())
 
 
-def test_stopped_worker_goes_back_to_queued_and_continues(monkeypatch, tmp_path):
+def test_stopped_worker_goes_back_to_queued_and_continues(monkeypatch, tmp_path, pause_at_80):
     writes, told = [], []
 
     async def update(t, **kw):
@@ -163,7 +254,7 @@ def test_stopped_worker_goes_back_to_queued_and_continues(monkeypatch, tmp_path)
     assert state["refs"] == ["c1"] and "until" not in state          # no hard hold: the 80% check holds the queue
 
 
-def test_status_shows_the_pause_on_the_claude_card(monkeypatch):
+def test_status_shows_the_pause_on_the_claude_card(monkeypatch, pause_at_80):
     live(monkeypatch, 0.85)
     until = time.time() + 3600
     u.start_claude_pause({"kind": "5-hour", "util": 0.85, "until": until})
@@ -175,6 +266,7 @@ def test_status_shows_the_pause_on_the_claude_card(monkeypatch):
 
 def gemini_tick(monkeypatch, switch_result):
     """One tick at Claude 82% in Claude fallback; check_available_after_limit returns `switch_result`."""
+    monkeypatch.setattr(u, "PAUSE_AT", 0.8)
     engine = {"now": "claude"}
     monkeypatch.setattr(runner.accounts, "active_engine", lambda *a, **k: engine["now"])
     monkeypatch.setattr(runner.accounts, "configured_engine", lambda *a, **k: "antigravity")
@@ -241,7 +333,7 @@ def test_the_gemini_check_is_not_repeated_every_tick(monkeypatch):
     assert len([c for c in calls if c]) == n + 1
 
 
-def test_moved_worker_is_queued_again_at_once(monkeypatch, tmp_path):
+def test_moved_worker_is_queued_again_at_once(monkeypatch, tmp_path, pause_at_80):
     writes = []
 
     async def update(t, **kw):
