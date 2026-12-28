@@ -287,6 +287,12 @@ async def prepare_remote_work(
     )
 
 
+async def can_parallel(host: str, rel_folders: list[str]) -> tuple[bool, str]:
+    """Whether the project's main folder is a git repo on `host` (so a second worker can have a worktree there)."""
+    res = await call_node(host, "POST", "/workers/can_parallel", {"folders": rel_folders}, timeout=20.0)
+    return bool(res.get("ok") and res.get("parallel")), str(res.get("why") or res.get("error") or "")
+
+
 async def start_remote_worker(host: str, payload: dict) -> dict:
     return await call_node(host, "POST", "/workers/start", payload, timeout=30.0)
 

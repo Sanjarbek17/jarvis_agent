@@ -636,6 +636,20 @@ def _remote_pid_alive(pid: int) -> bool:
     return True
 
 
+def worker_can_parallel(data: dict) -> dict:
+    """Whether a second worker can get its own worktree here: the project's main folder is a git repo on this node
+    (ticket c0521e21; the runner used to check its own disk, where a remote-hosted project's code isn't)."""
+    folders = [str(f) for f in (data.get("folders") or []) if str(f).strip()]
+    if not folders:
+        return {"ok": True, "parallel": False, "why": "the project has no folders"}
+    try:
+        target = _safe_dev_path(folders[0])
+    except Exception as e:
+        return {"ok": True, "parallel": False, "why": str(e)[:120]}
+    ok = _git_root(target) is not None
+    return {"ok": True, "parallel": ok, "why": "" if ok else f"{folders[0]} is not a git repo on {NODE_NAME}"}
+
+
 def worker_prepare(data: dict) -> dict:
     """Sync GitHub repos to dev branch and optionally create parallel ticket worktrees."""
     ref = str(data.get("ref") or "").strip()
@@ -1358,6 +1372,11 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         data = await request.json()
         return JSONResponse(await asyncio.to_thread(worker_prepare, data))
 
+    async def workers_can_parallel(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        return JSONResponse(await asyncio.to_thread(worker_can_parallel, await request.json()))
+
     async def workers_files_put(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
@@ -1577,6 +1596,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/cluster/follow_dev", cluster_follow_dev, methods=["POST"]),
             Route("/cluster/safe_restart", cluster_safe_restart, methods=["POST"]),
             Route("/workers/prepare", workers_prepare, methods=["POST"]),
+            Route("/workers/can_parallel", workers_can_parallel, methods=["POST"]),
             Route("/workers/files/put", workers_files_put, methods=["POST"]),
             Route("/workers/files/get", workers_files_get, methods=["POST"]),
             Route("/workers/start", workers_start, methods=["POST"]),
@@ -1638,6 +1658,8 @@ async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
         return await collect_telemetry()
     if p == "/ask" and method == "POST":
         return await answer_question(str(data.get("question") or ""))
+    if p == "/workers/can_parallel" and method == "POST":
+        return await asyncio.to_thread(worker_can_parallel, data)
     if p == "/workers/prepare" and method == "POST":
         return await asyncio.to_thread(worker_prepare, data)
     if p == "/workers/files/put" and method == "POST":
