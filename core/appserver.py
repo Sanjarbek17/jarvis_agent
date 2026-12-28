@@ -23,6 +23,8 @@ is readable by whoever has the file (ticket 31ed52a7).
                                              256550ce): Jarvis sees it quoted, the message keeps {"reply": quote}
     POST /api/uploads  (image body)          {name}: a photo Sanjar attaches (JPEG/PNG/WebP/HEIC/GIF, up to 20 MB),
                                              shrunk to IMAGE_MAX_PX JPEG; refused if it isn't an image
+                                             decision: "approve"|"decline" taps the buttons of a message with "confirm": true
+                                             (Jarvis's "do you understand?" reply); recorded once as its "decision" (ticket 66278e59)
     POST /api/chats/{id}/voice?reply_to=ts (audio body) {heard, reply}: transcribed like a Telegram voice note
     GET  /api/images/{name}                  an image named in a message's "images" list (JPEG/PNG)
     GET  /api/files/{name}                   a file from a message's "files" list [{name, title, size}]
@@ -712,6 +714,26 @@ def _kept(text: str) -> str:
     return scrub(text or "")
 
 
+CONFIRM_MARK = "[[CONFIRM]]"
+CONFIRM_NOTE = (
+    "[If his message below asks whether you understood him (\"do you understand\", \"do you get it\", "
+    "\"do you get what I'm saying\", typos, Uzbek or Russian included), do NOT start the work yet: reply with your "
+    f"understanding of his request in a few lines and put {CONFIRM_MARK} alone on the last line, so the app shows "
+    "Approve / Decline buttons. For any other message never write that marker.]\n\n")
+DECISIONS = {"approve": "Approve", "decline": "Decline"}
+DECISION_NOTES = {
+    "approve": "[He tapped Approve: your understanding above is right. Start the work now.]\n\n",
+    "decline": ("[He tapped Decline: your understanding above is wrong. Start nothing; ask ONE short question "
+                "about what to correct.]\n\n")}
+
+
+def split_confirm(reply: str) -> tuple[str, bool]:
+    """(reply without the marker, whether Jarvis asked him to approve its understanding)."""
+    if CONFIRM_MARK not in reply:
+        return reply, False
+    return reply.replace(CONFIRM_MARK, "").strip(), True
+
+
 OWN = "own"     # a reply's full text, kept next to the hidden "text" (ticket 7896b7af)
 
 
@@ -865,11 +887,12 @@ async def _waiting_here(chat: dict) -> str:
 
 
 async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = (), reply_to=None, resume: bool = False,
-              ticket: str = "") -> dict:
+              ticket: str = "", decision: str = "") -> dict:
     """Sanjar says `text` in this chat; returns Jarvis's message (both are saved). images: names of
     photos he attached (from save_upload); the brain gets their paths and looks at them itself.
     reply_to: the ts of the message he's answering; an unknown one is ignored (the message still goes).
-    ticket: the ref of the "Needs me" ticket this message answers (ticket 4a33b149): Jarvis is told which one."""
+    ticket: the ref of the "Needs me" ticket this message answers (ticket 4a33b149): Jarvis is told which one.
+    decision: "approve" / "decline", the button he tapped on the message `reply_to` (ticket 66278e59); once only."""
     if not resume and (captured := await accounts.capture_claude_token(text)):
         # a Claude token pasted here: saved before it is redacted below, answered without the brain
         chat["messages"].append({"role": "me", "text": _kept(text), "ts": time.time()})
@@ -882,6 +905,12 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     earlier = _unseen_pushes(chat)
     chat["seen_pushes"] = time.time()
     answered = find_message(chat, reply_to) if reply_to is not None else None
+    if decision:
+        if decision not in DECISIONS or not answered or not answered.get("confirm") or answered.get("decision"):
+            decision = ""
+        else:
+            answered["decision"] = decision
+            text = text or DECISIONS[decision]
     asked = await _ticket_asked(ticket)
     if asked and asked.jarvis != "Needs me" and not resume:
         asked = None                 # already answered or closed: not an answer any more
@@ -889,6 +918,7 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         chat["messages"].append({"role": "me", "text": _kept(text), "ts": time.time(), **({"voice": True} if voice else {}),
                                  **({"images": list(images)} if images else {}),
                                  **({"reply": quote(answered)} if answered else {}),
+                                 **({"decision": decision} if decision else {}),
                                  **({"ticket": {"ref": asked.ref, "title": asked.title, "question": asked.note[:1500]}}
                                     if asked else {})})
     is_cmd = not images and not voice and chatcmd.is_command(text)
@@ -934,7 +964,7 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         replying = reply_context(answered) if answered else ""
         live, report = await livestats.live_for(chat["project"], text)    # status: live numbers first, in code (0960b065)
         about = _answering_line(asked) or await _waiting_here(chat)
-        prompt = f"{context_line(chat['project'])} {SIGNED_IN}\n{earlier}{live}{replying}{about}{attached}{text}"
+        prompt = f"{context_line(chat['project'])} {SIGNED_IN}\n{earlier}{live}{replying}{about}{attached}{DECISION_NOTES.get(decision, CONFIRM_NOTE)}{text}"
         with answering.mark(chat["id"]):                      # a restart waits for this answer (11ff3b8a)
             try:
                 reply = await brain.reply(prompt, on_step=_on_step)
@@ -956,7 +986,9 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         _brains.pop(chat["id"], None)
         return {"role": "jarvis", "text": "(deleted)", "ts": time.time(), "chat_project": chat["project"]}
     chat = latest or chat               # another request may have added messages meanwhile
-    msg = {"role": "jarvis", "text": _kept(reply), "ts": time.time(), **({"report": report} if report else {})}
+    reply, confirm = split_confirm(reply)
+    msg = {"role": "jarvis", "text": _kept(reply), "ts": time.time(), **({"report": report} if report else {}),
+           **({"confirm": True} if confirm and not decision else {})}
     if msg["text"] != reply:
         msg[OWN] = reply                             # given back to him by _for_reader
     chat["messages"].append(msg)
@@ -1290,10 +1322,11 @@ async def messages(req: Request):
         if not isinstance(images, list) or len(images) > UPLOADS_PER_MESSAGE or not all(
                 isinstance(n, str) and _IMAGE_NAME.match(n) and (IMAGES / n).is_file() for n in images):
             return JSONResponse({"error": "Those images aren't on the Mac. Attach them again."}, status_code=400)
-        if not text and not images:
+        if not text and not images and body.get("decision") not in DECISIONS:
             return JSONResponse({"error": "empty"}, status_code=400)
         return JSONResponse(await ask(chat, text, images=images, reply_to=body.get("reply_to"),
-                                           ticket=str(body.get("ticket") or "")))
+                                           ticket=str(body.get("ticket") or ""),
+                                           decision=str(body.get("decision") or "")))
     recent = mark_stale(_for_reader(chat["messages"][-200:]))
     if chat["messages"] and req.query_params.get("peek") != "1":
         save_read(chat["id"], chat["messages"][-1]["ts"])
