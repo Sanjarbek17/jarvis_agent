@@ -535,3 +535,12 @@ h1, h2, p { margin: 0; }
 /* a sent answer shows the ticket question it replies to (ticket 4a33b149) */
 .ticket-quote { text-decoration: none; border-left-color: var(--danger); }
 .ticket-quote span { white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+
+/* Approve / Decline under Jarvis's "do you understand?" reply (ticket 66278e59) */
+.decide { display: flex; gap: 8px; margin-top: 8px; }
+.decide-btn { flex: 1; padding: 9px 12px; border: 0; border-radius: 10px; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.decide-btn.approve { background: var(--ok); }
+.decide-btn.decline { background: var(--danger); }
+.decision { margin-top: 8px; font-weight: 600; }
+.decision.approve { color: var(--ok); }
+.decision.decline { color: var(--danger); }

@@ -968,6 +968,13 @@ function bubble(m, gap) {
     el.append(pic);
   }
   if (m.text) el.append(h("div", { class: "text md" }, rich(m.text)));
+  if (m.confirm) {   // "do you understand?" (ticket 66278e59): Approve / Decline once; then which one he chose
+    el.append(m.decision
+      ? h("div", { class: `decision ${m.decision}`, text: m.decision === "approve" ? "✓ Approved" : "✗ Declined" })
+      : h("div", { class: "decide" },
+        ...[["approve", "Approve"], ["decline", "Decline"]].map(([d, label]) => h("button", { class: `decide-btn ${d}`, text: label,
+          onclick: () => { if (open && !waiting.has(open.id)) send(open, "", null, [], quoteOf(m), "", d); } }))));
+  }
   for (const file of m.files || []) {
     const btn = h("button", { class: "file", text: `${file.title} · ${sizeText(file.size)}`, onclick: () => openFile(file, btn) });
     el.append(btn);
@@ -1753,10 +1760,10 @@ function composer(chat) {
   return box;
 }
 
-async function send(chat, text, audio, images = [], reply = null, ticket = "") {
+async function send(chat, text, audio, images = [], reply = null, ticket = "", decision = "") {
   const known = open?.id === chat.id ? open.msgs : chat.msgs;
   const since = known[known.length - 1]?.ts || 0;
-  const shown = text || (images.length > 1 ? `${images.length} images` : "Image");
+  const shown = text || (decision ? (decision === "approve" ? "Approve" : "Decline") : images.length > 1 ? `${images.length} images` : "Image");
   const wait = { since, text: audio ? "Voice message" : shown, voice: !!audio, lost: false, at: Date.now(), reply };
   waiting.set(chat.id, wait);
   thinking.set(chat.id, {
@@ -1774,7 +1781,7 @@ async function send(chat, text, audio, images = [], reply = null, ticket = "") {
     const res = audio
       ? await api(`${path}/voice${reply ? `?reply_to=${reply.ts}` : ""}`, { method: "POST", raw: audio })
       : await api(`${path}/messages`, { method: "POST", json: {
-          text, ...(images.length ? { images } : {}), ...(reply ? { reply_to: reply.ts } : {}), ...(ticket ? { ticket } : {}) } });
+          text, ...(images.length ? { images } : {}), ...(reply ? { reply_to: reply.ts } : {}), ...(ticket ? { ticket } : {}), ...(decision ? { decision } : {}) } });
     waiting.delete(chat.id);
     thinking.delete(chat.id);
     if (audio && !res.heard) toast("Jarvis couldn't make out that voice message.");
