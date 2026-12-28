@@ -267,3 +267,21 @@ def test_builder_prompt_says_record_does_not_queue():
 
 def test_cut_off_loop_step_is_retried_not_done():
     assert runner.passing_cause(f"{runner.LOOP_CUT_OFF}: render running")
+
+
+def test_on_end_ticket_released_only_when_loop_ends(env, monkeypatch):
+    repo = env
+    calls = []
+    monkeypatch.setattr(storyloop, "_run_board_cli", lambda argv, stdin="": calls.append(argv) or "")
+    state = {"on_end_ticket": "ABC123"}
+    assert bcloop.release_on_end_ticket({}) == ""
+    assert bcloop.release_on_end_ticket(state) == "abc123"
+    assert calls == [["edit", "abc123", "--start-after", ""]]
+    bcloop.start_loop(repo, project="Proj", goal="g", slug="g", max_rounds=1, min_rounds=1)
+    st = bcloop.load_state(repo, "g")
+    st["on_end_ticket"], st["status"], st["phase"] = "def456", "passed", "done"
+    bcloop.save_state(repo, st)
+    calls.clear()
+    out = bcloop.queue_next(repo, slug="g", skip_git_check=True)
+    assert out["queued"] is False and out["released"] == "def456"
+    assert ["edit", "def456", "--start-after", ""] in calls

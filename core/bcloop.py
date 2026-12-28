@@ -444,14 +444,28 @@ def record_critic(
             "next_round": state["round"], "evaluation": ev}
 
 
+def release_on_end_ticket(state: dict) -> str:
+    """A loop may name a follow-up ticket in state["on_end_ticket"] (e.g. "build the first version after the debate"):
+    it is queued with a far-future start time, and when the loop ends (passed or max rounds) this clears that time so
+    it can start. `--after` can't do it: it waits for one ticket, not a whole loop. Safe to repeat. Returns the ref."""
+    ref = str(state.get("on_end_ticket") or "").strip().lower()
+    if not ref:
+        return ""
+    storyloop._run_board_cli(["edit", ref, "--start-after", ""])
+    return ref
+
+
 def queue_next(repo: Path, *, slug: str = "", after_ref: str = "", skip_git_check: bool = False) -> dict:
     repo = repo.resolve()
     state = load_state(repo, find_slug(repo, slug))
     if stop_marker_at(state):
         return {"ok": True, "queued": False, "status": "stopped", "phase": state["phase"], "reason": "loop was stopped by the user"}
     if state["status"] != "running" or state["phase"] not in ("builder", "critic"):
-        return {"ok": True, "queued": False, "status": state["status"], "phase": state["phase"],
-                "reason": f"loop is {state['status']}"}
+        out = {"ok": True, "queued": False, "status": state["status"], "phase": state["phase"],
+               "reason": f"loop is {state['status']}"}
+        if state["status"] in ("passed", "max_rounds"):
+            out["released"] = release_on_end_ticket(state)
+        return out
     blocker = (after_ref or os.environ.get("JARVIS_OWNER", "")).strip().lower()
     if active := _open_loop_ticket(state, ignore_ref=blocker):
         raise RuntimeError(f"another ticket of loop {state['slug']!r} ({active}) is already open")
