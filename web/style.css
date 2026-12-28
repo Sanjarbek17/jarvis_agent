@@ -544,3 +544,4 @@ h1, h2, p { margin: 0; }
 .decision { margin-top: 8px; font-weight: 600; }
 .decision.approve { color: var(--ok); }
 .decision.decline { color: var(--danger); }
+.guide-text { overflow-y: auto; min-height: 0; max-height: calc(100dvh - 200px); }

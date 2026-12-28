@@ -17,6 +17,7 @@ const ICONS = {
   move: "M3 6a2 2 0 0 1 2-2h4.6a2 2 0 0 1 1.4.6L12.4 6H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm9.3 4.3a1 1 0 0 0 0 1.4l.3.3H8a1 1 0 1 0 0 2h4.6l-.3.3a1 1 0 0 0 1.4 1.4l2-2a1 1 0 0 0 0-1.4l-2-2a1 1 0 0 0-1.4 0z",
   close: "M18.3 5.7a1 1 0 0 0-1.4 0L12 10.6 7.1 5.7a1 1 0 0 0-1.4 1.4l4.9 4.9-4.9 4.9a1 1 0 1 0 1.4 1.4l4.9-4.9 4.9 4.9a1 1 0 0 0 1.4-1.4L13.4 12l4.9-4.9a1 1 0 0 0 0-1.4Z",
   stop: "M6 6h12v12H6z",
+  doc: "M6 2h8l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm7 1.5V9h5.5L13 3.5ZM8 13h8v1.6H8V13Zm0 3.4h8V18H8v-1.6Z",
   trash: "M6 7h12v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V7Zm3-4h6l1 1h4v2H4V4h4l1-1Zm1 6v9h2V9h-2Zm4 0v9h2V9h-2Z",
 };
 
@@ -497,6 +498,7 @@ function showChat(project, id, answering = "") {
     h("header", { class: "top" },
       h("button", { class: "back", "aria-label": "Back to chats", text: "‹", onclick: () => { location.hash = projectLink(project); } }),
       h("div", { class: "grow" }, h("h2", { id: "chat-title", text: title }), h("div", { class: "sub", text: project })),
+      id === UPDATES || project === GENERAL ? null : h("button", { class: "round", title: "AGENTS.md and skills", "aria-label": "AGENTS.md and skills", onclick: () => guideSheet(project) }, icon("doc")),
       id === UPDATES ? null : h("button", { class: "round", title: "Move to another project", "aria-label": "Move to another project", onclick: () => moveSheet(chat) }, icon("move")),
       id === UPDATES ? null : h("button", { class: "round", title: "Delete chat", "aria-label": "Delete chat", onclick: () => deleteSheet(chat) }, icon("trash")),
       h("button", { class: "round", title: "Call Jarvis", "aria-label": "Call Jarvis", onclick: () => startCall(chat) }, icon("phone"))),
@@ -549,6 +551,36 @@ function moveSheet(chat) {
   document.addEventListener("keydown", onKey);
   document.body.append(sheet);
   sheet.querySelector(".row")?.focus();
+}
+
+/** A project's AGENTS.md and its own skills, to read (ticket 203660ef). Pressing one opens its full text. */
+async function guideSheet(project) {
+  const close = () => { sheet.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  const box = h("div", { class: "sheet-box wide" }, h("h2", { text: `${project}: AGENTS.md and skills` }), h("p", { class: "muted", text: "Loading…" }));
+  const sheet = h("div", { class: "sheet", role: "dialog", "aria-label": "AGENTS.md and skills", onclick: e => { if (e.target === sheet) close(); } }, box);
+  document.addEventListener("keydown", onKey);
+  document.body.append(sheet);
+  const closeBtn = () => h("button", { class: "btn", text: "Close", onclick: close });
+  const reader = (title, text) => box.replaceChildren(h("h2", { text: title }),
+    h("div", { class: "ticket-text md guide-text" }, rich(text)),
+    h("button", { class: "btn", text: "Back", onclick: () => list(data) }), closeBtn());
+  let data = null;
+  const list = d => {
+    const rows = [d.agents
+      ? h("button", { class: "row", onclick: () => reader("AGENTS.md", d.agents.text) },
+        h("span", { class: "grow" }, h("div", { class: "name", text: "AGENTS.md" }), h("div", { class: "about", text: d.agents.path })))
+      : h("div", { class: "empty", text: d.note || "No AGENTS.md yet." })];
+    rows.push(h("h2", { text: "Skills" }));
+    if (d.skills.length) rows.push(...d.skills.map(k => h("button", { class: "row", onclick: async () => {
+      try { reader(k.name, (await api(`/api/projects/${encodeURIComponent(project)}/guide?skill=${encodeURIComponent(k.name)}`)).text); }
+      catch (e) { toast(e.message); }
+    } }, h("span", { class: "grow" }, h("div", { class: "name", text: k.name }), h("div", { class: "about", text: k.description })))));
+    else rows.push(h("div", { class: "empty", text: "This project has no skills." }));
+    box.replaceChildren(h("h2", { text: `${project}: AGENTS.md and skills` }), h("div", { class: "list" }, ...rows), closeBtn());
+  };
+  try { data = await api(`/api/projects/${encodeURIComponent(project)}/guide`); list(data); }
+  catch (e) { box.replaceChildren(h("h2", { text: project }), h("p", { class: "muted", text: e.message }), closeBtn()); }
 }
 
 function deleteSheet(chat) {
