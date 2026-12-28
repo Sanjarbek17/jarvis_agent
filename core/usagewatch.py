@@ -318,12 +318,10 @@ def claude_usage(wait: bool = False) -> dict | None:
     return data
 
 
-# --- Pausing workers at 80% of a Claude window (ticket b9f896e7) -------------------------------
-# Sanjar: "we should stop the workers if the limit is 80% for the claude accounts". When Claude's 5-hour or
-# weekly window reaches PAUSE_AT, the runner stops the workers running on Claude (they go back to Queued and
-# continue in the same session later) and starts none until a reading shows it below PAUSE_AT again (its
-# window reset). The rest is left for Jarvis's own chat. One note when it pauses, one when it resumes.
-PAUSE_AT = float(os.environ.get("CLAUDE_PAUSE_AT", 0.8))     # 0 (or 1 and above) turns it off
+# --- Pausing workers at a Claude usage threshold (off by default, ticket 8b08295d) ---------------
+# Originally paused Claude workers at 80% (ticket b9f896e7); turned off by default (PAUSE_AT = 0) so
+# workers can use Sanjar's own Claude account up to its real limit. Set CLAUDE_PAUSE_AT in (0, 1) to re-enable.
+PAUSE_AT = float(os.environ.get("CLAUDE_PAUSE_AT") or 0)     # 0 (or 1 and above) turns it off
 
 
 def claude_over(now: float | None = None) -> dict:
@@ -360,7 +358,7 @@ def claude_over(now: float | None = None) -> dict:
 
 
 def claude_pause() -> dict:
-    """The current 80% pause ({kind, util, until, since, refs}) or {}."""
+    """The current threshold pause ({kind, util, until, since, refs}) or {}."""
     return _load().get("claude_pause") or {}
 
 
@@ -395,6 +393,8 @@ def end_claude_pause(engine: str = "claude") -> str:
     _save(s)
     if engine != "claude":
         return ""      # back on Gemini: the switch itself is told ("🔄 ... switching back"), not twice
+    if not 0 < PAUSE_AT < 1:
+        return "▶️ Claude's usage pause is off. Workers are running again."
     return f"▶️ Claude's usage is below {PAUSE_AT:.0%} again. Workers are running again."
 
 
@@ -864,7 +864,7 @@ def current_status(force: bool = False) -> dict:
             res["claude"].update(weekly_remaining=max(0.0, 1.0 - float(s.get("week_util") or 0)),
                                  weekly_resets_at=s["week_resets"], weekly_resets_str=_day(float(s["week_resets"])))
     pause = s.get("claude_pause") or {}
-    if pause and "claude" in res:
+    if pause and 0 < PAUSE_AT < 1 and "claude" in res:
         res["claude"]["paused"] = {"kind": pause.get("kind", ""), "util": pause.get("util", 0.0),
                                    "until": pause.get("until", 0.0),
                                    "until_str": _day(float(pause["until"])) if pause.get("until") else "",
