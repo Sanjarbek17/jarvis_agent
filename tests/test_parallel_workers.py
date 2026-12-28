@@ -146,3 +146,42 @@ def test_stop_by_project_or_by_ref(monkeypatch):
     assert r.stop_project("a2", "x") and hits == ["a2"]
     assert r.stop_project("P", "x") and hits == ["a2", "a1", "a2"]
     assert r.targets("nope") == []
+
+
+def test_remote_project_parallel_comes_from_the_remote_repo(monkeypatch):
+    """Ticket c0521e21: the project's folder doesn't exist on this node; the hosting node's repo decides."""
+    from core import remote
+    monkeypatch.setattr(runner, "can_parallel", lambda p: False)       # this node's disk: no such folder
+    monkeypatch.setattr(runner, "project_cap", lambda p: 3)
+    monkeypatch.setattr(runner, "NODE_NAME", "satira")
+    monkeypatch.setattr(runner, "project_host", lambda p: "namangan")
+    monkeypatch.setattr(runner, "_remote_hosts", lambda: ("namangan",))
+    monkeypatch.setattr(runner, "PROJECTS", {"R": {"folders": ["side_project/projects/r"]}})
+    answers = {"parallel": True, "why": ""}
+
+    async def fake(host, folders):
+        assert host == "namangan" and folders == ["side_project/projects/r"]
+        return answers["parallel"], answers["why"]
+    monkeypatch.setattr(remote, "can_parallel", fake)
+    r = runner.Runner(lambda *a: None)
+    r.project_of = {"r1": "R"}
+    q = [NS(ref="r2", project="R", due="")]
+    asyncio.run(r.refresh_parallel(q))
+    assert [t.ref for t in r.pick(q)] == ["r2"]
+    r.remote_parallel.clear()
+    answers.update(parallel=False, why="x is not a git repo on namangan")
+    asyncio.run(r.refresh_parallel(q))
+    assert r.pick(q) == [] and "not a git repo" in r.parallel_holds["r2"]
+
+
+def test_node_agent_can_parallel_checks_its_own_repo(tmp_path, monkeypatch):
+    from scripts import node_agent
+    monkeypatch.setattr(node_agent, "DEV", tmp_path)
+    make = tmp_path / "g"
+    make.mkdir()
+    git(make, "init", "-q")
+    (tmp_path / "plain").mkdir()
+    assert node_agent.worker_can_parallel({"folders": ["g"]})["parallel"] is True
+    no = node_agent.worker_can_parallel({"folders": ["plain"]})
+    assert no["parallel"] is False and "not a git repo" in no["why"]
+    assert node_agent.worker_can_parallel({"folders": ["missing"]})["parallel"] is False

@@ -1148,6 +1148,10 @@ class Runner:
         self.last_sweep = 0.0
         self.held_logged = 0.0                          # last "held for RAM" log line (monotonic)
         self.last_start: dict[str, float] = {}          # project -> when its last worker started (fair turns)
+        self.remote_parallel: dict[str, tuple[bool, str, float]] = {}   # project -> (git repo on its host?, why not, asked at)
+        self.no_parallel: dict[str, str] = {}
+        self.hold_logged: dict[tuple[str, str], float] = {}
+        self.parallel_holds: dict[str, str] = {}        # ticket ref -> why it waits although the project is under its cap
         self.wait_reason = ""                           # why the next queued ticket isn't starting
         self.started: dict[str, float] = {}             # ref -> when its ticket started (epoch)
         self._adopted: set[str] = set()                 # refs whose live worker was adopted after a restart
@@ -1479,6 +1483,7 @@ class Runner:
                 "at": time.time(),
                 "running": sorted(self.running),
                 "waiting": self.wait_reason,
+                "held_parallel": dict(self.parallel_holds),
                 "workers": workers,
             }))
 
@@ -1554,7 +1559,9 @@ class Runner:
             log.info("usage limit reset: resuming %s", ", ".join(state.get("refs", [])) or "the queue")
         if await self._claude_pause_hold():
             return
-        for t in self.pick(await board.queued()):
+        queued = await board.queued()
+        await self.refresh_parallel(queued)
+        for t in self.pick(queued):
             if self.running and time.monotonic() - max(self.last_start.values(), default=0) < START_GAP:
                 return                       # one start at a time; the next check measures it first
             if not await asyncio.to_thread(online):
@@ -1656,6 +1663,41 @@ class Runner:
             why = ""
         return "Restart pending" + (f", waiting for: {why}" if why else "") + ". The queue is NOT held: new workers keep starting."
 
+    def _parallel_ok(self, project: str) -> bool:
+        """Can a second worker run on `project`? For a project hosted on another node the answer comes from that node's
+        repo (see refresh_parallel), not from this node's disk, where the code isn't (ticket c0521e21)."""
+        if project in self.remote_parallel:
+            return self.remote_parallel[project][0]
+        return can_parallel(project)
+
+    def _hold_note(self, t: Ticket, why: str) -> None:
+        """Say once in a while why a ticket isn't started although the project is below its cap."""
+        key = (t.ref, why)
+        if time.monotonic() - self.hold_logged.get(key, -1e9) > 300:
+            self.hold_logged[key] = time.monotonic()
+            log.info("holding %s [%s]: %s", t.ref, t.project, why)
+        self.parallel_holds[t.ref] = why
+
+    async def refresh_parallel(self, queued: list[Ticket]) -> None:
+        """Ask the node that hosts a busy project whether its code is a git repo (answers kept 60 s)."""
+        self.parallel_holds = {}
+        rhosts = _remote_hosts()
+        for project in {t.project for t in queued if self.count(t.project)}:
+            host = project_host(project)
+            if host == NODE_NAME or host not in rhosts:
+                self.remote_parallel.pop(project, None)
+                continue
+            have = self.remote_parallel.get(project)
+            if have and time.monotonic() - have[2] < 60:
+                continue
+            folders = list(PROJECTS.get(project, {}).get("folders", []))
+            try:
+                ok, why = await remote.can_parallel(host, folders)
+            except Exception as e:
+                ok, why = False, f"couldn't ask {host}: {str(e)[:80]}"
+            self.remote_parallel[project] = (ok, why, time.monotonic())
+            self.no_parallel[project] = "" if ok else (why or f"its folder is not a git repo on {host}")
+
     def _waiting(self, t: Ticket | None, why: str):
         """Remember (and log, at most every 5 min) why the next ticket waits; Jarvis shows it in get_status."""
         reason = f"{t.ref} [{t.project}] waits: {why} ({len(self.running)} running)" if t else ""
@@ -1697,7 +1739,10 @@ class Runner:
             if t.ref in self.running:          # its worker is starting; a slow board still says Queued
                 continue
             n = self.count(t.project)
-            if n and (n >= project_cap(t.project) or not can_parallel(t.project)):
+            if n and n >= project_cap(t.project):
+                continue
+            if n and not self._parallel_ok(t.project):
+                self._hold_note(t, f"{n} already running and {self.no_parallel.get(t.project) or 'it has no git repo to give a second worker its own worktree'}")
                 continue
             if not board.startable(t):               # a follow-up waiting for its time or for another ticket
                 continue
