@@ -83,6 +83,7 @@ def _patch_restart_paths(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(restart_namangan, "HERE", tmp_path)
     monkeypatch.setattr(restart_namangan, "LOG", tmp_path / "var" / "logs" / "restart.log")
     monkeypatch.setattr(restart_namangan, "FLAG", tmp_path / "var" / "restart_pending")
+    monkeypatch.setattr(restart_namangan, "TICKETS", tmp_path / "var" / "state" / "restart_tickets.json")
     monkeypatch.setattr(restart_namangan, "WORKERS", tmp_path / "var" / "state" / "workers.json")
     monkeypatch.setattr(restart_namangan, "REMOTE_WORKERS", tmp_path / "var" / "state" / "remote_workers.json")
     monkeypatch.setattr(restart_namangan, "ANSWERING", tmp_path / "var" / "state" / "answering")
@@ -110,6 +111,7 @@ def test_restart_namangan_runs_both_units_with_full_timeout(tmp_path, monkeypatc
         return MagicMock(returncode=0, stdout="abc123\n", stderr="")
 
     monkeypatch.setattr(restart_namangan.subprocess, "run", fake_run)
+    monkeypatch.setattr(restart_namangan, "update_code", lambda: (True, "code update: stubbed"))
 
     rc = restart_namangan.main([], self_exit_grace=0)
     assert rc == 0
@@ -134,6 +136,7 @@ def test_restart_namangan_leaves_a_standby_jarvis_stopped(tmp_path, monkeypatch)
         return MagicMock(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(restart_namangan.subprocess, "run", fake_run)
+    monkeypatch.setattr(restart_namangan, "update_code", lambda: (True, "code update: stubbed"))
     assert restart_namangan.main([], self_exit_grace=0) == 0
     assert restarted == ["jarvis-node.service"]
     assert "standby" in (tmp_path / "var" / "logs" / "restart.log").read_text()
@@ -161,6 +164,7 @@ def test_restart_namangan_still_restarts_jarvis_when_node_restart_fails(tmp_path
         return MagicMock(returncode=0, stdout="abc123\n", stderr="")
 
     monkeypatch.setattr(restart_namangan.subprocess, "run", fake_run)
+    monkeypatch.setattr(restart_namangan, "update_code", lambda: (True, "code update: stubbed"))
 
     rc = restart_namangan.main([], self_exit_grace=0)
     assert rc == 1
@@ -277,6 +281,7 @@ def test_restart_namangan_waits_for_actual_remote_worker_pid_and_cleanup(tmp_pat
     monkeypatch.setattr(restart_namangan, "pid_alive", fake_alive)
     monkeypatch.setattr(restart_namangan, "jarvis_main_pid", lambda: 0)
     monkeypatch.setattr(restart_namangan, "wait_http", lambda _url, _timeout=20.0: True)
+    monkeypatch.setattr(restart_namangan, "update_code", lambda: (True, "code update: stubbed"))
     monkeypatch.setattr(
         restart_namangan.subprocess,
         "run",
@@ -299,6 +304,7 @@ def test_restart_namangan_post_exit_cleanup_timeout_does_not_hang(tmp_path, monk
     monkeypatch.setattr(restart_namangan, "pid_alive", lambda _pid: False)
     monkeypatch.setattr(restart_namangan, "jarvis_main_pid", lambda: 0)
     monkeypatch.setattr(restart_namangan, "wait_http", lambda _url, _timeout=20.0: True)
+    monkeypatch.setattr(restart_namangan, "update_code", lambda: (True, "code update: stubbed"))
     monkeypatch.setattr(
         restart_namangan.subprocess,
         "run",
@@ -322,3 +328,151 @@ def test_an_idle_chat_brain_is_not_a_worker():
     assert not restart_namangan.is_worker_cmdline(brain)
     assert not restart_namangan.is_worker_cmdline("agy -p --input-format stream-json --output-format stream-json")
     assert restart_namangan.is_worker_cmdline("claude -p do-the-ticket --model m --output-format stream-json")
+
+
+def _git(cwd, *a):
+    return subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _repo_pair(tmp_path):
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "dev", str(origin)], check=True)
+    node, other = tmp_path / "node", tmp_path / "other"
+    for d in (node, other):
+        subprocess.run(["git", "clone", "-q", str(origin), str(d)], check=True, capture_output=True)
+        _git(d, "config", "user.email", "t@t"); _git(d, "config", "user.name", "t")
+        _git(d, "checkout", "-q", "-B", "dev")
+    (node / "a").write_text("1"); _git(node, "add", "a"); _git(node, "commit", "-qm", "one"); _git(node, "push", "-q", "origin", "dev")
+    _git(other, "pull", "-q", "origin", "dev")
+    (other / "a").write_text("2"); _git(other, "commit", "-qam", "two"); _git(other, "push", "-q", "origin", "dev")
+    return node, other
+
+
+def test_update_code_fast_forwards_to_origin_dev(tmp_path, monkeypatch):
+    from core import gitsync
+    node, other = _repo_pair(tmp_path)
+    monkeypatch.setattr(restart_namangan, "HERE", node)
+    monkeypatch.setattr(gitsync, "github_remote_url", lambda repo: "file://x")
+    ok, note = restart_namangan.update_code()
+    assert ok, note
+    assert _git(node, "rev-parse", "--short", "HEAD") == _git(other, "rev-parse", "--short", "HEAD")
+    assert "pulled" in note
+
+
+def test_update_code_reports_when_it_cannot_update(tmp_path, monkeypatch):
+    from core import gitsync
+    node, other = _repo_pair(tmp_path)
+    (node / "a").write_text("dirty")      # a tracked change blocks the fast-forward
+    old = _git(node, "rev-parse", "--short", "HEAD")
+    monkeypatch.setattr(restart_namangan, "HERE", node)
+    monkeypatch.setattr(gitsync, "github_remote_url", lambda repo: "file://x")
+    ok, note = restart_namangan.update_code()
+    assert not ok
+    assert "NOT updated" in note and "dirty_skipped" in note and old in note
+
+
+def test_update_code_never_forces_untracked_conflict_or_branch(tmp_path, monkeypatch):
+    from core import gitsync
+    node, other = _repo_pair(tmp_path)
+    (other / "AGENTS.md").write_text("tracked on dev\n")
+    _git(other, "add", "AGENTS.md")
+    _git(other, "commit", "-qm", "add AGENTS.md")
+    _git(other, "push", "-q", "origin", "dev")
+
+    (node / "AGENTS.md").write_text("old untracked\n")
+    old = _git(node, "rev-parse", "--short", "HEAD")
+    monkeypatch.setattr(restart_namangan, "HERE", node)
+    monkeypatch.setattr(gitsync, "github_remote_url", lambda repo: "file://x")
+    ok, note = restart_namangan.update_code()
+    assert not ok
+    assert "pull_failed" in note and old in note
+    assert _git(node, "rev-parse", "--short", "HEAD") == old
+    assert (node / "AGENTS.md").read_text() == "old untracked\n"
+
+    _git(node, "checkout", "-qb", "ticket-work")
+    ok2, note2 = restart_namangan.update_code()
+    assert not ok2
+    assert "not_on_dev" in note2
+    assert _git(node, "branch", "--show-current") == "ticket-work"
+
+
+def test_forwarded_restart_ends_on_origin_dev_head(tmp_path, monkeypatch):
+    from core import gitsync, restartwait
+    satira, other = _repo_pair(tmp_path)
+    expected_head = _git(other, "rev-parse", "--short", "HEAD")
+    _patch_restart_paths(monkeypatch, satira)
+    monkeypatch.setattr(restart_namangan, "NODE_NAME", "satira")
+    monkeypatch.setattr(restart_namangan, "jarvis_main_pid", lambda: 0)
+    monkeypatch.setattr(restart_namangan, "busy_reason", lambda _jpid, calls=True: "")
+    monkeypatch.setattr(restart_namangan, "wait_http", lambda _url, _timeout=20.0: True)
+    monkeypatch.setattr(gitsync, "github_remote_url", lambda repo: "file://x")
+    monkeypatch.setenv("JARVIS_RESTART_TICKET", "66278e59")
+
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["systemctl", "--user", "is-active"]:
+            return MagicMock(returncode=0, stdout="active\n", stderr="")
+        if cmd[:3] == ["systemctl", "--user", "restart"]:
+            # Fast-forward already happened before services restart
+            assert _git(satira, "rev-parse", "--short", "HEAD") == expected_head
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(restart_namangan.subprocess, "run", fake_run)
+
+    rc = restart_namangan.main(["forwarded", "0"], self_exit_grace=0)
+    assert rc == 0
+    assert _git(satira, "rev-parse", "--short", "HEAD") == expected_head
+    log_text = (satira / "var" / "logs" / "restart.log").read_text()
+    assert f"code update: pulled, head={expected_head}" in log_text
+    assert f"jarvis.service restart finished (cmd_ok=True, new_pid=0, health_ok=True, head={expected_head})" in log_text
+    tickets = satira / "var" / "state" / "restart_tickets.json"
+    assert restartwait.state(tickets, "66278e59") == "done"
+    assert restartwait.detail(tickets, "66278e59") == ""
+
+
+def test_forwarded_restart_that_cannot_update_reports_log_and_ticket(tmp_path, monkeypatch):
+    from core import cluster, gitsync, restartwait
+    satira, other = _repo_pair(tmp_path)
+    old_head = _git(satira, "rev-parse", "--short", "HEAD")
+    (satira / "a").write_text("dirty")      # blocks fast-forward
+    _patch_restart_paths(monkeypatch, satira)
+    monkeypatch.setattr(restart_namangan, "NODE_NAME", "satira")
+    monkeypatch.setattr(restart_namangan, "jarvis_main_pid", lambda: 0)
+    monkeypatch.setattr(restart_namangan, "busy_reason", lambda _jpid, calls=True: "")
+    monkeypatch.setattr(restart_namangan, "wait_http", lambda _url, _timeout=20.0: True)
+    monkeypatch.setattr(gitsync, "github_remote_url", lambda repo: "file://x")
+    monkeypatch.setenv("JARVIS_RESTART_TICKET", "66278e59")
+
+    # Fake scripts/board.py so we verify the ticket log call in total isolation
+    (satira / "scripts").mkdir(parents=True, exist_ok=True)
+    logged = satira / "board_logged.txt"
+    (satira / "scripts" / "board.py").write_text(
+        "import sys\n"
+        f"open({str(logged)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+    )
+
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["systemctl", "--user", "is-active"]:
+            return MagicMock(returncode=0, stdout="active\n", stderr="")
+        if cmd[:3] == ["systemctl", "--user", "restart"]:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(restart_namangan.subprocess, "run", fake_run)
+
+    rc = restart_namangan.main(["forwarded", "0"], self_exit_grace=0)
+    assert rc == 0
+    assert _git(satira, "rev-parse", "--short", "HEAD") == old_head
+    log_text = (satira / "var" / "logs" / "restart.log").read_text()
+    assert f"WARNING: code NOT updated (dirty_skipped), restarting on old code head={old_head}" in log_text
+    reason = (satira / "var" / "restart_reason").read_text()
+    assert f"satira stayed on old code (dirty_skipped, head={old_head})" in reason
+    assert "stayed on old code" in cluster.describe_restart("Restarted on Satira", reason)
+    tickets = satira / "var" / "state" / "restart_tickets.json"
+    assert restartwait.state(tickets, "66278e59") == "done"
+    assert "satira stayed on old code" in restartwait.detail(tickets, "66278e59")
+    assert f"log 66278e59 satira stayed on old code (dirty_skipped, head={old_head})" in logged.read_text()

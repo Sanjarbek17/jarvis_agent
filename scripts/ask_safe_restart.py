@@ -17,12 +17,14 @@ from core import cluster  # noqa: E402
 
 def main(argv: list[str]) -> int:
     host = argv[0].strip().lower() if argv else ""
+    ticket = argv[1].strip() if len(argv) > 1 else ""
     url = cluster.node_urls().get(host)
     if not url or not cluster.cluster_token():
         print(f"ERROR: no node address or cluster token for {host!r}", file=sys.stderr)
         return 1
     try:
-        r = httpx.post(f"{url}/cluster/safe_restart", headers=cluster.auth_headers(), timeout=45.0)
+        kwargs = {"json": {"ticket": ticket}} if ticket else {}
+        r = httpx.post(f"{url}/cluster/safe_restart", headers=cluster.auth_headers(), timeout=45.0, **kwargs)
         data = r.json() if "json" in r.headers.get("content-type", "") else {}
     except (httpx.HTTPError, ValueError) as e:
         print(f"ERROR: {host}'s node agent: {type(e).__name__}: {e}", file=sys.stderr)

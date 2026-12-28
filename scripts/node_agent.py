@@ -1078,14 +1078,17 @@ def _unauthorized() -> JSONResponse:
     return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
 
 
-def safe_restart() -> dict:
+def safe_restart(ticket: str = "") -> dict:
     """Schedule this node's waiting safe restart for a peer that can't SSH here (ticket bbe9f11e). It runs in its own
     systemd unit, so it outlives this agent, and still waits for calls and chat answers."""
+    env = dict(os.environ, JARVIS_NODE_NAME=NODE_NAME, JARVIS_NO_FORWARD="1",
+               JARVIS_RESTART_DELAY="10")           # let this answer out first: the restart kills this agent
+    if ticket:
+        env["JARVIS_RESTART_TICKET"] = ticket
     try:
         r = subprocess.run(
             ["sh", str(HERE / "scripts" / "safe_restart_namangan.sh"), "forwarded", "0"],
-            env=dict(os.environ, JARVIS_NODE_NAME=NODE_NAME, JARVIS_NO_FORWARD="1",
-                     JARVIS_RESTART_DELAY="10"),       # let this answer out first: the restart kills this agent
+            env=env,
             capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"ok": False, "node": NODE_NAME, "output": f"{type(e).__name__}: {e}"[:500]}
@@ -1373,7 +1376,12 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
     async def cluster_safe_restart(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
-        res = await asyncio.to_thread(safe_restart)
+        ticket = ""
+        with contextlib.suppress(Exception):
+            body = await request.json()
+            if isinstance(body, dict):
+                ticket = str(body.get("ticket") or "").strip()
+        res = await asyncio.to_thread(safe_restart, ticket)
         return JSONResponse(res, status_code=200 if res["ok"] else 500)
 
     async def workers_prepare(request: Request) -> JSONResponse:

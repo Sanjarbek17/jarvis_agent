@@ -286,6 +286,68 @@ def unit_active(unit: str) -> bool:
     return r.stdout.strip() == "active"
 
 
+UP_TO_DATE = ("pulled", "up_to_date", "pushed", "fast_forwarded")
+
+
+def _short_head() -> str:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(HERE), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def update_code() -> tuple[bool, str]:
+    """Fast-forward this checkout to origin/dev before restarting (ff only, never forced), so the restart really
+    loads the merged code: a worker merging on another node never updated this one (ticket 84d792f0).
+    Returns (on_latest, text for the log)."""
+    from core import gitsync
+    try:
+        status = gitsync.follow_dev(HERE)
+    except Exception as e:
+        status = f"error: {type(e).__name__}: {str(e)[:150]}"
+    head = _short_head()
+    if status in UP_TO_DATE:
+        return True, f"code update: {status}, head={head}"
+    return False, f"WARNING: code NOT updated ({status}), restarting on old code head={head}"
+
+
+def _old_code_summary(code_note: str) -> str:
+    detail = code_note.removeprefix("WARNING: ").strip()
+    prefix = "code NOT updated ("
+    marker = "), restarting on old code "
+    if detail.startswith(prefix) and marker in detail:
+        status, rest = detail[len(prefix):].split(marker, 1)
+        return f"{NODE_NAME} stayed on old code ({status}, {rest})"
+    return f"{NODE_NAME} stayed on old code: {detail}"
+
+
+def _ticket_ref(my_ref: str) -> str:
+    env_ref = os.environ.get("JARVIS_RESTART_TICKET", "").strip()
+    if env_ref and env_ref not in restartwait.NOT_TICKETS:
+        return env_ref
+    return "" if my_ref in restartwait.NOT_TICKETS else my_ref
+
+
+def report_to_ticket(ticket_ref: str, msg: str) -> None:
+    """Append a warning to the originating ticket when a restart couldn't fast-forward to origin/dev."""
+    board_script = HERE / "scripts" / "board.py"
+    if not ticket_ref or not board_script.is_file():
+        return
+    try:
+        r = subprocess.run(
+            [sys.executable, str(board_script), "log", ticket_ref, msg],
+            capture_output=True, text=True, timeout=15,
+        )
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout or "").strip()[:200]
+            log(f"WARNING: could not log old-code warning to ticket {ticket_ref}: {err}")
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"WARNING: could not log old-code warning to ticket {ticket_ref}: {type(e).__name__}: {e}")
+
+
 def parse_args(argv: list[str]) -> tuple[str, int, bool]:
     calls = True
     pos: list[str] = []
@@ -301,15 +363,26 @@ def parse_args(argv: list[str]) -> tuple[str, int, bool]:
 
 def main(argv: list[str] | None = None, **kwargs) -> int:
     """Run the restart and tell the runner the outcome, so the ticket is Done only once Jarvis really restarted."""
-    my_ref = parse_args(sys.argv[1:] if argv is None else argv)[0]
-    restartwait.register(TICKETS, my_ref, NODE_NAME)
+    raw_argv = sys.argv[1:] if argv is None else argv
+    if "--update-only" in raw_argv:
+        code_ok, code_note = update_code()
+        print(code_note if code_ok else _old_code_summary(code_note))
+        return 0 if code_ok else 1
+    my_ref = parse_args(raw_argv)[0]
+    ticket_ref = _ticket_ref(my_ref)
+    restartwait.register(TICKETS, ticket_ref, NODE_NAME)
     ok, why = False, "the restart script crashed"
     try:
         code = _run(argv, **kwargs)
-        ok, why = code == 0, "" if code == 0 else "the restart gave up or a service didn't restart (see var/logs/restart.log)"
+        warn = restartwait.detail(TICKETS, ticket_ref) if ticket_ref else ""
+        if code == 0:
+            ok, why = True, warn
+        else:
+            base = "the restart gave up or a service didn't restart (see var/logs/restart.log)"
+            ok, why = False, f"{base}; {warn}" if warn else base
         return code
     finally:
-        restartwait.finish(TICKETS, my_ref, ok, why)
+        restartwait.finish(TICKETS, ticket_ref, ok, why)
 
 
 def _run(
@@ -320,6 +393,7 @@ def _run(
     poll_interval: float = 2.0,
 ) -> int:
     my_ref, given_pid, calls = parse_args(sys.argv[1:] if argv is None else argv)
+    ticket_ref = _ticket_ref(my_ref)
     my_pid = resolve_worker_pid(my_ref, given_pid)
     if given_pid and my_pid != given_pid:
         log(f"scheduled safe restart on {NODE_NAME} after {my_ref or 'manual'} (pid {my_pid}, resolved from {given_pid})")
@@ -376,8 +450,17 @@ def _run(
         # A standby node's jarvis.service is stopped on purpose: its node agent starts it only when every higher
         # node is gone. Restarting it here would start a second Jarvis next to the active one (ticket 470a5b11).
         jarvis_was_running = unit_active("jarvis.service")
+        code_ok, code_note = update_code()
+        log(code_note)
+        reason = os.environ.get("RESTART_REASON", "restarted on request to load new code")
+        if not code_ok:
+            old_code_msg = _old_code_summary(code_note)
+            reason = old_code_msg
+            if ticket_ref:
+                restartwait.set_detail(TICKETS, ticket_ref, old_code_msg)
+                report_to_ticket(ticket_ref, old_code_msg)
         with contextlib.suppress(OSError):
-            (HERE / "var" / "restart_reason").write_text(os.environ.get("RESTART_REASON", "restarted on request to load new code"))
+            (HERE / "var" / "restart_reason").write_text(reason)
         log("idle; restarting jarvis-node.service")
         node_cmd_ok = restart_unit("jarvis-node.service", timeout=SYSTEMCTL_RESTART_TIMEOUT)
         node_ok = wait_http(NODE_HEALTH_URL, NODE_HEALTH_TIMEOUT)
