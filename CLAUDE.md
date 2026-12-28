@@ -24,6 +24,8 @@ kill it) and exits non-zero if no restart is waiting. Don't call `systemd-run` b
 paths: `systemd-run --user` starts in $HOME, the script isn't found, and the restart silently never
 happens (ticket afbdc95d's fix stayed offline that way, ticket 21aaab29). Only report "restart queued"
 if the wrapper printed "safe restart scheduled".
+From a standby node it also schedules the restart on the node that runs Jarvis: over SSH, or through that node's agent
+(`/cluster/safe_restart`) where SSH isn't allowed; only Namangan's key may log in to the other nodes (ticket bbe9f11e).
 
 It restarts Jarvis safely without waiting for running ticket workers on the Mac (they run detached and
 are adopted by the new instance). On the servers workers run in their own systemd scope (core/workerscope.py), so a

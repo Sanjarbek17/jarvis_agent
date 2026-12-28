@@ -146,3 +146,36 @@ def test_also_schedules_on_the_node_that_runs_jarvis(tmp_path):
         assert "holdernode" in args and "safe_restart_namangan.sh" in args and "forwarded 0" in args
     finally:
         _stop(unit)
+
+
+def test_asks_the_node_agent_when_ssh_to_the_holder_fails(tmp_path):
+    """On andijon ssh to satira failed ("Host key verification failed"), so Jarvis kept its old code (bbe9f11e)."""
+    root = _fake_root(tmp_path, (
+        "import sys, time, pathlib\n"
+        "log = pathlib.Path(__file__).resolve().parent.parent / 'var/logs/restart.log'\n"
+        "log.open('a').write('scheduled safe restart on test\\n')\n"
+        "time.sleep(20)\n"))
+    (root / "scripts" / "ask_safe_restart.py").write_text("import sys\nprint('asked', sys.argv[1])\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "curl").write_text("#!/bin/sh\necho '{\"active_holder\":\"holdernode\"}'\n")
+    (bin_dir / "ssh").write_text("#!/bin/sh\necho 'Host key verification failed.' >&2\nexit 255\n")
+    (bin_dir / "systemctl").write_text(
+        "#!/bin/sh\n"
+        "case \"$*\" in *is-active*jarvis.service*) echo inactive;; *) exec /usr/bin/systemctl \"$@\";; esac\n")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    unit = f"jarvis-wrapper-test-{uuid.uuid4().hex[:8]}.service"
+    env = dict(os.environ, JARVIS_RESTART_UNIT=unit, PATH=f"{bin_dir}:{os.environ['PATH']}")
+    env.pop("JARVIS_NO_FORWARD", None)
+    try:
+        r = subprocess.run(["sh", str(root / "scripts" / SCRIPT.name), "t1", "123"],
+                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        assert "asked holdernode" in r.stdout and "WARNING" not in r.stderr
+        (root / "scripts" / "ask_safe_restart.py").write_text("raise SystemExit(1)\n")
+        r = subprocess.run(["sh", str(root / "scripts" / SCRIPT.name), "t1", "123"],
+                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+        assert "could not schedule the restart on holdernode" in r.stderr
+    finally:
+        _stop(unit)

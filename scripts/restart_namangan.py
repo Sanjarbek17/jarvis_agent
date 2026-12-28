@@ -351,6 +351,7 @@ def _run(
             time.sleep(self_exit_grace)
         log(f"worker {my_ref} exited; setting restart_pending and checking idle state")
     else:
+        time.sleep(float(os.environ.get("JARVIS_RESTART_DELAY") or 0))   # the node agent that asked answers first
         log("setting restart_pending and checking idle state")
 
     try:

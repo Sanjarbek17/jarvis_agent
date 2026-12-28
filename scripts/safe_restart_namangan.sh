@@ -14,6 +14,8 @@
 # not on the worker's own node: a ticket worker on Namangan restarted only Namangan's standby, so the real
 # Jarvis kept its old code and model and "the safe restart never fired" (ticket 4935730a). When Jarvis isn't
 # running here, the same restart is also scheduled on the holder over ssh (JARVIS_NO_FORWARD=1 turns that off).
+# Only Namangan's key may log in to the other nodes, so from any other node ssh fails ("Host key verification failed"
+# on andijon, ticket bbe9f11e): then the holder's node agent is asked over the nodes' own authenticated HTTPS link.
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 UNIT=${JARVIS_RESTART_UNIT:-jarvis-safe-restart.service}   # tests use their own unit
 LOG="$ROOT/var/logs/restart.log"
@@ -73,6 +75,9 @@ forward_to_holder() {
   # the worker belongs to this node, so the holder waits for its own work only (ref and pid 0)
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$holder" \
     "JARVIS_NODE_NAME=$holder JARVIS_NO_FORWARD=1 sh \"\$HOME/dev/side_project/projects/jarvis/scripts/safe_restart_namangan.sh\" forwarded 0" \
+    && return 0
+  echo "no ssh to $holder from here, asking its node agent instead:"
+  "$ROOT/.venv/bin/python" "$ROOT/scripts/ask_safe_restart.py" "$holder" \
     || echo "WARNING: could not schedule the restart on $holder" >&2
 }
 
@@ -109,6 +114,7 @@ systemctl --user reset-failed "$UNIT" >/dev/null 2>&1   # an old failed one, loa
 before=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 systemd-run --user --collect --quiet --unit="$UNIT" --working-directory="$ROOT" \
   --setenv=JARVIS_NODE_NAME="${JARVIS_NODE_NAME:-namangan}" \
+  --setenv=JARVIS_RESTART_DELAY="${JARVIS_RESTART_DELAY:-0}" \
   "$ROOT/.venv/bin/python" "$ROOT/scripts/restart_namangan.py" "$@" || {
   echo "ERROR: systemd-run could not start $UNIT" >&2; exit 1; }
 

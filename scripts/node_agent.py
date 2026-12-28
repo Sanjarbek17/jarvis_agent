@@ -1054,6 +1054,20 @@ def _unauthorized() -> JSONResponse:
     return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
 
 
+def safe_restart() -> dict:
+    """Schedule this node's waiting safe restart for a peer that can't SSH here (ticket bbe9f11e). It runs in its own
+    systemd unit, so it outlives this agent, and still waits for calls and chat answers."""
+    try:
+        r = subprocess.run(
+            ["sh", str(HERE / "scripts" / "safe_restart_namangan.sh"), "forwarded", "0"],
+            env=dict(os.environ, JARVIS_NODE_NAME=NODE_NAME, JARVIS_NO_FORWARD="1",
+                     JARVIS_RESTART_DELAY="10"),       # let this answer out first: the restart kills this agent
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "node": NODE_NAME, "output": f"{type(e).__name__}: {e}"[:500]}
+    return {"ok": r.returncode == 0, "node": NODE_NAME, "output": (r.stdout + r.stderr).strip()[-1000:]}
+
+
 def _auth_ok(request: Request) -> bool:
     return cluster.verify_bearer(request.headers.get("authorization", ""))
 
@@ -1332,6 +1346,12 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
                          before_head[0][:8], after_head[0][:8])
         return JSONResponse({"ok": True, "node": runtime.node_name, "repos": repos, "restart_scheduled": restart_scheduled})
 
+    async def cluster_safe_restart(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        res = await asyncio.to_thread(safe_restart)
+        return JSONResponse(res, status_code=200 if res["ok"] else 500)
+
     async def workers_prepare(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
@@ -1555,6 +1575,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/cluster/files/upload", cluster_files_upload, methods=["POST"]),
             Route("/cluster/files/pull", cluster_files_pull, methods=["POST"]),
             Route("/cluster/follow_dev", cluster_follow_dev, methods=["POST"]),
+            Route("/cluster/safe_restart", cluster_safe_restart, methods=["POST"]),
             Route("/workers/prepare", workers_prepare, methods=["POST"]),
             Route("/workers/files/put", workers_files_put, methods=["POST"]),
             Route("/workers/files/get", workers_files_get, methods=["POST"]),
