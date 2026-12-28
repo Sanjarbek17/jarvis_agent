@@ -722,7 +722,7 @@ function drawMessages(chat) {
   const th = thinking.get(chat.id);
   const last = chat.msgs[chat.msgs.length - 1];
   const thKey = th ? `${th.step}|${th.steps?.length || 0}|${th.expanded ? 1 : 0}` : "";
-  const key = `${chat.found}|${chat.msgs.length}|${last?.ts}|${wait?.since}|${!!wait}|${thKey}`;
+  const key = `${chat.found}|${chat.msgs.length}|${last?.ts}|${wait?.since}|${!!wait}|${thKey}|${chat.msgs.filter(m => m.decision).length}`;
   if (key === chat.key) return;
   const arrived = chat.newest !== null && last?.ts !== chat.newest;
   chat.newest = last?.ts ?? null;
@@ -731,7 +731,7 @@ function drawMessages(chat) {
   const out = [];
   let before = null;
   for (const m of chat.msgs) {
-    const id = `${m.ts}|${m.role}|${m.stale ? 1 : 0}`;   // keep drawn bubbles (redrawn images would jump the page); one turning old is redrawn
+    const id = `${m.ts}|${m.role}|${m.stale ? 1 : 0}|${m.decision || ""}`;   // keep drawn bubbles (redrawn images would jump the page); one turning old is redrawn
     const el = chat.bubbles.get(id) || bubble(m, before !== null && before !== m.role);
     chat.bubbles.set(id, el);
     el.classList.remove("first");
