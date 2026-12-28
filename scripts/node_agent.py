@@ -562,6 +562,16 @@ def worker_files_get(data: dict) -> dict:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
 
 
+def project_guide_rpc(data: dict, skill: bool = False) -> dict:
+    """A project's AGENTS.md / skill list (or one skill's text) from this node's folders, secrets hidden (ticket 203660ef)."""
+    from core import projectguide
+    project = str(data.get("project") or "")
+    if skill:
+        text = projectguide.skill_local(project, str(data.get("skill") or ""))
+        return {"ok": True, "text": text}
+    return {"ok": True, **projectguide.guide_local(project)}
+
+
 def _git_cmd(repo: Path, *args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
 
@@ -1387,6 +1397,16 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             return _unauthorized()
         return JSONResponse(await asyncio.to_thread(worker_files_get, await request.json()))
 
+    async def projects_guide(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        return JSONResponse(await asyncio.to_thread(project_guide_rpc, await request.json()))
+
+    async def projects_guide_skill(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        return JSONResponse(await asyncio.to_thread(project_guide_rpc, await request.json(), True))
+
     async def workers_start(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
@@ -1599,6 +1619,8 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/workers/can_parallel", workers_can_parallel, methods=["POST"]),
             Route("/workers/files/put", workers_files_put, methods=["POST"]),
             Route("/workers/files/get", workers_files_get, methods=["POST"]),
+            Route("/projects/guide", projects_guide, methods=["POST"]),
+            Route("/projects/guide/skill", projects_guide_skill, methods=["POST"]),
             Route("/workers/start", workers_start, methods=["POST"]),
             Route("/workers/status/{ref}", workers_status, methods=["GET"]),
             Route("/workers/stop/{ref}", workers_stop, methods=["POST"]),
@@ -1658,6 +1680,10 @@ async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
         return await collect_telemetry()
     if p == "/ask" and method == "POST":
         return await answer_question(str(data.get("question") or ""))
+    if p == "/projects/guide" and method == "POST":
+        return await asyncio.to_thread(project_guide_rpc, data)
+    if p == "/projects/guide/skill" and method == "POST":
+        return await asyncio.to_thread(project_guide_rpc, data, True)
     if p == "/workers/can_parallel" and method == "POST":
         return await asyncio.to_thread(worker_can_parallel, data)
     if p == "/workers/prepare" and method == "POST":

@@ -1257,11 +1257,11 @@ async def project_guide(req: Request):
         return JSONResponse({"error": f"unknown project {name}"}, status_code=404)
     skill = req.query_params.get("skill")
     if skill:
-        text = projectguide.skill_text(name, skill)
+        text = await projectguide.skill_text(name, skill)
         if text is None:
             return JSONResponse({"error": "no such skill"}, status_code=404)
         return JSONResponse({"name": skill, "text": text})
-    return JSONResponse(projectguide.guide(name))
+    return JSONResponse(await projectguide.guide(name))
 
 
 async def chats(req: Request):
