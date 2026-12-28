@@ -34,7 +34,12 @@ trap 'rm -f "$FLAG"' EXIT
 while [ "$(date +%s)" -lt "$end" ]; do
   kill -0 "$JPID" 2>/dev/null || { echo "$(date) Jarvis $JPID already gone, nothing to do" >> "$LOG"; exit 0; }
   if ! busy; then
-    echo "$(date) idle, restarting Jarvis $JPID" >> "$LOG"; echo "${RESTART_REASON:-restarted once idle to load new code}" > "$(dirname "$0")/../var/restart_reason"; kill "$JPID"; exit 0
+    reason=${RESTART_REASON:-restarted once idle to load new code}
+    if [ -x "$HERE/.venv/bin/python" ] && [ -f "$HERE/scripts/restart_namangan.py" ]; then
+      code_out=$(JARVIS_NODE_NAME="${JARVIS_NODE_NAME:-mac}" "$HERE/.venv/bin/python" "$HERE/scripts/restart_namangan.py" --update-only 2>&1) || reason=$code_out
+      [ -n "$code_out" ] && echo "$(date) $code_out" >> "$LOG"
+    fi
+    echo "$(date) idle, restarting Jarvis $JPID" >> "$LOG"; echo "$reason" > "$(dirname "$0")/../var/restart_reason"; kill "$JPID"; exit 0
   fi
   sleep 5
 done

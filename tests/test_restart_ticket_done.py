@@ -49,7 +49,7 @@ def test_script_reports_outcome(tmp_path, monkeypatch):
     assert restartwait.state(f, "t3") == "failed"
 
 
-def _settle(tmp_path, monkeypatch, st):
+def _settle(tmp_path, monkeypatch, st, detail="why"):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from core import runner
@@ -57,7 +57,7 @@ def _settle(tmp_path, monkeypatch, st):
     monkeypatch.setattr(runner, "RESTART_TICKETS", f)
     restartwait.register(f, "t1", "namangan")
     if st != "waiting":
-        restartwait.finish(f, "t1", st == "done", "why")
+        restartwait.finish(f, "t1", st == "done", detail)
     t = SimpleNamespace(ref="t1", jarvis="Waiting", page_id="p", project="P")
     monkeypatch.setattr(runner.board, "find", AsyncMock(return_value=t))
     r = runner.Runner(AsyncMock())
@@ -68,8 +68,18 @@ def _settle(tmp_path, monkeypatch, st):
 
 
 def test_runner_settles_done_after_restart(tmp_path, monkeypatch):
-    r, f = _settle(tmp_path, monkeypatch, "done")
+    r, f = _settle(tmp_path, monkeypatch, "done", detail="")
     assert r._write.call_args.kwargs["jarvis"] == "Done" and restartwait.refs(f) == []
+    assert "new code" in r.notify.call_args.args[2]
+
+
+def test_runner_settles_done_with_old_code_warning(tmp_path, monkeypatch):
+    r, f = _settle(tmp_path, monkeypatch, "done", detail="satira stayed on old code (dirty_skipped, head=7cded68)")
+    kw = r._write.call_args.kwargs
+    assert kw["jarvis"] == "Done"
+    assert "satira stayed on old code" in kw["note"]
+    assert "satira stayed on old code" in kw["log_lines"][0]
+    assert "satira stayed on old code" in r.notify.call_args.args[2]
 
 
 def test_runner_fails_when_restart_failed(tmp_path, monkeypatch):

@@ -63,6 +63,18 @@ def finish(path: Path, ref: str, ok: bool, detail: str = "") -> None:
     _save(path, data)
 
 
+def set_detail(path: Path, ref: str, detail: str) -> None:
+    """Record a detail/warning on a waiting restart entry before it finishes."""
+    if ref in NOT_TICKETS:
+        return
+    data = _load(path)
+    entry = data.get(ref)
+    if entry is None:
+        return
+    entry["detail"] = detail
+    _save(path, data)
+
+
 def state(path: Path, ref: str) -> str:
     """"waiting" while the restart still can happen, "done", "failed" (also when its script died), or "" (none)."""
     entry = _load(path).get(ref)

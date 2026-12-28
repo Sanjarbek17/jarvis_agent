@@ -72,27 +72,36 @@ forward_to_holder() {
   me=$(printf '%s' "${JARVIS_NODE_NAME:-namangan}" | tr 'A-Z' 'a-z')
   case "$holder" in ''|"$me") return 0 ;; esac
   echo "Jarvis runs on $holder, scheduling the safe restart there too:"
-  # the worker belongs to this node, so the holder waits for its own work only (ref and pid 0)
+  # the worker belongs to this node, so the holder waits for its own work only (ref and pid 0),
+  # while keeping the originating ticket ref in JARVIS_RESTART_TICKET so failures to update dev report there.
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$holder" \
-    "JARVIS_NODE_NAME=$holder JARVIS_NO_FORWARD=1 sh \"\$HOME/dev/side_project/projects/jarvis/scripts/safe_restart_namangan.sh\" forwarded 0" \
+    "JARVIS_NODE_NAME=$holder JARVIS_NO_FORWARD=1 JARVIS_RESTART_TICKET=$FORWARD_TICKET sh \"\$HOME/dev/side_project/projects/jarvis/scripts/safe_restart_namangan.sh\" forwarded 0" \
     && return 0
   echo "no ssh to $holder from here, asking its node agent instead:"
-  "$ROOT/.venv/bin/python" "$ROOT/scripts/ask_safe_restart.py" "$holder" \
+  "$ROOT/.venv/bin/python" "$ROOT/scripts/ask_safe_restart.py" "$holder" ${FORWARD_TICKET:+"$FORWARD_TICKET"} \
     || echo "WARNING: could not schedule the restart on $holder" >&2
 }
 
 pos_idx=0
 n_args=0
+ticket_ref=""
 for arg in "$@"; do
   if [ "$arg" != "--now-ish" ]; then
     pos_idx=$((pos_idx + 1))
-    if [ "$pos_idx" -eq 2 ]; then
+    if [ "$pos_idx" -eq 1 ]; then
+      ticket_ref=$arg
+    elif [ "$pos_idx" -eq 2 ]; then
       arg=$(resolve_worker_pid "$arg")
     fi
   fi
   n_args=$((n_args + 1))
   eval "arg_$n_args=\$arg"
 done
+
+case "$ticket_ref" in
+  ""|manual|forwarded|*[!A-Za-z0-9_-]*) FORWARD_TICKET="" ;;
+  *) FORWARD_TICKET=$ticket_ref ;;
+esac
 
 if [ "$n_args" -gt 0 ]; then
   set --
@@ -115,6 +124,7 @@ before=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 systemd-run --user --collect --quiet --unit="$UNIT" --working-directory="$ROOT" \
   --setenv=JARVIS_NODE_NAME="${JARVIS_NODE_NAME:-namangan}" \
   --setenv=JARVIS_RESTART_DELAY="${JARVIS_RESTART_DELAY:-0}" \
+  --setenv=JARVIS_RESTART_TICKET="${JARVIS_RESTART_TICKET:-}" \
   "$ROOT/.venv/bin/python" "$ROOT/scripts/restart_namangan.py" "$@" || {
   echo "ERROR: systemd-run could not start $UNIT" >&2; exit 1; }
 

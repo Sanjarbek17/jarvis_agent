@@ -144,6 +144,7 @@ def test_also_schedules_on_the_node_that_runs_jarvis(tmp_path):
         assert "holdernode" in r.stdout
         args = (tmp_path / "ssh_args").read_text()
         assert "holdernode" in args and "safe_restart_namangan.sh" in args and "forwarded 0" in args
+        assert "JARVIS_RESTART_TICKET=t1" in args
     finally:
         _stop(unit)
 
@@ -155,7 +156,9 @@ def test_asks_the_node_agent_when_ssh_to_the_holder_fails(tmp_path):
         "log = pathlib.Path(__file__).resolve().parent.parent / 'var/logs/restart.log'\n"
         "log.open('a').write('scheduled safe restart on test\\n')\n"
         "time.sleep(20)\n"))
-    (root / "scripts" / "ask_safe_restart.py").write_text("import sys\nprint('asked', sys.argv[1])\n")
+    (root / "scripts" / "ask_safe_restart.py").write_text(
+        f"import sys\nopen({str(tmp_path / 'asked_args')!r}, 'w').write(' '.join(sys.argv[1:]))\nprint('asked', sys.argv[1])\n"
+    )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "curl").write_text("#!/bin/sh\necho '{\"active_holder\":\"holdernode\"}'\n")
@@ -173,6 +176,7 @@ def test_asks_the_node_agent_when_ssh_to_the_holder_fails(tmp_path):
                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
         assert r.returncode == 0, r.stderr
         assert "asked holdernode" in r.stdout and "WARNING" not in r.stderr
+        assert (tmp_path / "asked_args").read_text() == "holdernode t1"
         (root / "scripts" / "ask_safe_restart.py").write_text("raise SystemExit(1)\n")
         r = subprocess.run(["sh", str(root / "scripts" / SCRIPT.name), "t1", "123"],
                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)

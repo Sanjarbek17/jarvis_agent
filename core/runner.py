@@ -1240,9 +1240,15 @@ class Runner:
             if t is not None and t.jarvis == "Waiting":
                 if st == "done":
                     grants.revoke(ref)
-                    await self._write(t, jarvis="Done", note="the restart happened", stage="done",
-                                      log_lines=["Jarvis Done: the restart happened"])
-                    await self.notify(t, "done", "The restart happened; Jarvis is running the new code.", [])
+                    why = restartwait.detail(RESTART_TICKETS, ref)
+                    if why:
+                        await self._write(t, jarvis="Done", note=f"the restart happened, but {why}", stage="done",
+                                          log_lines=[f"Jarvis Done: the restart happened, but {why}"])
+                        await self.notify(t, "done", f"The restart happened, but {why}.", [])
+                    else:
+                        await self._write(t, jarvis="Done", note="the restart happened", stage="done",
+                                          log_lines=["Jarvis Done: the restart happened"])
+                        await self.notify(t, "done", "The restart happened; Jarvis is running the new code.", [])
                 else:
                     why = restartwait.detail(RESTART_TICKETS, ref) or "the restart did not happen"
                     await self._write(t, jarvis="Failed", note=f"the restart did not happen: {why}",
@@ -2512,13 +2518,17 @@ class Runner:
         status, kind = ("Needs me", "needs_me") if question else ("Failed", "failed") if is_error else ("Done", "done")
         if question and await self._auto_answer(card, question, result):
             return
-        if status == "Done" and restartwait.state(RESTART_TICKETS, card.ref) == "waiting":
-            # its worker only scheduled the restart: Done comes when the restart really happened (ticket 68ca829b)
-            await self._write(card, jarvis="Waiting", note="waiting for the restart to happen",
-                              log_lines=[f"Waiting for the restart (it is scheduled, not done yet): {result[-1500:]}"])
-            self.finished[card.ref] = time.monotonic()
-            log.info("%s: worker finished, waiting for its restart", card.ref)
-            return
+        if status == "Done":
+            st = restartwait.state(RESTART_TICKETS, card.ref)
+            if st == "waiting":
+                # its worker only scheduled the restart: Done comes when the restart really happened (ticket 68ca829b)
+                await self._write(card, jarvis="Waiting", note="waiting for the restart to happen",
+                                  log_lines=[f"Waiting for the restart (it is scheduled, not done yet): {result[-1500:]}"])
+                self.finished[card.ref] = time.monotonic()
+                log.info("%s: worker finished, waiting for its restart", card.ref)
+                return
+            if st == "done" and (why := restartwait.detail(RESTART_TICKETS, card.ref)):
+                result = f"{result}\n\nNote: {why}." if result else f"Note: {why}."
         restartwait.forget(RESTART_TICKETS, card.ref)
         if status == "Failed":
             cause = passing_cause(result)

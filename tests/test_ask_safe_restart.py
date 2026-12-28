@@ -22,12 +22,16 @@ def test_endpoint_needs_the_token_and_runs_the_waiting_restart(monkeypatch):
     # never forwarded on, and late enough for the answer to get out before the restart kills the agent
     assert env["JARVIS_NO_FORWARD"] == "1" and float(env["JARVIS_RESTART_DELAY"]) > 5
 
+    calls.clear()
+    r2 = client.post("/cluster/safe_restart", headers={"Authorization": "Bearer tok"}, json={"ticket": "t66278e59"})
+    assert r2.status_code == 200 and calls[0][1]["JARVIS_RESTART_TICKET"] == "t66278e59"
+
 
 def _answer(monkeypatch, status, body):
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
     monkeypatch.setattr(cluster, "node_urls", lambda: {"satira": "https://n"})
     seen = []
-    monkeypatch.setattr(ask_safe_restart.httpx, "post", lambda url, headers, timeout: seen.append((url, headers))
+    monkeypatch.setattr(ask_safe_restart.httpx, "post", lambda url, headers, timeout, **kw: seen.append((url, headers, kw.get("json")))
                         or httpx.Response(status, json=body))
     return seen
 
@@ -35,7 +39,9 @@ def _answer(monkeypatch, status, body):
 def test_script_reports_the_real_outcome(monkeypatch, capsys):
     seen = _answer(monkeypatch, 200, {"ok": True, "output": "safe restart scheduled:"})
     assert ask_safe_restart.main(["satira"]) == 0 and "scheduled" in capsys.readouterr().out
-    assert seen == [("https://n/cluster/safe_restart", {"Authorization": "Bearer tok"})]
+    assert seen == [("https://n/cluster/safe_restart", {"Authorization": "Bearer tok"}, None)]
+    assert ask_safe_restart.main(["satira", "t66278e59"]) == 0
+    assert seen[-1] == ("https://n/cluster/safe_restart", {"Authorization": "Bearer tok"}, {"ticket": "t66278e59"})
     _answer(monkeypatch, 500, {"ok": False, "output": "ERROR: x"})
     assert ask_safe_restart.main(["satira"]) == 1
     _answer(monkeypatch, 404, {})                       # a node agent with older code
