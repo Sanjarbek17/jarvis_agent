@@ -1273,18 +1273,44 @@ function renderList(lines, i, baseIndent, kind, start, out) {
 const WEB_ENDINGS = "com|org|net|io|uz|ru|dev|app|ai|me|co|uk|de|info|xyz|site|online|tech|gg|tv|ly|tj|kz|kg|su|eu|us|biz|pro|link|page|live|cloud|store|shop|blog";
 const LINK = new RegExp(`https?:\\/\\/[^\\s<>()\\]*\`]+|(?<![@\\w./-])(?:[a-z0-9-]+\\.)+(?:${WEB_ENDINGS})\\b(?:\\/[^\\s<>()\\]*\`]*)?`, "gi");
 
+// A ticket ref: 8 hex characters with a digit, standing alone (not inside a longer word, hash, path, link or
+// branch name). Pressing one opens that ticket (ticket 4dfd84c0; the app's Ui.kt does the same).
+const TICKET_REF = /(?<![\w./:#@-])(?=[0-9a-f]*\d)[0-9a-f]{8}(?![\w/-])(?!\.\w)/g;
+
+async function openTicketRef(ref) {
+  try {
+    const { ticket } = await api(`/api/tickets/${encodeURIComponent(ref)}`);
+    location.hash = ticketLink(ticket.project || open?.project || "", ticket.ref || ref);
+  } catch (e) {
+    if (e.status === 404) toast(`${ref} isn't a ticket`);
+    else if (e.status !== 401 || session) toast(e.message);
+  }
+}
+
+/** Text with each ticket ref in it as a pressable link. */
+function refify(text, out) {
+  let at = 0;
+  for (const m of text.matchAll(TICKET_REF)) {
+    out.append(text.slice(at, m.index));
+    at = m.index + m[0].length;
+    const ref = m[0].toLowerCase();
+    out.append(h("a", { class: "ticket-ref", href: "#", title: "Open the ticket", onclick: e => { e.preventDefault(); openTicketRef(ref); } }, m[0]));
+  }
+  out.append(text.slice(at));
+}
+
 /** Text with its web addresses as links: full ones, and bare ones like taxi-plan.sanjarbek17.uz (opened as https). */
 function linkify(text, out) {
   let at = 0;
   for (const m of text.matchAll(LINK)) {
     const shown = m[0].replace(/[.,;:!?'"]+$/, "");
     if (!shown) continue;
-    out.append(text.slice(at, m.index));
+    refify(text.slice(at, m.index), out);
     at = m.index + shown.length;
     const href = /^https?:/i.test(shown) ? shown : `https://${shown}`;
     out.append(h("a", { href, target: "_blank", rel: "noopener noreferrer", text: shown }));
   }
-  out.append(text.slice(at));
+  refify(text.slice(at), out);
 }
 
 function appendText(text, out, allowLinks = true) {
@@ -1501,7 +1527,9 @@ function inline(text, out, opts = {}) {
         if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) {
           code = code.slice(1, -1);
         }
-        out.append(h("code", { text: code }));
+        const codeEl = h("code");
+        if (opts.inLink) codeEl.textContent = code; else refify(code, codeEl);
+        out.append(codeEl);
         i = close + ticks;
         continue;
       }

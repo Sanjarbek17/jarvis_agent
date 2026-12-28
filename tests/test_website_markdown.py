@@ -195,6 +195,37 @@ console.log(JSON.stringify({
     assert out["snippet"] == "Title See README.md and bold code"
 
 
+def test_ticket_refs_open_the_ticket():
+    out = _run_js(r"""
+const html = renderHtml('Done 4dfd84c0 and `a1b2c3d4`, see ticket-4dfd84c0, abcdefab, 12345678a, src/4dfd84c0/x, https://x.com/4dfd84c0 and [4dfd84c0](https://e.com).');
+const calls = [];
+ctx.fetch = async path => {
+  calls.push(path);
+  if (path.endsWith('deadbee1')) return { ok: false, status: 404, headers: { get: () => null }, clone() { return this; }, json: async () => ({ error: 'no such ticket' }) };
+  return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ticket: { ref: 'a1b2c3d4', project: 'Taxi' } }) };
+};
+ctx.location.hash = '#/c/Jarvis/chat1';
+const wrap = new El('div'); wrap.append(ctx.rich('Other project `a1b2c3d4` and deadbee1'));
+const find = n => n.children.flatMap(c => c instanceof El ? [c, ...find(c)] : []);
+const links = find(wrap).filter(e => e.className === 'ticket-ref');
+const ev = { preventDefault() {} };
+links[0].listeners.click[0](ev);
+await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+const hash = ctx.location.hash;
+links[1].listeners.click[0](ev);
+await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+console.log(JSON.stringify({ html, calls, hash, after: ctx.location.hash, toasts: elements.get('toasts').toHtml() }));
+""".replace("const html", "(async () => { const html", 1).replace("}));\n", "}));\n})();\n"))
+    html = out["html"]
+    assert html.count('class="ticket-ref"') == 2  # plain and in code; not in word/path/link/branch
+    assert '<code><a href="#" title="Open the ticket" class="ticket-ref">a1b2c3d4</a></code>' in html
+    assert "ticket-4dfd84c0" in html and "abcdefab" in html and "12345678a" in html
+    assert out["calls"][0] == "/api/tickets/a1b2c3d4"
+    assert out["hash"] == "#/t/Taxi/a1b2c3d4"  # the ticket's own project, not the chat's
+    assert out["after"] == "#/t/Taxi/a1b2c3d4"  # unknown ref opens nothing
+    assert "deadbee1 isn&#39;t a ticket" in out["toasts"] or "deadbee1 isn't a ticket" in out["toasts"]
+
+
 def test_style_css_has_markdown_rules():
     css = (pathlib.Path(appserver.__file__).resolve().parent.parent / "web" / "style.css").read_text()
     for selector in (".md ", ".md-file", ".md-table-wrap", ".md-task", ".bubble.me"):

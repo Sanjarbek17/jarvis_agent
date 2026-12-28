@@ -152,6 +152,8 @@ h1, h2, p { margin: 0; }
   cursor: pointer; border-radius: 3px;
 }
 .md .md-file:hover { text-decoration-style: solid; }
+.md a.ticket-ref { color: var(--accent); text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; }
+.md a.ticket-ref:hover { text-decoration-style: solid; }
 .bubble.me a, .bubble.me .md-file { color: #fff; }
 .bubble.me .md blockquote { border-left-color: rgba(255, 255, 255, .75); background: rgba(255, 255, 255, .12); color: rgba(255, 255, 255, .9); }
 .bubble.me .md th, .bubble.me .md td { border-color: rgba(255, 255, 255, .28); }
