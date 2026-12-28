@@ -12,6 +12,7 @@ is readable by whoever has the file (ticket 31ed52a7).
     POST /api/logout                         ends the session in the Authorization header
 
     GET  /api/projects                       [{name, about}] ("General" first)
+    GET  /api/projects/{name}/guide          {agents: {path, text}|null, skills: [{name, description}], note}; ?skill=X: {name, text}
     GET  /api/chats?project=X                that project's chats, newest first
     POST /api/chats {project, title?}        a new chat
     DELETE /api/chats/{id}                   deletes a chat and its messages (never "updates")
@@ -88,7 +89,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import accounts, answering, board, chatcmd, cluster, livestats, localboard, macremote, origin, tickettext, usagewatch
+from . import accounts, answering, projectguide, board, chatcmd, cluster, livestats, localboard, macremote, origin, tickettext, usagewatch
 from .brain import Brain, is_silent
 from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
@@ -1246,6 +1247,23 @@ async def projects(req: Request):
     return JSONResponse(items)
 
 
+async def project_guide(req: Request):
+    """GET /api/projects/{name}/guide: its AGENTS.md and skill list; ?skill=<name> gives that skill's text."""
+    if not _authorized(req):
+        return _deny(req)
+    name = req.path_params["name"]
+    reload_projects()
+    if name not in PROJECTS:
+        return JSONResponse({"error": f"unknown project {name}"}, status_code=404)
+    skill = req.query_params.get("skill")
+    if skill:
+        text = projectguide.skill_text(name, skill)
+        if text is None:
+            return JSONResponse({"error": "no such skill"}, status_code=404)
+        return JSONResponse({"name": skill, "text": text})
+    return JSONResponse(projectguide.guide(name))
+
+
 async def chats(req: Request):
     if not _authorized(req):
         return _deny(req)
@@ -1798,6 +1816,7 @@ app = Starlette(routes=[
     Route("/api/login", login, methods=["POST"]),
     Route("/api/logout", logout, methods=["POST"]),
     Route("/api/projects", projects),
+    Route("/api/projects/{name}/guide", project_guide),
     Route("/api/chats", chats, methods=["GET", "POST"]),
     Route("/api/chats/{chat}", chat_delete, methods=["DELETE"]),
     Route("/api/chats/{chat}/messages", messages, methods=["GET", "POST"]),

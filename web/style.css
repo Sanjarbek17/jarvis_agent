@@ -535,3 +535,4 @@ h1, h2, p { margin: 0; }
 /* a sent answer shows the ticket question it replies to (ticket 4a33b149) */
 .ticket-quote { text-decoration: none; border-left-color: var(--danger); }
 .ticket-quote span { white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+.guide-text { overflow-y: auto; min-height: 0; max-height: calc(100dvh - 200px); }
