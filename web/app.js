@@ -391,9 +391,9 @@ async function logout() {
 
 function parseRoute() {
   try {
-    const [kind, one, two] = location.hash.slice(2).split("/").map(decodeURIComponent);
+    const [kind, one, two, three] = location.hash.slice(2).split("/").map(decodeURIComponent);
     if (kind === "p" && one) return { view: "chats", project: one };
-    if (kind === "c" && one && two) return { view: "main", project: one, chat: two };
+    if (kind === "c" && one && two) return { view: "main", project: one, chat: two, answering: three || "" };
     if (kind === "workers") return { view: "main", workers: true, worker: one || "" };
     if (kind === "mac") return { view: "main", mac: true };
     if (kind === "b" && one) return { view: "main", project: one, board: true };
@@ -422,7 +422,7 @@ function route() {
   else if (where.workers) showWorkers();
   else if (where.board) showBoard(where.project);
   else if (where.ticket) showTicket(where.project, where.ticket);
-  else if (where.chat) showChat(where.project, where.chat);
+  else if (where.chat) showChat(where.project, where.chat, where.answering);
   else showNothing();
 }
 
@@ -486,8 +486,11 @@ async function newChat(project) {
 
 // --- a chat ----------------------------------------------------------------------------------
 
-function showChat(project, id) {
-  if (open?.id === id && open.project === project && document.getElementById("messages")) return;
+function showChat(project, id, answering = "") {
+  if (open?.id === id && open.project === project && document.getElementById("messages")) {
+    if (answering && open.answering?.ref !== answering) openAnswering(open, answering);
+    return;
+  }
   const chat = open = { id, project, msgs: [], key: null, found: true, pinned: true, newest: null, bubbles: new Map() };
   const title = id === UPDATES ? "Notifications" : chats.find(c => c.id === id)?.title || "Chat";
   document.getElementById("main").replaceChildren(
@@ -510,6 +513,18 @@ function showChat(project, id) {
   else pruneUnread();
   drawChatsIfOpen();
   loadMessages(chat);
+  if (answering) openAnswering(chat, answering);
+}
+
+/** The chat was opened from a "Needs me" ticket's question (ticket 4a33b149): a bar above the input says which
+ *  ticket and question he is answering, and what he sends goes with the ticket's ref. */
+async function openAnswering(chat, ref) {
+  try {
+    const { ticket } = await api(`/api/tickets/${encodeURIComponent(ref)}`);
+    if (ticket.jarvis !== "Needs me") return toast("That ticket isn't waiting for an answer any more.");
+    chat.answering = { ref: ticket.ref, title: ticket.title, question: ticket.question || ticket.note || "" };
+    chat.showAnswering?.();
+  } catch { toast("Can't open that ticket's question."); }
 }
 
 function moveSheet(chat) {
@@ -1661,7 +1676,7 @@ function composer(chat) {
     }
     text.value = "";
     refresh();
-    send(chat, value, null, images, chat.takeReply());
+    send(chat, value, null, images, chat.takeReply(), chat.takeAnswering());
   };
 
   text.value = drafts.get(chat.id) || "";
@@ -1687,13 +1702,26 @@ function composer(chat) {
       h("button", { class: "round", title: "Cancel reply", "aria-label": "Cancel reply", onclick: () => { chat.replyTo = null; showReply(); } }, icon("close")));
   };
   chat.startReply = m => { chat.replyTo = quoteOf(m); showReply(); text.focus(); };
+  const answerBar = h("div", { class: "answer-bar hide" });
+  chat.showAnswering = () => {
+    const a = chat.answering;
+    answerBar.classList.toggle("hide", !a);
+    if (!a) return answerBar.replaceChildren();
+    answerBar.replaceChildren(
+      h("div", { class: "grow" },
+        h("b", { text: `Answering ticket ${a.ref}: ${a.title}` }), h("div", { class: "q", text: a.question })),
+      h("button", { class: "round", title: "Not an answer", "aria-label": "Stop answering this ticket", onclick: () => { chat.answering = null; chat.showAnswering(); } }, icon("close")));
+    text.focus();
+  };
+  chat.takeAnswering = () => { const a = chat.answering; chat.answering = null; chat.showAnswering(); return a?.ref || ""; };
+  if (chat.answering) queueMicrotask(chat.showAnswering);
   chat.takeReply = () => { const m = chat.replyTo; chat.replyTo = null; showReply(); return m; };
   text.addEventListener("keydown", e => { if (e.key === "Escape" && chat.replyTo) { chat.replyTo = null; showReply(); } });
-  const box = h("div", { class: "composer-box" }, replyBar, tray, form);
+  const box = h("div", { class: "composer-box" }, answerBar, replyBar, tray, form);
   return box;
 }
 
-async function send(chat, text, audio, images = [], reply = null) {
+async function send(chat, text, audio, images = [], reply = null, ticket = "") {
   const known = open?.id === chat.id ? open.msgs : chat.msgs;
   const since = known[known.length - 1]?.ts || 0;
   const shown = text || (images.length > 1 ? `${images.length} images` : "Image");
@@ -1714,7 +1742,7 @@ async function send(chat, text, audio, images = [], reply = null) {
     const res = audio
       ? await api(`${path}/voice${reply ? `?reply_to=${reply.ts}` : ""}`, { method: "POST", raw: audio })
       : await api(`${path}/messages`, { method: "POST", json: {
-          text, ...(images.length ? { images } : {}), ...(reply ? { reply_to: reply.ts } : {}) } });
+          text, ...(images.length ? { images } : {}), ...(reply ? { reply_to: reply.ts } : {}), ...(ticket ? { ticket } : {}) } });
     waiting.delete(chat.id);
     thinking.delete(chat.id);
     if (audio && !res.heard) toast("Jarvis couldn't make out that voice message.");
@@ -2089,9 +2117,16 @@ function drawTicket(data, editing = false) {
   }
   const working = t.jarvis === "Working";
   const steps = data.log.filter(l => !l.line.startsWith("• "));
+  const asking = t.jarvis === "Needs me" && t.chat
+    ? h("a", { class: "needs-card", href: `#/c/${encodeURIComponent(t.project)}/${encodeURIComponent(t.chat)}/${encodeURIComponent(t.ref)}` },
+      h("span", { class: "needs-tag", text: "Waiting for your answer" }),
+      h("span", { class: "needs-q", text: t.question || t.note || "Jarvis needs a decision from you." }),
+      h("span", { class: "needs-go", text: "Answer in the chat ›" }))
+    : null;
   box.replaceChildren(...[
+    asking,
     h("div", { class: "meta" }, status, pill(t.jarvis), h("span", { class: "muted small", text: [t.waits && `waits for ${t.waits}`, t.sprint, t.due && `due ${t.due.slice(0, 10)}`, t.ref].filter(Boolean).join(" · ") })),
-    t.note ? h("p", { class: "note", text: t.note }) : null,
+    t.jarvis === "Needs me" ? null : t.note ? h("p", { class: "note", text: t.note }) : null,
     h("div", { class: "actions" },
       t.jarvis === "Queued" || working ? null : act("Queue for Jarvis", "queue", "btn primary"),
       working ? null : t.jarvis && t.jarvis !== "Done" ? act("Take off queue", "unqueue") : null,

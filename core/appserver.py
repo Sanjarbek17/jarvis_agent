@@ -88,7 +88,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import accounts, answering, board, chatcmd, cluster, livestats, localboard, macremote, tickettext, usagewatch
+from . import accounts, answering, board, chatcmd, cluster, livestats, localboard, macremote, origin, tickettext, usagewatch
 from .brain import Brain, is_silent
 from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
@@ -818,10 +818,29 @@ def reply_context(m: dict) -> str:
     return f"[Replying to this earlier message from {who}:\n{(body.strip() or '[no text]')[:3000]}\n]\n\n"
 
 
-async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = (), reply_to=None, resume: bool = False) -> dict:
+async def _answering_line(ref: str) -> str:
+    """For the brain: this message answers the question of a ticket waiting in "Needs me" (ticket 4a33b149)."""
+    if not ref:
+        return ""
+    try:
+        t = await board.find_any(ref.strip().lower())
+    except Exception:
+        log.exception("finding ticket %s for an answer failed", ref)
+        return ""
+    if not t:
+        return ""
+    return (f"[Sanjar pressed the question of ticket {t.ref} \"{t.title}\" ({t.project}) and is answering it here. "
+            f"Question: {t.note[:1500]}\nTreat his message as the answer: call answer_task with ticket_ref {t.ref} "
+            f"(his decision as a clear instruction, his words in original_message). If it is not an answer, "
+            f"talk to him normally.]\n\n")
+
+
+async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = (), reply_to=None, resume: bool = False,
+              ticket: str = "") -> dict:
     """Sanjar says `text` in this chat; returns Jarvis's message (both are saved). images: names of
     photos he attached (from save_upload); the brain gets their paths and looks at them itself.
-    reply_to: the ts of the message he's answering; an unknown one is ignored (the message still goes)."""
+    reply_to: the ts of the message he's answering; an unknown one is ignored (the message still goes).
+    ticket: the ref of the "Needs me" ticket this message answers (ticket 4a33b149): Jarvis is told which one."""
     if not resume and (captured := await accounts.capture_claude_token(text)):
         # a Claude token pasted here: saved before it is redacted below, answered without the brain
         chat["messages"].append({"role": "me", "text": _kept(text), "ts": time.time()})
@@ -880,7 +899,8 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     try:
         replying = reply_context(answered) if answered else ""
         live, report = await livestats.live_for(chat["project"], text)    # status: live numbers first, in code (0960b065)
-        prompt = f"{context_line(chat['project'])} {SIGNED_IN}\n{earlier}{live}{replying}{attached}{text}"
+        about = await _answering_line(ticket)
+        prompt = f"{context_line(chat['project'])} {SIGNED_IN}\n{earlier}{live}{replying}{about}{attached}{text}"
         with answering.mark(chat["id"]):                      # a restart waits for this answer (11ff3b8a)
             try:
                 reply = await brain.reply(prompt, on_step=_on_step)
@@ -1221,7 +1241,8 @@ async def messages(req: Request):
             return JSONResponse({"error": "Those images aren't on the Mac. Attach them again."}, status_code=400)
         if not text and not images:
             return JSONResponse({"error": "empty"}, status_code=400)
-        return JSONResponse(await ask(chat, text, images=images, reply_to=body.get("reply_to")))
+        return JSONResponse(await ask(chat, text, images=images, reply_to=body.get("reply_to"),
+                                           ticket=str(body.get("ticket") or "")))
     recent = mark_stale(_for_reader(chat["messages"][-200:]))
     if chat["messages"] and req.query_params.get("peek") != "1":
         save_read(chat["id"], chat["messages"][-1]["ts"])
@@ -1628,10 +1649,31 @@ async def accounts_switch(req: Request):
     return JSONResponse({"reply": reply, "ok": not reply.lstrip().startswith("⚠️")})
 
 
-def _ticket_json(t: board.Ticket) -> dict:
-    return {"ref": t.ref, "project": t.project, "title": t.title, "status": t.status, "jarvis": t.jarvis,
-            "note": t.note, "sprint": t.sprint, "due": t.due, "url": t.url, "edited": t.edited,
-            "waits": board.waits_for(t) if t.jarvis == "Queued" else ""}
+def ticket_chat(t: board.Ticket, create: bool = False) -> str:
+    """The app chat a "Needs me" question is answered in (ticket 4a33b149): the chat the ticket was filed from
+    (core/origin.py), else the project's latest chat; create=True makes the project's updates chat if it has none.
+    "" when there is none (and create is off)."""
+    asked = origin.get(t.ref).get("chat", "")
+    if asked and asked != UPDATES and load_chat(asked):
+        return asked
+    name = find_project(t.project)
+    if not name or name == GENERAL:
+        return ""
+    if latest := chats_of(name):
+        return latest[0]["id"]
+    return new_chat(name, f"{name} updates")["id"] if create else ""
+
+
+def _ticket_json(t: board.Ticket, with_chat: bool = False) -> dict:
+    out = {"ref": t.ref, "project": t.project, "title": t.title, "status": t.status, "jarvis": t.jarvis,
+           "note": t.note, "sprint": t.sprint, "due": t.due, "url": t.url, "edited": t.edited,
+           "waits": board.waits_for(t) if t.jarvis == "Queued" else ""}
+    if t.jarvis == "Needs me":
+        out["question"] = t.note        # the question waiting for his answer (the runner keeps it in the note)
+        if with_chat:
+            out["chat"] = ticket_chat(t, create=True)
+            out["chat_title"] = (load_chat(out["chat"]) or {}).get("title", "") if out["chat"] else ""
+    return out
 
 
 def _column_rank(name: str) -> tuple[int, str]:
@@ -1675,8 +1717,8 @@ async def ticket_view(req: Request):
         return JSONResponse({"error": "no such ticket"}, status_code=404)
     if req.method == "GET":
         if localboard.is_local_page(t.page_id):
-            return JSONResponse({"ticket": _ticket_json(t), **localboard.details(ref)})
-        return JSONResponse({"ticket": _ticket_json(t), "text": "\n".join(await board.body_lines(t.page_id)), "log": []})
+            return JSONResponse({"ticket": _ticket_json(t, True), **localboard.details(ref)})
+        return JSONResponse({"ticket": _ticket_json(t, True), "text": "\n".join(await board.body_lines(t.page_id)), "log": []})
     data = await req.json()
     action = data.get("action")
     running = {w["ref"] for w in (await asyncio.to_thread(worker_status) if worker_status else {"workers": []})["workers"]}

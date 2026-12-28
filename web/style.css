@@ -518,3 +518,14 @@ h1, h2, p { margin: 0; }
 .quota-left.warning { color: #f5a623; }
 .quota-left.danger { color: #ff8589; }
 .acct-btn:disabled { opacity: .5; cursor: default; }
+
+/* A "Needs me" ticket's question, first on its page (ticket 4a33b149) */
+.needs-card { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border-radius: 12px; text-decoration: none; color: var(--text);
+  background: rgba(229, 72, 77, .14); border: 2px solid var(--danger); }
+.needs-tag { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #ff8589; }
+.needs-q { font-size: 18px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; white-space: pre-wrap; }
+.needs-go { align-self: flex-start; margin-top: 4px; padding: 8px 14px; border-radius: 999px; background: var(--danger); color: #fff; font-weight: 700; }
+.answer-bar { display: flex; align-items: center; gap: 8px; padding: 8px 14px 0; background: var(--bar); border-top: 2px solid var(--danger); }
+.answer-bar:not(.hide) ~ .tray, .answer-bar:not(.hide) ~ .composer { border-top: none; }
+.answer-bar .grow { flex: 1; min-width: 0; font-size: 13px; }
+.answer-bar .q { max-height: 6.5em; overflow-y: auto; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
