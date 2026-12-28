@@ -818,21 +818,49 @@ def reply_context(m: dict) -> str:
     return f"[Replying to this earlier message from {who}:\n{(body.strip() or '[no text]')[:3000]}\n]\n\n"
 
 
-async def _answering_line(ref: str) -> str:
-    """For the brain: this message answers the question of a ticket waiting in "Needs me" (ticket 4a33b149)."""
+async def _ticket_asked(ref: str) -> "board.Ticket | None":
     if not ref:
-        return ""
+        return None
     try:
-        t = await board.find_any(ref.strip().lower())
+        return await board.find_any(ref.strip().lower())
     except Exception:
         log.exception("finding ticket %s for an answer failed", ref)
-        return ""
+        return None
+
+
+_OUTCOMES = ("Decide what his message means and act on it, exactly one of: it gives the missing answer or decision -> "
+             "answer_task (his decision as a clear instruction, his words in original_message; this queues the ticket "
+             "again); it says the work is not needed / cancelled / forget it -> drop_ticket with his words as the reason; "
+             "it says it is already done or he did it himself -> mark_done with his words as the reason. Whatever you "
+             "pick, the ticket must leave \"Needs me\". Only if his message is not about the question at all, talk to "
+             "him normally.")
+
+
+def _answering_line(t: "board.Ticket | None") -> str:
+    """For the brain: this message answers the question of a ticket waiting in "Needs me" (ticket 4a33b149)."""
     if not t:
         return ""
-    return (f"[Sanjar pressed the question of ticket {t.ref} \"{t.title}\" ({t.project}) and is answering it here. "
-            f"Question: {t.note[:1500]}\nTreat his message as the answer: call answer_task with ticket_ref {t.ref} "
-            f"(his decision as a clear instruction, his words in original_message). If it is not an answer, "
-            f"talk to him normally.]\n\n")
+    return (f"[Sanjar is answering the question of ticket {t.ref} \"{t.title}\" ({t.project}) here. "
+            f"Question: {t.note[:1500]}\nTreat his message as the answer to it. {_OUTCOMES} ticket_ref is {t.ref}.]\n\n")
+
+
+async def _waiting_here(chat: dict) -> str:
+    """He typed in a chat without the "Answering ticket" bar (old page, lost bar, a restart): the tickets still in
+    "Needs me" that were filed from this chat are told to the brain, so a clear answer still updates the ticket."""
+    name = chat.get("project")
+    if not name or name == GENERAL:
+        return ""
+    try:
+        tickets = [t for t in await board.all_tickets(name) if t.jarvis == "Needs me" and ticket_chat(t) == chat["id"]]
+    except Exception:
+        log.exception("finding the tickets waiting in chat %s failed", chat["id"])
+        return ""
+    if not tickets:
+        return ""
+    lines = "\n".join(f"- {t.ref} \"{t.title}\": {t.note[:600]}" for t in tickets[:5])
+    return ("[These tickets are waiting for his answer in \"Needs me\" and were filed from this chat:\n" + lines +
+            "\nIf his message clearly answers one of them (even without saying which), act on it with ticket_ref "
+            f"of that ticket. {_OUTCOMES} If it is not about any of them, ignore this note.]\n\n")
 
 
 async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = (), reply_to=None, resume: bool = False,
@@ -853,10 +881,15 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     earlier = _unseen_pushes(chat)
     chat["seen_pushes"] = time.time()
     answered = find_message(chat, reply_to) if reply_to is not None else None
+    asked = await _ticket_asked(ticket)
+    if asked and asked.jarvis != "Needs me" and not resume:
+        asked = None                 # already answered or closed: not an answer any more
     if not resume:       # resume: his message is already the chat's last one, saved before the restart (ticket 90e3ca19)
         chat["messages"].append({"role": "me", "text": _kept(text), "ts": time.time(), **({"voice": True} if voice else {}),
                                  **({"images": list(images)} if images else {}),
-                                 **({"reply": quote(answered)} if answered else {})})
+                                 **({"reply": quote(answered)} if answered else {}),
+                                 **({"ticket": {"ref": asked.ref, "title": asked.title, "question": asked.note[:1500]}}
+                                    if asked else {})})
     is_cmd = not images and not voice and chatcmd.is_command(text)
     if chat["title"] == "New chat" and not is_cmd:
         chat["title"] = (text[:40] + ("…" if len(text) > 40 else "")) if text else "Image"
@@ -899,7 +932,7 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
     try:
         replying = reply_context(answered) if answered else ""
         live, report = await livestats.live_for(chat["project"], text)    # status: live numbers first, in code (0960b065)
-        about = await _answering_line(ticket)
+        about = _answering_line(asked) or await _waiting_here(chat)
         prompt = f"{context_line(chat['project'])} {SIGNED_IN}\n{earlier}{live}{replying}{about}{attached}{text}"
         with answering.mark(chat["id"]):                      # a restart waits for this answer (11ff3b8a)
             try:
@@ -1844,7 +1877,8 @@ async def resume_lost_answers(now: float | None = None) -> list[str]:
 async def _resume_one(chat: dict, last: dict) -> None:
     try:
         await ask(chat, last.get("text") or "", voice=bool(last.get("voice")), images=last.get("images") or [],
-                  reply_to=(last.get("reply") or {}).get("ts"), resume=True)
+                  reply_to=(last.get("reply") or {}).get("ts"), resume=True,
+                  ticket=(last.get("ticket") or {}).get("ref", ""))
     except Exception:
         log.exception("answering chat %s again after the restart failed", chat["id"])
 

@@ -529,3 +529,7 @@ h1, h2, p { margin: 0; }
 .answer-bar:not(.hide) ~ .tray, .answer-bar:not(.hide) ~ .composer { border-top: none; }
 .answer-bar .grow { flex: 1; min-width: 0; font-size: 13px; }
 .answer-bar .q { max-height: 6.5em; overflow-y: auto; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* a sent answer shows the ticket question it replies to (ticket 4a33b149) */
+.ticket-quote { text-decoration: none; border-left-color: var(--danger); }
+.ticket-quote span { white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }

@@ -953,6 +953,10 @@ function bubble(m, gap) {
   // a report whose numbers are no longer current is greyed out (ticket 0a97efa8; the server decides)
   const el = h("div", { class: `bubble ${m.role === "me" ? "me" : ""} ${gap ? "gap" : ""} ${m.stale ? "stale" : ""}` });
   if (m.ts) el.dataset.ts = String(m.ts);
+  if (m.ticket) {   // an answer to a "Needs me" ticket (ticket 4a33b149): which ticket and question, also after a reload
+    el.append(h("a", { class: "quote ticket-quote", href: ticketLink(open?.project || "", m.ticket.ref), title: "Open the ticket" },
+      h("b", { text: `Answer to ticket: ${m.ticket.title}` }), h("span", { text: m.ticket.question || "" })));
+  }
   if (m.reply) {
     el.append(h("button", { class: "quote", title: "Show that message", onclick: () => jumpTo(m.reply.ts) },
       h("b", { text: m.reply.role === "me" ? "You" : "Jarvis" }), h("span", { text: snippet(m.reply) })));
