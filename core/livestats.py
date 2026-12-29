@@ -33,9 +33,10 @@ _locks: dict[str, asyncio.Lock] = {}
 STATUS = re.compile(r"\b(status|statusi|holat\w*|statist\w*|stats?|views?|ko'?rish\w*|ko‘rish\w*|prosmotr\w*|"
                     r"followers?|obunachi\w*|podpischik\w*|просмотр\w*|статус\w*|статистик\w*|подписчик\w*|"
                     r"how many|nechta|qancha)\b", re.I)
-# which project a message outside its project chat is about (Telegram, General); "instagram" alone = both
-MENTIONS = {"Haydovchi darslari": re.compile(r"haydovchi|driving|yo'?l harakat", re.I),
-            "Instagram Channels": re.compile(r"instagram channels|inglizcha|ingliz|english channel|rust|learn\.rust|"
+# which project a message outside its project chat is about (Telegram, General); "instagram" alone = both. "rust": the
+# Rust account was renamed to @haydovchi_darslari (ticket cfae00ff)
+MENTIONS = {"Haydovchi darslari": re.compile(r"haydovchi|driving|yo'?l harakat|\brust\b", re.I),
+            "Instagram Channels": re.compile(r"instagram channels|inglizcha|ingliz|english channel|"
                                              r"read\.classics|books? channel|kanallar", re.I)}
 BOTH = re.compile(r"instagram|insta\b|reels?\b|kanal", re.I)
 
@@ -57,9 +58,7 @@ def accounts(project: str) -> list[dict]:
 
 
 PROJECTS = ("Haydovchi darslari", "Instagram Channels")
-# read.classics.daily: Sanjar retired it 2026-12-30. learn.rust.daily: renamed to @haydovchi_darslari (ticket cfae00ff),
-# the same Instagram account that Haydovchi darslari reads; its old name now shows no profile (followers None).
-RETIRED = {"read.classics.daily", "learn.rust.daily"}
+RETIRED = {"read.classics.daily"}  # Sanjar retired it 2026-12-30
 
 
 async def accounts_anywhere(project: str) -> tuple[list[dict], str]:
@@ -195,7 +194,8 @@ def text(res: dict) -> str:
             lines.append(f"- @{a['account']}: couldn't read it now ({a['error'][:120]})")
             continue
         views = ", ".join(f"{r['views'] if r.get('views') is not None else '?'}" for r in a.get("reels", []))
-        lines.append(f"- @{a['account']}: {a.get('followers')} followers; views of the newest reels (newest first): {views or 'none yet'}"
+        count = "follower count unreadable" if a.get("followers") is None else f"{a['followers']} followers"
+        lines.append(f"- @{a['account']}: {count}; views of the newest reels (newest first): {views or 'none yet'}"
                      + "".join(f"\n  {r['url']} {r.get('views')} views" for r in a.get("reels", [])[:6]))
     if res["project"] == "Haydovchi darslari" and (c := last_check()):
         old = time.time() - c["at"]
