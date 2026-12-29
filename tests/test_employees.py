@@ -121,3 +121,15 @@ def test_employees_endpoint(sign_in, monkeypatch):
     assert r.status_code == 200
     d = r.json()
     assert d["busy"] == 1 and {e["id"]: e["state"] for e in d["employees"]}["tester"] == "busy"
+
+
+def test_board_edit_queue_hands_idle_ticket_to_jarvis(fresh, monkeypatch, capsys):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+    import board as cli
+    t = localboard.add_ticket("A", "idle", "x", queued=False)
+    monkeypatch.setattr(sys, "argv", ["board.py", "edit", t.ref, "--employee", "designer", "--queue"])
+    assert cli.main() == 0
+    got = localboard.get(t.ref)
+    assert got.jarvis == "Queued" and got.employee == "designer"
+    assert cli.main() == 1            # already queued
