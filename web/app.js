@@ -2562,6 +2562,7 @@ function drawWorkerDetail(w) {
   if (!box) return;
   document.getElementById("workers").dataset.open = workerOpen ? "1" : "";
   if (!w) {
+    delete box.dataset.sig;
     box.replaceChildren(h("p", { class: "empty", text: workerOpen ? "This worker has finished. Its result is in the ticket." : "" }),
       workerOpen ? h("a", { class: "btn", href: "#/workers", text: "Back to the workers" }) : null);
     return;
@@ -2578,6 +2579,11 @@ function drawWorkerDetail(w) {
   const feed = (data?.log || []).filter(l => l.line.startsWith("• ")).slice(-40)
     .map(l => l.line.startsWith("• said: ") ? { said: l.line.slice(8) } : { step: cap1(l.line.slice(2).replace(/^running:\s*/i, "")) });
   const stage = stageText(w);
+  // Nothing new to show: leave the page alone. Rebuilding identical content still resets scroll, selection and the open "Technical details".
+  const sig = JSON.stringify([w, feed, data?.ticket?.note || "", runningFor(w)]);
+  if (box.dataset.sig === sig && box.firstChild) return;
+  box.dataset.sig = sig;
+  const techOpen = box.querySelector("details.tech")?.open;
   const tech = [w.ref, w.model_label || w.model, w.account, w.host].filter(Boolean).join(" · ");
   box.replaceChildren(h("div", { class: "wd" },
     h("div", { class: "wd-head" },
@@ -2596,7 +2602,7 @@ function drawWorkerDetail(w) {
         : h("div", { class: "step-line muted small", text: "↳ " + e.step })))) : null,
     data?.ticket?.note ? h("div", {}, h("div", { class: "wsect", text: "Result so far" }), h("p", { text: data.ticket.note })) : null,
     h("a", { class: "btn open-ticket", href: ticketLink(w.project, w.ref) }, h("span", { text: "Open the ticket" }), wIcon("ext")),
-    h("details", { class: "tech" }, h("summary", { text: "Technical details" }),
+    h("details", { class: "tech", open: techOpen }, h("summary", { text: "Technical details" }),
       h("div", { class: "small muted", text: tech }), h("div", { class: "small muted", text: w.title }))));
 }
 
