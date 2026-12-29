@@ -1,5 +1,7 @@
 """Ticket 0960b065: a status question about the Instagram projects gets numbers read right now, in code."""
 import asyncio
+import json
+import subprocess
 import time
 
 from core import appserver, livestats
@@ -13,7 +15,8 @@ def test_spots_status_questions_in_three_languages():
 
 def test_which_project_a_message_is_about():
     assert livestats.projects_of("haydovchi status") == ["Haydovchi darslari"]
-    assert livestats.projects_of("rust channel views") == ["Instagram Channels"]
+    assert livestats.projects_of("english channel views") == ["Instagram Channels"]
+    assert livestats.projects_of("rust channel views") == ["Haydovchi darslari"]    # renamed (ticket cfae00ff)
     assert livestats.projects_of("instagram status") == list(livestats.PROJECTS)
     assert livestats.projects_of("taxi app status") == []
 
@@ -108,9 +111,21 @@ def test_haydovchi_without_profile_has_no_accounts(tmp_path, monkeypatch):
     assert [a["account"] for a in livestats.accounts("Haydovchi darslari")] == ["haydovchi_darslari"]
 
 
-def test_renamed_rust_account_is_not_read_twice(monkeypatch, tmp_path):
-    ch = tmp_path / "instagram_channels"
-    (ch / "accounts" / "code-chrome").mkdir(parents=True)
-    (ch / "channels.json").write_text('{"code": {"username": "learn.rust.daily"}}')
-    monkeypatch.setattr(livestats, "CHANNELS", ch)
-    assert livestats.accounts("Instagram Channels") == []
+def test_followers_are_read_from_the_header_and_never_guessed():
+    """Header texts as Instagram shows them; the 0 one is @inglizcha.oson.qoida's (ticket 5c125e89)."""
+    headers = {"inglizcha.oson.qoida\n0 followers\n0 following": 0, "x\n1 follower\n2 following": 1,
+               "x\n5 followers": 5, "x\n1,234 followers": 1234, "x\n4.9K followers": 4900, "x\n1.2M followers": 1200000,
+               "x\n0 following": None, "x\nfollowers": None, "": None}
+    code = (f"import {{followers}} from {json.dumps((livestats.HERE / 'scripts' / 'ig_parse.mjs').as_uri())};"
+            f"console.log(JSON.stringify({json.dumps(list(headers))}.map(followers)))")
+    r = subprocess.run([livestats.NODE, "--input-type=module", "-e", code], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == list(headers.values())
+
+
+def test_unreadable_count_is_said_and_a_real_zero_is_shown():
+    def line(n):
+        return livestats.text({"project": "Instagram Channels", "at": time.time(),
+                               "accounts": [{"account": "a", "followers": n, "reels": []}]})
+    assert "0 followers" in line(0)
+    assert "follower count unreadable" in line(None) and "None" not in line(None) and "0 followers" not in line(None)

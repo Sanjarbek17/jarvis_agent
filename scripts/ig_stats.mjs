@@ -6,6 +6,7 @@
 // the folder is a copy of a real Chrome profile (haydovchi_darslari/posting/chrome-profile), which needs the real keychain.
 // Prints one JSON line: {account, followers, reels: [{url, views}], fetched_at} or {account, error}.
 import { chromium } from "/Users/sanjarbek/dev/side_project/projects/haydovchi_darslari/studio/node_modules/playwright-core/index.mjs";
+import { followers, num } from "./ig_parse.mjs";
 
 const arg = (name, dflt = "") => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : dflt; };
 const profile = arg("profile"), account = arg("account"), want = Number(arg("reels", "6"));
@@ -13,15 +14,6 @@ const own = process.argv.includes("--own-profile");
 const UA = own
   ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
   : "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
-
-// "1,234" "4.9K" "1.2M" "12 ming" -> number (null if unreadable)
-const num = (s) => {
-  if (s == null) return null;
-  const m = String(s).replace(/\s/g, "").replace(/,/g, "").match(/^([\d.]+)([KkMm]?)/);
-  if (!m) return null;
-  const n = parseFloat(m[1]) * ({ k: 1e3, m: 1e6 }[m[2].toLowerCase()] || 1);
-  return Math.round(n);
-};
 
 let ctx;
 const out = { account, fetched_at: new Date().toISOString() };
@@ -35,7 +27,9 @@ try {
   await page.waitForTimeout(6000);
   if (/accounts\/login|challenge/.test(page.url())) throw new Error(`not logged in (${page.url()})`);
   const header = await page.locator("header").innerText().catch(() => "");
-  out.followers = num(header.match(/([\d.,]+\s*[KkMm]?)\s+followers/)?.[1]);
+  // a renamed or removed account (or a page that didn't load) has no header: a failed read, not an empty account
+  if (!header.trim()) throw new Error("no profile on the page: wrong or old account name, or it didn't load");
+  out.followers = followers(header);
   const tiles = page.locator('a[href*="/reel/"]');
   const reels = [];
   for (let i = 0; i < Math.min(await tiles.count(), want); i++) {
