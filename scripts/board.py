@@ -6,7 +6,7 @@
     .venv/bin/python scripts/board.py add <project> <title> [--text-file F | --text T] [--sprint S] [--queue]
                                           [--start-after "YYYY-MM-DD HH:MM" | HH:MM] [--after <ref>] [--host mac] [--employee <id>]
     .venv/bin/python scripts/board.py edit <ref> [--title T] [--text-file F | --text T] [--sprint S] [--status S]
-                                          [--start-after ...] [--after <ref>] [--host mac|andijon|namangan|""] [--employee <id>|""]
+                                          [--start-after ...] [--after <ref>] [--host mac|andijon|namangan|""] [--employee <id>|""] [--queue]
     .venv/bin/python scripts/board.py log <ref> <line>...
 
 --text-file - reads the text from stdin. Only Jarvis moves a ticket's Jarvis state; `add --queue` hands a
@@ -156,6 +156,11 @@ def main() -> int:
         if fields["after"] and not localboard.get(fields["after"]):
             print(f"No ticket {a.after} on the boards on the Mac", file=sys.stderr)
             return 1
+        if a.queue:        # hand an existing, idle ticket to Jarvis (ticket 76a71d75: queue it once its prerequisite is live)
+            if t.jarvis in ("Queued", "Working"):
+                print(f"{t.ref} is already {t.jarvis}", file=sys.stderr)
+                return 1
+            fields["jarvis"] = "Queued"
         localboard.set_fields(t.ref, **{k: v for k, v in fields.items() if v is not None})
     else:
         localboard.append_log(t.page_id, a.lines)
