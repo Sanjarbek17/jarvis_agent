@@ -878,6 +878,7 @@ def worker_start(data: dict) -> dict:
         "worktrees": data.get("worktrees") or [],
         "started": time.time(),
         "host": NODE_NAME,
+        "scope": workerscope.unit_of(cmd),
     }
     with _workers_file() as workers:
         workers[ref] = entry
@@ -904,6 +905,8 @@ def worker_status(ref: str, offset: int = 0) -> dict:
     pid = int(w.get("pid") or 0)
     _last_poll[ref] = time.time()
     alive = _entry_alive(w)
+    if not alive:
+        workerscope.stop_if_ended(w)      # test browsers it left behind keep the scope (and the CPU) busy
     log_path = Path(w.get("log") or "")
     chunk = ""
     next_offset = max(0, int(offset))
@@ -986,6 +989,7 @@ def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = Fa
 
 
 def _drop_entry(ref: str, w: dict) -> None:
+    workerscope.stop_if_ended(w)
     with _workers_file() as workers:
         if (workers.get(ref) or {}).get("pid") == w.get("pid"):      # not a newer worker started meanwhile
             workers.pop(ref, None)
@@ -1002,6 +1006,9 @@ def drop_gone_workers(skip: str = "") -> list[str]:
     runner's cleanup call is the normal way out; this node settles by itself what no call can: entries from before
     that call existed, of a runner that never came back, or marked unwanted while their worker still ran."""
     now, dropped = time.time(), []
+    if sys.platform.startswith("linux"):
+        for unit in workerscope.sweep(STATE):
+            log.info("stopped worker scope %s: no running worker owns it", unit)
     for ref, w in _load_json_dict(REMOTE_WORKERS).items():
         if ref == skip or not isinstance(w, dict) or _entry_alive(w):
             continue

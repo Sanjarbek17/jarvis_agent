@@ -530,7 +530,7 @@ def _set_worker(ref: str, entry: dict | None) -> None:
     full) is logged, never raised: it ended the following of a healthy worker on 18 Nov (ticket 9304deae)."""
     data = _workers()
     if entry is None:
-        data.pop(ref, None)
+        workerscope.stop_if_ended(data.pop(ref, None))     # leftovers of a finished worker end with its scope
     else:
         data[ref] = entry
     try:
@@ -1198,6 +1198,7 @@ class Runner:
                     await self._sweep_stuck()
                     await close_chrome_of("mac", 30 * 60)      # pages the Mac worker opened for a step
                     await close_chrome_of("", 3 * 3600)        # and anything left over (ticket 3a61de45)
+                    await asyncio.to_thread(workerscope.sweep, STATE)   # scopes of workers that are gone (ticket a959d976)
                 except Exception:
                     log.exception("stuck-ticket sweep failed")
             await asyncio.sleep(POLL_SECONDS)
@@ -2206,6 +2207,7 @@ class Runner:
                         offset, replay_until = path.stat().st_size if attempt and path.exists() else 0, -1
                         # own systemd scope, so restarting jarvis.service doesn't kill it (ticket 7b8178cf)
                         wcmd, scope_env = workerscope.scoped_cmd(make_cmd(prompt, run_engine), card.ref)
+                        scope_unit = workerscope.unit_of(wcmd)
                         with path.open("ab") as out:
                             proc = await asyncio.create_subprocess_exec(
                                 *wcmd, cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
@@ -2216,7 +2218,7 @@ class Runner:
                         _set_worker(card.ref, {"pid": proc.pid, "born": procid.identity(proc.pid),
                                                "project": card.project, "log": str(path),
                                                "offset": offset, "attempt": attempt, "started": time.time(),
-                                               "host": NODE_NAME, "engine": run_engine,
+                                               "host": NODE_NAME, "engine": run_engine, "scope": scope_unit,
                                                "worktrees": [[str(a), str(b)] for a, b in worktrees]})
                     stream = _follow(path, offset, handle, replay_until)
                 last_handle = handle
