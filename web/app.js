@@ -492,7 +492,7 @@ function showChat(project, id, answering = "") {
     if (answering && open.answering?.ref !== answering) openAnswering(open, answering);
     return;
   }
-  const chat = open = { id, project, msgs: [], key: null, found: true, pinned: true, newest: null, bubbles: new Map() };
+  const chat = open = { id, project, msgs: [], key: null, found: true, pinned: true, newest: null, bubbles: new Map(), window: PAGE_MSGS };
   const title = id === UPDATES ? "Notifications" : chats.find(c => c.id === id)?.title || "Chat";
   document.getElementById("main").replaceChildren(
     h("header", { class: "top" },
@@ -509,6 +509,7 @@ function showChat(project, id, answering = "") {
   document.getElementById("messages").addEventListener("scroll", e => {
     chat.pinned = e.target.scrollHeight - e.target.scrollTop - e.target.clientHeight < 80;
     if (chat.pinned) document.getElementById("jump")?.classList.add("hide");
+    if (e.target.scrollTop < 120 && chat.msgs.length > chat.window) showEarlier(chat, e.target);
   });
   document.getElementById("composer-text")?.focus();
   if (id === UPDATES) clearUnread();
@@ -681,6 +682,18 @@ function reportRead(chat, msgs) {
     .catch(() => { if (chat.reportedRead === ts) chat.reportedRead = 0; });
 }
 
+const PAGE_MSGS = 40;   // ticket 90432f01: the newest messages (and their images) load first; older ones as he scrolls up
+
+/** Add an older page above what he reads; the message he's on stays where it is. */
+function showEarlier(chat, box) {
+  const height = box.scrollHeight;
+  const top = box.scrollTop;
+  chat.window += PAGE_MSGS;
+  chat.key = null;
+  drawMessages(chat);
+  box.scrollTop = top + (box.scrollHeight - height);
+}
+
 async function loadMessages(chat) {
   try {
     const res = await request(`/api/chats/${encodeURIComponent(chat.id)}/messages`);
@@ -754,21 +767,24 @@ function drawMessages(chat) {
   const th = thinking.get(chat.id);
   const last = chat.msgs[chat.msgs.length - 1];
   const thKey = th ? `${th.step}|${th.steps?.length || 0}|${th.expanded ? 1 : 0}` : "";
-  const key = `${chat.found}|${chat.msgs.length}|${last?.ts}|${wait?.since}|${!!wait}|${thKey}|${chat.msgs.filter(m => m.decision).length}`;
+  const key = `${chat.found}|${chat.window}|${chat.msgs.length}|${last?.ts}|${wait?.since}|${!!wait}|${thKey}|${chat.msgs.filter(m => m.decision).length}`;
   if (key === chat.key) return;
   const arrived = chat.newest !== null && last?.ts !== chat.newest;
   chat.newest = last?.ts ?? null;
   chat.key = key;
 
+  // only the newest `window` messages are drawn, and built from the newest to the oldest so their images are
+  // requested in that order; the page order stays oldest first
+  const from = Math.max(0, chat.msgs.length - chat.window);
   const out = [];
-  let before = null;
-  for (const m of chat.msgs) {
+  let before = chat.msgs.length > from ? chat.msgs[chat.msgs.length - 1].role : null;
+  for (let i = chat.msgs.length - 1; i >= from; i--) {
+    const m = chat.msgs[i];
     const id = `${m.ts}|${m.role}|${m.stale ? 1 : 0}|${m.decision || ""}`;   // keep drawn bubbles (redrawn images would jump the page); one turning old is redrawn
-    const el = chat.bubbles.get(id) || bubble(m, before !== null && before !== m.role);
+    const el = chat.bubbles.get(id) || bubble(m, i > 0 && chat.msgs[i - 1].role !== m.role);
     chat.bubbles.set(id, el);
     el.classList.remove("first");
-    out.push(el);
-    before = m.role;
+    out.unshift(el);
   }
   if (wait) {
     const arrived = chat.msgs.some(m => m.role === "me" && m.ts > wait.since);
