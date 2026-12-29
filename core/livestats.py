@@ -59,12 +59,25 @@ def accounts(project: str) -> list[dict]:
 
 PROJECTS = ("Haydovchi darslari", "Instagram Channels")
 RETIRED = {"read.classics.daily"}  # Sanjar retired it 2026-12-30
+NONE_ACTIVE = "no active channels, all are retired"
+
+
+def none_active(project: str) -> bool:
+    """channels.json is there and lists no channel: every one is retired (ticket f1a45aa4), which is not a failed read."""
+    if project != "Instagram Channels":
+        return False
+    try:
+        return json.loads((CHANNELS / "channels.json").read_text()) == {}
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 async def accounts_anywhere(project: str) -> tuple[list[dict], str]:
     """(accounts, why-none): the Chrome profiles and channels.json live on the Mac, so a host without them (satira)
     asks the Mac for the list instead of reading an empty one (ticket 51d457b5)."""
     accs = accounts(project)
+    if not accs and none_active(project):
+        return [], NONE_ACTIVE
     if accs or IS_MAC:
         return accs, ("" if accs else f"no {project} accounts or Chrome profiles found on {NODE_NAME}")
     from . import maclink
@@ -72,6 +85,8 @@ async def accounts_anywhere(project: str) -> tuple[list[dict], str]:
         return [], f"{project} has no accounts on {NODE_NAME} and the Mac is offline"
     res = await maclink.call("livestats_accounts", timeout=30, project=project)
     got = (res.get("result") or []) if res.get("ok") else []
+    if res.get("ok") and not got and res.get("none_active"):
+        return [], NONE_ACTIVE
     return got, ("" if got else f"Mac has no {project} accounts ({res.get('error') or 'empty list'})")
 
 
@@ -146,6 +161,8 @@ async def fetch(project: str, max_age: float = MAX_AGE) -> dict:
         if hit and time.time() - hit.get("at", 0) < max_age:
             return hit
         accs, why = await accounts_anywhere(project)
+        if why == NONE_ACTIVE:
+            return {"project": project, "at": time.time(), "accounts": [], "none_active": True}
         if not accs:                               # an empty reading is a failure, never cached as a success
             return {"project": project, "at": time.time(), "accounts": [], "error": why}
         sem = asyncio.Semaphore(AT_ONCE)
@@ -184,7 +201,10 @@ def text(res: dict) -> str:
     live = age < MAX_AGE
     head = (f"LIVE from Instagram, read at {time.strftime('%H:%M', time.localtime(res['at']))} ({_ago(age)})" if live
             else f"NOT LIVE: read at {time.strftime('%d %b %H:%M', time.localtime(res['at']))} ({_ago(age)}), say so")
-    if res.get("error") or not res.get("accounts"):
+    if res.get("none_active"):
+        lines = [f"{res['project']}: no active channels, all of them are retired, so there are no numbers to read. This is "
+                 f"not an error: say it in a few words, and don't give old numbers as current."]
+    elif res.get("error") or not res.get("accounts"):
         lines = [f"{res['project']}: COULD NOT BE READ, no numbers ({res.get('error') or 'no accounts returned'}). "
                  f"Say so plainly; don't present saved numbers as current."]
     else:
