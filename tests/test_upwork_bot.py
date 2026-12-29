@@ -164,9 +164,9 @@ OLD = ("New Upwork job (ref 8610): AI Automation Engineer | n8n, Make. com, Zapi
 
 def test_short_notice_is_short_and_clean():
     short = upwork_bot.shorten(OLD)
-    assert len(short) < len(OLD) / 4 and len(short) < 700
+    assert short.index("<blockquote expandable>") < 400 and short.endswith("</blockquote>") and len(short) < 4000
     assert "(ref 8610)" in short and "Bid $5" in short and "14 Connects" in short
-    assert "utm_" not in short and "?" not in short.split("🔗")[1]
+    assert "utm_" not in short and "?" not in short.split("🔗")[1].split("\n")[0]
     assert "balance" not in short and upwork_bot.REF.search(short).group(1) == "8610"
 
 

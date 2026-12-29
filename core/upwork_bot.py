@@ -9,6 +9,7 @@ here. The ✅ Applied / ⏭ Skipped buttons on its job cards (`ap:<job id>` / `s
 only mark the job in the hunter's outcomes log, which is on the Mac (ticket e6531c48).
 """
 import asyncio
+import html
 import json
 import logging
 import os
@@ -121,7 +122,7 @@ def _short_title(title: str, limit: int = 60) -> str:
 
 
 def shorten(text: str) -> str:
-    """The glance version of a job notice: what, pay, cost, why, one link. The full text stays behind a button."""
+    """The glance version of a job notice, as Telegram HTML: key lines on top, the letter in a collapsed quote."""
     m = NOTICE.match(text)
     if not m:
         return text
@@ -136,18 +137,21 @@ def shorten(text: str) -> str:
     budget = budget.split("|")[0].strip() if budget else ""
     cost = " · ".join(x for x in (f"Budget {budget}" if budget else "", f"Bid {bid}" if bid else "",
                                   f"{connects} Connects" if connects else "", f"{props} proposals" if props else "") if x)
-    lines = [f"🆕 {_short_title(title)}  (ref {ref})"]
+    esc = html.escape
+    lines = [f"🆕 {esc(_short_title(title))}  (ref {ref})"]
     if cost:
         lines.append(f"💰 {cost}")
     if why := _field(text, "Why"):
-        lines.append(f"👍 {why[:200]}")
+        lines.append(f"👍 {esc(why[:200])}")
     if know := _field(text, "Know before"):
-        lines.append(f"⚠️ {know[:200]}")
-    if letter:
-        lines.append(f"✍️ {re.sub(r'\s+', ' ', letter)[:140].rstrip()}…")
+        lines.append(f"⚠️ {esc(know[:200])}")
     if url := _clean_url(text):
-        lines.append(f"🔗 {url}")
-    lines.append("Not sent. Full letter and bid: 📄 button.")
+        lines.append(f"🔗 {esc(url)}")
+    lines.append("Not sent.")
+    if letter:
+        room = 3300 - len("\n".join(lines))
+        shown = letter if len(letter) <= room else letter[:room].rstrip() + "…"
+        lines.append(f"<blockquote expandable>✍️ Proposal letter (tap to open)\n{esc(shown)}</blockquote>")
     return "\n".join(lines)
 
 
@@ -231,7 +235,7 @@ async def send_notice(text: str) -> int:
     ref = NOTICE.match(text).group(1)
     first = _first_sent(ref) if _full_path(ref).exists() else time.time()
     _save_full(ref, text)
-    msg = await _api("sendMessage", chat_id=OWNER_ID, text=shorten(text)[:4000], reply_markup=_keys(ref),
+    msg = await _api("sendMessage", chat_id=OWNER_ID, text=shorten(text), parse_mode="HTML", reply_markup=_keys(ref),
                      disable_web_page_preview=True)
     _mark(ref, sent=first, mid=msg["message_id"], done=False)
     LAST.parent.mkdir(parents=True, exist_ok=True)
