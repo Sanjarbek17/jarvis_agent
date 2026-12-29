@@ -233,7 +233,7 @@ def _load_full(ref: str) -> str:
 async def send_notice(text: str) -> int:
     """Show the job notice in the bot; returns the message id."""
     ref = NOTICE.match(text).group(1)
-    first = _first_sent(ref) if _full_path(ref).exists() else time.time()
+    first = _first_sent(ref) if _full_path(ref).exists() or _pending().get(ref, {}).get("sent") else time.time()
     _save_full(ref, text)
     msg = await _api("sendMessage", chat_id=OWNER_ID, text=shorten(text), parse_mode="HTML", reply_markup=_keys(ref),
                      disable_web_page_preview=True)
