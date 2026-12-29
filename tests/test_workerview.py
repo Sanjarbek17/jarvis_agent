@@ -42,3 +42,19 @@ def test_raw_commands_never_reach_the_line():
     assert wv.plain_step(raw[0]) == "Working on another computer"
     assert wv.plain_step(raw[1]) == "Building the project"
     assert wv.plain_step("running: ") == "Running a command"
+
+
+def test_narration_and_readable_log_lines(tmp_path):
+    from core import runner
+    assert wv.log_line("• running: for i in $(seq 1 5); do sleep 10; done") == "• Running a command"
+    assert wv.log_line("• said: Checking the log.") == "• said: Checking the log."
+    assert wv.note_text("said: Waiting for the build.") == "Waiting for the build."
+    assert wv.note_text("running: git status") == "Working with git"
+    assert "[secret]" in wv.say_text("key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789")
+    import json
+    p = tmp_path / "P-abc123.jsonl"
+    p.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the runner first."},
+            {"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": "for i in $(seq 1 9); do sleep 1; done"}}]}}]))
+    out = runner.progress_text(p, running=True)
+    assert "Reading the runner first." in out and "$(seq" not in out

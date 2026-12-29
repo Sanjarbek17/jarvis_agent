@@ -928,6 +928,10 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   exactly what he needs to do. (Merging into `dev` is never a reason to wait: do it yourself.)
 
 {rules_text()}
+- Narrate as you work, like Claude Code does in a terminal: Sanjar reads your live log. Before each main step
+  (and before any long wait or build) write one short plain sentence saying what you are about to do and why
+  ("Checking how the log lines are stored, to see where to hook in."). For a long wait say what you are
+  waiting for. Give every Bash call a short plain `description` ("Building the Android app"). No secrets in them.
 - Finish with a short plain summary for Sanjar's Telegram (it shows no colours or code blocks well):
   first ONE short sentence with the result (shown as the summary), then a blank line, then the
   details as short "- " lines: "✅ ..." for done/added, "⚠️ ..." for not done, pending or a problem
@@ -1092,6 +1096,7 @@ def progress_text(path: Path, running: bool, steps: int = 12) -> str:
                     done_steps.append(_step_text(b))
                 elif b.get("type") == "text" and b.get("text", "").strip():
                     said = b["text"].strip()
+                    done_steps.append(workerview.SAID + workerview.say_text(said))
         elif kind == "user":
             for b in e["message"].get("content", []) if isinstance(e["message"].get("content"), list) else []:
                 if b.get("type") == "tool_result":
@@ -1107,13 +1112,17 @@ def progress_text(path: Path, running: bool, steps: int = 12) -> str:
         mins = (result.get("duration_ms") or 0) // 60000
         lines.append(f"Result after {mins} min ({'error' if result.get('is_error') else 'ok'}): "
                      f"{(result.get('result') or '')[-1200:]}")
-    lines.append(f"Last steps (of {len(done_steps)}):" + "".join(f"\n- {' '.join(s.split())}" for s in done_steps[-steps:]))
+    def plain(s: str) -> str:
+        return workerview.say_text(s[len(workerview.SAID):], 600) if s.startswith(workerview.SAID) else workerview.plain_step(s)
+    shown = done_steps[-steps:]
+    lines.append(f"What it did, in order (last {len(shown)} of {len(done_steps)}; its own words first, tool steps as '  -'):")
+    for s in shown:
+        lines.append(plain(s) if s.startswith(workerview.SAID) else f"  - {plain(s)}")
     if open_calls and not result:
-        lines.append("Still waiting on: " + "; ".join(" ".join(s.split()) for s in open_calls.values()))
-    if said and not result:
-        lines.append(f"Worker's last words: {said[-500:]}")
+        lines.append("Right now: " + "; ".join(workerview.plain_step(" ".join(s.split())) for s in open_calls.values()))
     if last_out.strip() and not result:
-        lines.append(f"Latest tool output (end):\n{last_out.strip()[-1200:]}")
+        from .memory import scrub
+        lines.append(f"Latest tool output (end):\n{scrub(last_out.strip()[-1200:])}")
     return "\n".join(lines)
 
 
@@ -2287,6 +2296,7 @@ class Runner:
                                     stopped_on_purpose.add(str(args.get("task_id") or args.get("shell_id") or ""))
                             elif block.get("type") == "text" and block.get("text", "").strip():
                                 handle.set_step("writing: " + " ".join(block["text"].split())[:80])
+                                pending.append(workerview.SAID + workerview.say_text(block["text"]))
                     elif kind == "system" and event.get("subtype") == "task_started":
                         bg[event.get("task_id", "")] = event.get("description", "")
                     elif kind == "system" and event.get("subtype") == "task_notification":
@@ -2671,8 +2681,9 @@ class Runner:
 
     async def _push_steps(self, card: Ticket, steps: list[str]):
         try:
-            await board.update(card, note=steps[-1])
-            await board.append_log(card.page_id, [f"• {s}" for s in steps])
+            await board.update(card, note=workerview.note_text(steps[-1]))
+            # the board gets plain sentences, never a raw command (it can hold secrets); the raw step stays internal
+            await board.append_log(card.page_id, [workerview.log_line(f"• {s}") for s in steps])
         except Exception:
             log.warning("couldn't update steps on %s", card.ref)
 

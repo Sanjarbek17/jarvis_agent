@@ -91,7 +91,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import accounts, answering, projectguide, board, chatcmd, cluster, livestats, localboard, macremote, origin, tickettext, usagewatch
+from . import accounts, answering, projectguide, board, chatcmd, cluster, livestats, localboard, macremote, origin, tickettext, usagewatch, workerview
 from .brain import Brain, is_silent
 from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
@@ -1801,7 +1801,9 @@ async def ticket_view(req: Request):
         return JSONResponse({"error": "no such ticket"}, status_code=404)
     if req.method == "GET":
         if localboard.is_local_page(t.page_id):
-            return JSONResponse({"ticket": _ticket_json(t, True), **localboard.details(ref)})
+            d = localboard.details(ref)
+            d["log"] = [{**l, "line": workerview.log_line(l["line"])} for l in d["log"]]   # no raw commands (ticket 309586a5)
+            return JSONResponse({"ticket": _ticket_json(t, True), **d})
         return JSONResponse({"ticket": _ticket_json(t, True), "text": "\n".join(await board.body_lines(t.page_id)), "log": []})
     data = await req.json()
     action = data.get("action")

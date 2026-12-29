@@ -128,8 +128,8 @@ def test_progress_text_supports_antigravity_events(tmp_path):
     assert "finished" in text
     assert "Result after 2 min" in text
     assert "Build succeeded." in text
-    assert "reading App.kt" in text
-    assert "running: gradle build" in text
+    assert "Reading App.kt" in text
+    assert "Building the project" in text and "gradle build" not in text
 
 
 def test_worker_pushes_antigravity_step_updates(monkeypatch, tmp_path):
@@ -181,7 +181,7 @@ def test_worker_pushes_antigravity_step_updates(monkeypatch, tmp_path):
     asyncio.run(r._work(card))
 
     notes = [w.get("note") for w in writes if "note" in w]
-    assert any("reading App.kt" in str(n) or "running: Run gradle build" in str(n) for n in notes)
-    assert any("reading App.kt" in line or "running: Run gradle build" in line for line in logs)
+    assert any("Reading App.kt" in str(n) or "Run gradle build" in str(n) for n in notes)
+    assert any("Reading App.kt" in line or "Run gradle build" in line for line in logs)
 
 
