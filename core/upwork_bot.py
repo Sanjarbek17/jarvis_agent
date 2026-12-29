@@ -4,25 +4,28 @@ Outgoing: outbox.run hands every "New Upwork job (ref X)" note here. Incoming: p
 that bot and passes them to upwork.run, the same flow as the upwork_decide tool. Only OWNER_ID is listened to, and a
 real "send" needs a second tap ("Yes, send") because it spends Connects.
 Token: JOBS_BOT_TOKEN in Jarvis's .env, else HUNTER_BOT_TOKEN in upwork_job/.env. Never logged.
-NOTE: the upwork_job hunter also polls this bot (once a minute, notify.mjs poll). Updates are taken by whoever asks
-first, so Jarvis long-polls and wins; the hunter's own ✅/⏭ buttons on its job cards are then not seen by it.
+Jarvis is the bot's only poller (Telegram gives each update to whoever asks first), so the upwork_job hunter only sends
+here. The ✅ Applied / ⏭ Skipped buttons on its job cards (`ap:<job id>` / `sk:<job id>`) are handled here too: they
+only mark the job in the hunter's outcomes log, which is on the Mac (ticket e6531c48).
 """
 import asyncio
 import json
 import logging
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 
-from . import upwork
-from .config import DEV, OWNER_ID
+from . import maclink, upwork
+from .config import DEV, IS_MAC, OWNER_ID
 from .paths import VAR
 
 log = logging.getLogger("jarvis.upwork_bot")
 NOTICE = re.compile(r"^\s*New Upwork job \(ref ([^)\s]+)\)", re.I)
 REF = re.compile(r"\bref\s+([^)\s]+)", re.I)
+HUNTER_BUTTON = re.compile(r"(ap|sk):(~02\d{19})")     # strict: the id goes into a shell command on the Mac
 LAST = VAR / "state" / "upwork_bot_last.json"
 HELP = ("Tap Send / Skip on a job, or write: send, skip, bid 15, or letter: <the whole new letter>. "
         "Reply to a job message to pick which one.")
@@ -80,8 +83,49 @@ async def _say(text: str, **kw):
     await _api("sendMessage", chat_id=OWNER_ID, text=text[:4000], **kw)
 
 
+async def _on_mac(script: str) -> str:
+    """Run a shell line on the Mac; its output. RuntimeError with the reason if it failed or the Mac is away."""
+    if IS_MAC:
+        from .mac import run_quick
+        text = await run_quick(script)
+    else:
+        res = await maclink.call("run", timeout=40, script=script, language="shell")
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "no answer from the Mac")
+        text = res.get("text") or ""
+    if not text.startswith("exit 0"):
+        error = re.search(r"^\w*Error: .*$", text, re.M)          # node prints a long stack after it
+        raise RuntimeError((error.group(0) if error else text.strip()[-300:]) or "no answer from the Mac")
+    return text
+
+
+async def _hunter_button(cq: dict, act: str, job: str) -> None:
+    """✅ Applied / ⏭ Skipped on a hunter job card: mark it in the outcomes log and redraw the hunter's dashboard.
+    Nothing goes to Upwork."""
+    word, other = ("applied", "skipped") if act == "ap" else ("skipped", "applied")
+    try:
+        await _on_mac("cd ~/dev/upwork_job/.claude/skills/upwork-hunter && "
+                      f"node outcomes.mjs {word} '{job}' && {{ node dashboard.mjs >/dev/null 2>&1 || true; }}")
+    except RuntimeError as e:
+        log.warning("upwork bot: hunter button %s %s: %s", word, job, e)
+        await _api("answerCallbackQuery", callback_query_id=cq["id"], text="Not saved")
+        why = "that job isn't in the hunter's log" if "matched 0 entries" in str(e) else str(e)
+        await _say(f"Not marked as {word}: {why}"[:600])         # the buttons stay, so he can tap again
+        return
+    log.info("upwork bot: hunter job %s marked %s", job, word)
+    note = f"{'✅ Applied' if act == 'ap' else '⏭ Skipped'} · {datetime.now():%d %b, %H:%M}"
+    await _api("answerCallbackQuery", callback_query_id=cq["id"], text=note)
+    undo = {"text": f"↩️ undo → {other}", "callback_data": f"{'sk' if act == 'ap' else 'ap'}:{job}"}
+    if mid := cq.get("message", {}).get("message_id"):
+        await _api("editMessageReplyMarkup", chat_id=OWNER_ID, message_id=mid,
+                   reply_markup={"inline_keyboard": [[{"text": note, "callback_data": "noop"}, undo]]})
+
+
 async def handle_callback(cq: dict) -> None:
     if cq.get("from", {}).get("id") != OWNER_ID:
+        return
+    if m := HUNTER_BUTTON.fullmatch(cq.get("data") or ""):
+        await _hunter_button(cq, *m.groups())
         return
     parts = (cq.get("data") or "").split(":", 2)
     if len(parts) != 3 or parts[0] != "uw":

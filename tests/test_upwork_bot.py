@@ -68,3 +68,56 @@ def test_strangers_are_ignored(env):
     asyncio.run(upwork_bot.handle_message(msg("send", uid=999)))
     asyncio.run(upwork_bot.handle_callback(cb("uw:skip:5305", uid=999)))
     assert ran == [] and said == []
+
+
+JOB = "~02" + "1" * 19
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    calls, answer = [], {"ok": True, "text": "exit 0\nmarked"}
+
+    async def call(op, timeout=60, **kw):
+        calls.append(kw["script"])
+        return answer
+    monkeypatch.setattr(upwork_bot, "IS_MAC", False)
+    monkeypatch.setattr(upwork_bot.maclink, "call", call)
+    return calls, answer
+
+
+@pytest.mark.parametrize("act,word,undo", [("ap", "applied", "sk"), ("sk", "skipped", "ap")])
+def test_hunter_buttons_mark_the_job_and_offer_undo(env, mac, act, word, undo):
+    ran, said = env
+    asyncio.run(upwork_bot.handle_callback(cb(f"{act}:{JOB}")))
+    assert f"outcomes.mjs {word} '{JOB}'" in mac[0][0]
+    assert ran == []                                             # never an Upwork action
+    assert [m for m, _ in said] == ["answerCallbackQuery", "editMessageReplyMarkup"]
+    assert f"{undo}:{JOB}" in str(said[1][1]["reply_markup"])
+
+
+@pytest.mark.parametrize("answer", [{"ok": False, "error": "The Mac isn't connected"},
+                                    {"ok": True, "text": "exit 1\nError: 'x' matched 0 entries\n" + "    at node\n" * 90}])
+def test_hunter_button_that_was_not_saved_says_so_and_keeps_the_buttons(env, mac, answer):
+    mac[1].clear()
+    mac[1].update(answer)
+    asyncio.run(upwork_bot.handle_callback(cb(f"ap:{JOB}")))
+    assert [m for m, _ in env[1]] == ["answerCallbackQuery", "sendMessage"]
+    said = env[1][1][1]["text"]
+    assert "Not marked" in said and ("isn't connected" in said or "isn't in the hunter's log" in said)
+
+
+def test_hunter_buttons_ignore_strangers_and_odd_ids(env, mac):
+    asyncio.run(upwork_bot.handle_callback(cb(f"ap:{JOB}", uid=999)))
+    asyncio.run(upwork_bot.handle_callback(cb(f"ap:{JOB}'; rm x")))
+    asyncio.run(upwork_bot.handle_callback(cb("noop")))
+    assert mac[0] == []
+
+
+def test_resend_shows_only_that_waiting_job():
+    from scripts.upwork_resend import notice
+    d = {str(i): {"kind": "job", "ref": r, "title": f"T{r}", "url": "u", "shown": f"letter {r}", "status": s, "params": {}}
+         for i, (r, s) in enumerate([("7530", "waiting"), ("5305", "waiting"), ("6450", "waiting"), ("1111", "sent")])}
+    text = notice(d, "5305")
+    assert upwork_bot.is_notice({"text": text}) and "letter 5305" in text
+    assert "7530" not in text and "6450" not in text
+    assert notice(d, "1111") == "" and notice(d, "9999") == ""
