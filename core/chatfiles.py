@@ -295,8 +295,13 @@ async def _save_message_file(tg, msg, info: dict, max_bytes: int = MAX_DOWNLOAD)
     if info["size"] > max_bytes:
         return None, f"{info['name']} is {_fmt_size(info['size'])}, over the {_fmt_size(max_bytes)} download limit."
     HISTORY_DIR.mkdir(parents=True, exist_ok=True)
-    safe = re.sub(r"[/\\:\x00]", "_", info["name"]) or str(msg.id)
-    path = HISTORY_DIR / f"{msg.id}_{safe}"
+    safe = re.sub(r"[/\\:\x00]", "_", info["name"])
+    if safe in ("", ".", ".."):
+        safe = str(msg.id)
+    # One folder per message keeps messages apart while the file keeps its exact original name
+    # (the app and Telegram show the file's own name, so a "<id>_" prefix would leak into it).
+    path = HISTORY_DIR / str(msg.id) / safe
+    path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists() or path.stat().st_size == 0:
         if hasattr(tg, "download_media"):
             await tg.download_media(msg, file=str(path))

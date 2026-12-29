@@ -187,7 +187,7 @@ def test_resend_to_telegram_uses_existing_media_and_enforces_owner_chat(monkeypa
     assert "Re-sent 41.jpg" in res2
     assert photo.downloads == 1
     assert tg.sent[1]["force_document"] is True
-    assert str(tmp_path / "history" / "41_41.jpg") == tg.sent[1]["file"]
+    assert str(tmp_path / "history" / "41" / "41.jpg") == tg.sent[1]["file"]
 
     # Messages from other chats or without attachments or missing are rejected
     assert "not from Sanjar's Telegram chat" in asyncio.run(chatfiles.resend(tg, OWNER, message_id=42))
@@ -216,7 +216,8 @@ def test_resend_to_app_and_inbox_path_restriction(monkeypatch, tmp_path):
     ))
     assert "Sent invoice.pdf" in res and "this app chat" in res
     assert len(pushed) == 1 and pushed[0][2] == "chat-abc"
-    assert pushed[0][0].name == "50_invoice.pdf"
+    assert pushed[0][0].name == "invoice.pdf"
+    assert pushed[0][0].parent.name == "50"
 
     # Over APP_FILE_MAX -> falls back to Telegram
     res_big = asyncio.run(chatfiles.resend(
@@ -247,7 +248,7 @@ def test_download_saves_once_and_respects_limit(monkeypatch, tmp_path):
     tg = FakeTG([doc, big])
 
     out1 = asyncio.run(chatfiles.download(tg, OWNER, 60))
-    expected = tmp_path / "history" / "60_notes.txt"
+    expected = tmp_path / "history" / "60" / "notes.txt"
     assert f"to {expected}" in out1
     assert expected.read_bytes() == b"content-of-60"
 
