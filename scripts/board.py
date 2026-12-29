@@ -114,8 +114,8 @@ def main() -> int:
         if not localboard.is_local(a.project):
             print(f"{a.project} isn't a board on the Mac", file=sys.stderr)
             return 1
-        if a.after and not localboard.get(a.after):
-            print(f"No ticket {a.after} on the boards on the Mac", file=sys.stderr)
+        if bad := [r for r in (x.strip() for x in (a.after or "").split(",")) if r and not localboard.get(r)]:
+            print(f"No ticket {bad[0]} on the boards on the Mac", file=sys.stderr)
             return 1
         t = localboard.add_ticket(a.project, a.title, _text(a) or "", queued=a.queue, status=a.status or "",
                                   sprint=a.sprint or "", start_after=start_time(a.start_after or ""),
@@ -153,8 +153,8 @@ def main() -> int:
                   "start_after": None if a.start_after is None else start_time(a.start_after),
                   "after": None if a.after is None else a.after.strip().lower(), "host": a.host,
                   "employee": a.employee}
-        if fields["after"] and not localboard.get(fields["after"]):
-            print(f"No ticket {a.after} on the boards on the Mac", file=sys.stderr)
+        if bad := [r for r in (x.strip() for x in (fields["after"] or "").split(",")) if r and not localboard.get(r)]:
+            print(f"No ticket {bad[0]} on the boards on the Mac", file=sys.stderr)
             return 1
         if a.queue:        # hand an existing, idle ticket to Jarvis (ticket 76a71d75: queue it once its prerequisite is live)
             if t.jarvis in ("Queued", "Working"):

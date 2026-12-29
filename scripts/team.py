@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Team work of several employees on one piece of work (core/teamwork.py).
 
-    team.py launch <slug> --project P --repo DIR --goal G --plan-file F --part emp="what it does" ... [--integrator emp]
+    team.py launch <slug> --project P --repo DIR --goal G --plan-file F --part emp="what it does" ... [--integrator emp] [--tester emp]
     team.py plan|decisions|owners|show <slug>
     team.py claim <slug> <emp> <path>
     team.py decide <slug> <emp> "<text>"
@@ -29,6 +29,7 @@ def main(argv=None) -> int:
     p.add_argument("--plan-file", required=True)
     p.add_argument("--part", action="append", required=True, help='employee="their part"')
     p.add_argument("--integrator", default="")
+    p.add_argument("--tester", default="", help="a member who checks the joined result after the integrator")
     p.add_argument("--base", default="dev")
     for n in ("plan", "decisions", "owners", "show", "join"):
         sub.add_parser(n).add_argument("slug")
@@ -49,7 +50,7 @@ def main(argv=None) -> int:
     try:
         if a.cmd == "launch":
             parts = dict(x.split("=", 1) for x in a.part)
-            t = teamwork.launch(a.slug, a.project, a.repo, a.goal, parts, Path(a.plan_file).read_text(), a.integrator, a.base)
+            t = teamwork.launch(a.slug, a.project, a.repo, a.goal, parts, Path(a.plan_file).read_text(), a.integrator, a.base, tester=a.tester)
             print(json.dumps(t["tickets"]))
         elif a.cmd == "plan":
             print(teamwork.plan(a.slug))
