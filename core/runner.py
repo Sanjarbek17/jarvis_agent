@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, board, employees, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -872,7 +872,7 @@ def _worker_prompt(t: Ticket, shots: Path) -> str:
         deploy=proj_deploy or grants.allowed(t.ref, grants.DEPLOY),
         project=t.project if proj_deploy else "",
     )
-    return f"""{_ticket_intro(t)}
+    return f"""{_ticket_intro(t)}{employees.prompt_block(t.employee, t.project) if t.employee else ""}
 {tickettext.READING_NOTE}
 
 Sanjar is away from the computer and won't approve anything, so work on your own until it's done.
@@ -1802,6 +1802,7 @@ class Runner:
             workers.append({"project": card.project, "ref": ref, "title": card.title, "url": card.url,
                             "plain_title": workerview.plain_title(card.title, card.project),
                             "stage": workerview.loop_stage(card.title),
+                            "employee": card.employee,
                             "plain_step": workerview.plain_step(step),
                             "host": self.hosts.get(ref, NODE_NAME),
                             "engine": info.get("engine", ""),

@@ -21,14 +21,14 @@ from .config import PROJECTS, STATE, reload_projects
 DB = STATE / "boards.db"
 SITE = "https://jarvis.sanjarbek17.uz"
 STAGES = {"todo": "To do", "doing": "In progress", "done": "Done"}
-EDITABLE = {"title", "body", "status", "sprint", "due", "jarvis", "note", "start_after", "after", "host"}
+EDITABLE = {"title", "body", "status", "sprint", "due", "jarvis", "note", "start_after", "after", "host", "employee"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tickets (
     ref TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT '', jarvis TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
     sprint TEXT NOT NULL DEFAULT '', due TEXT NOT NULL DEFAULT '', notion_url TEXT NOT NULL DEFAULT '',
     created TEXT NOT NULL, edited TEXT NOT NULL, start_after TEXT NOT NULL DEFAULT '',
-    after TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '');
+    after TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS tickets_project ON tickets (project, created);
 CREATE INDEX IF NOT EXISTS tickets_jarvis ON tickets (jarvis);
 CREATE TABLE IF NOT EXISTS log (
@@ -53,6 +53,8 @@ def _db():
                 con.execute("ALTER TABLE tickets ADD COLUMN after TEXT NOT NULL DEFAULT ''")
             if "host" not in cols:                   # a board from before tickets could be sent to the Mac (ticket 14b8850d)
                 con.execute("ALTER TABLE tickets ADD COLUMN host TEXT NOT NULL DEFAULT ''")
+            if "employee" not in cols:               # a board from before employees (ticket 76a71d75)
+                con.execute("ALTER TABLE tickets ADD COLUMN employee TEXT NOT NULL DEFAULT ''")
             _ready.add(str(DB))
         with con:
             yield con
@@ -75,7 +77,8 @@ def _ticket(row):
                   url=f"{SITE}/#/t/{quote(row['project'], safe='')}/{row['ref']}", edited=row["edited"], due=row["due"],
                   start_after=row["start_after"] if "start_after" in row.keys() else "",
                   after=row["after"] if "after" in row.keys() else "",
-                  host=row["host"] if "host" in row.keys() else "")
+                  host=row["host"] if "host" in row.keys() else "",
+                  employee=row["employee"] if "employee" in row.keys() else "")
 
 
 def is_local(project: str) -> bool:
@@ -116,13 +119,13 @@ def details(ref: str) -> dict:
 
 
 def add_ticket(project: str, title: str, body: str, queued: bool = True, status: str = "", sprint: str = "",
-               note: str = "", start_after: str = "", after: str = "", host: str = ""):
+               note: str = "", start_after: str = "", after: str = "", host: str = "", employee: str = ""):
     ref, now = secrets.token_hex(4), _now()
     with _db() as con:
         con.execute("INSERT INTO tickets (ref, project, title, body, status, jarvis, note, sprint, created, edited, "
-                    "start_after, after, host) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "start_after, after, host, employee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (ref, project, title[:200], body, status or STAGES["todo"], "Queued" if queued else "",
-                     note, sprint, now, now, start_after, after, host))
+                     note, sprint, now, now, start_after, after, host, employee))
     return get(ref)
 
 

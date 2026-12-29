@@ -58,6 +58,7 @@ class Ticket:
     start_after: str = ""   # "YYYY-MM-DD HH:MM" local time: not started before then (follow-up checks, ticket ac668ebe)
     after: str = ""         # another ticket's ref: not started before that one is finished (ticket 5290b190)
     host: str = ""          # where this one ticket must run ("mac"...), over its project's host (ticket 14b8850d)
+    employee: str = ""      # the employee (core/employees.py) this ticket is assigned to; "" = an anonymous worker (ticket 76a71d75)
 
     def startable(self, now: float | None = None) -> bool:
         return startable(self, now)
@@ -70,6 +71,8 @@ class Ticket:
             jarvis += f" (waits for {why})"
         if self.host:
             jarvis += f" (runs on {host_label(self.host)})"
+        if self.employee:
+            jarvis += f" (employee {self.employee})"
         return (f"{self.ref} [{self.project}] {self.title} — {self.status or '?'}, {jarvis}"
                 + (f": {self.note[:200]}" if self.note else ""))
 
@@ -139,9 +142,10 @@ def waits_for(t, now: float | None = None) -> str:
     after = (getattr(t, "after", "") or "").strip()
     if after:
         from . import localboard
-        first = localboard.get(after)
-        if first and not finished(first):
-            return f"ticket {after} to finish"
+        for ref in (r.strip() for r in after.split(",") if r.strip()):     # several: a team's integrator (ticket 76a71d75)
+            first = localboard.get(ref)
+            if first and not finished(first):
+                return f"ticket {ref} to finish"
     when = (getattr(t, "start_after", "") or "").strip()
     if when:
         try:
@@ -345,13 +349,13 @@ async def with_jarvis(state: str) -> list[Ticket]:
 
 
 async def add_ticket(project: str, title: str, text: str, source: str, queued: bool = True,
-                     host: str = "") -> Ticket:
+                     host: str = "", employee: str = "") -> Ticket:
     """A new ticket on the project's board, queued for Jarvis unless queued=False. text: the whole ticket text
     (core/tickettext.py writes it for a request from Sanjar). source: where he asked. host: the machine this one
     ticket must run on (boards on the Mac only; others take their project's host)."""
     if localboard.is_local(project):
         return localboard.add_ticket(project, title, text, queued=queued,
-                                     note=f"added from {source}", host=clean_host(host))
+                                     note=f"added from {source}", host=clean_host(host), employee=employee)
     if ghboard.is_gh(project):
         return await ghboard.add_ticket(project, title, text, queued=queued)
     db = boards()[project]

@@ -1,0 +1,146 @@
+"""Employees instead of anonymous workers (ticket 76a71d75).
+
+An employee has a fixed job, its own working rules and a lasting memory. Jarvis (the lead) assigns a ticket to one
+(`employee` on the ticket); the runner then starts the run as that employee: the worker prompt gets the job, the
+rules and the memory. Employees work across ALL projects, so the memory is split in two on purpose:
+
+    <var>/employees/<id>/general.md            lessons that hold everywhere (Sanjar's taste, how he likes things)
+    <var>/employees/<id>/projects/<project>.md that project's details; only loaded for a run on that project
+
+The staff list is config/employees.json (easy to edit; add an entry to hire someone). Tickets with no employee run
+exactly as before. Several employees on one piece of work: core/teamwork.py. Live status: `status()`.
+"""
+import json
+import re
+import time
+from pathlib import Path
+
+from .config import HERE
+from .paths import VAR
+
+STAFF_FILE = HERE / "config" / "employees.json"
+ROOT = VAR / "employees"
+MAX_MEMORY_CHARS = 6000          # a memory file loaded into a prompt is cut to its newest part
+_ID = re.compile(r"[^a-z0-9-]+")
+
+
+def norm(name: str) -> str:
+    return _ID.sub("-", (name or "").strip().lower()).strip("-")
+
+
+def staff() -> dict[str, dict]:
+    """{id: {name, job, rules}} from config/employees.json; {} if the file is missing or broken."""
+    try:
+        data = json.loads(STAFF_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    return {norm(k): {"name": v.get("name") or k, "job": v.get("job", ""), "rules": list(v.get("rules") or [])}
+            for k, v in data.items() if isinstance(v, dict) and norm(k)}
+
+
+def get(name: str) -> dict | None:
+    e = staff().get(norm(name))
+    return {"id": norm(name), **e} if e else None
+
+
+def resolve(name: str) -> str:
+    """The employee id for a name or id, "" for none; ValueError if it names nobody on the staff."""
+    n = norm(name)
+    if not n or n in ("none", "-"):
+        return ""
+    if n not in staff():
+        raise ValueError(f"no employee {name!r}. Staff: {', '.join(staff()) or 'none'}")
+    return n
+
+
+# ---- memory -------------------------------------------------------------------------------------------------------
+
+def general_file(emp: str) -> Path:
+    return ROOT / norm(emp) / "general.md"
+
+
+def project_file(emp: str, project: str) -> Path:
+    slug = re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-") or "project"
+    return ROOT / norm(emp) / "projects" / f"{slug}.md"
+
+
+def _read(path: Path) -> str:
+    try:
+        text = path.read_text().strip()
+    except OSError:
+        return ""
+    return text if len(text) <= MAX_MEMORY_CHARS else "…" + text[-MAX_MEMORY_CHARS:]
+
+
+def remember(emp: str, text: str, project: str = "") -> Path:
+    """Add one lesson to the employee's lasting memory: general when project is empty, else only that project's."""
+    emp = resolve(emp)
+    if not emp:
+        raise ValueError("no employee given")
+    text = " ".join((text or "").split())
+    if not text:
+        raise ValueError("nothing to remember")
+    path = project_file(emp, project) if project else general_file(emp)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(f"- ({time.strftime('%Y-%m-%d')}) {text}\n")
+    return path
+
+
+def memory(emp: str, project: str) -> dict:
+    """What a run of this employee on this project loads: its general memory and ONLY that project's notes."""
+    return {"general": _read(general_file(emp)), "project": _read(project_file(emp, project)) if project else ""}
+
+
+# ---- the prompt ---------------------------------------------------------------------------------------------------
+
+def prompt_block(emp: str, project: str, cli: str = "") -> str:
+    """The text added to a worker's prompt when its ticket is assigned to an employee ("" for none/unknown)."""
+    e = get(emp)
+    if not e:
+        return ""
+    mem = memory(e["id"], project)
+    rules = "\n".join(f"- {r}" for r in e["rules"]) or "- (none beyond the standing rules)"
+    cli = cli or f"{HERE / '.venv/bin/python'} {HERE / 'scripts/employee.py'}"
+    return f"""
+YOU ARE AN EMPLOYEE: {e['name']} (id `{e['id']}`), working for Jarvis the lead.
+Your job: {e['job']}
+Your working rules:
+{rules}
+
+Your lasting memory (it stays between runs; you work on all of Sanjar's projects):
+General lessons (hold everywhere):
+{mem['general'] or '(nothing yet)'}
+Notes about this project, {project} (only this project's; never mix in details of others):
+{mem['project'] or '(nothing yet)'}
+
+Before you finish, save what a later run should know (one short line each; no secrets):
+  `{cli} remember {e['id']} --general "<a lesson that holds on every project>"`
+  `{cli} remember {e['id']} --project "{project}" "<a detail only about this project>"`
+If your ticket says you work with other employees on one piece of work, follow its team plan (see the team notes in the ticket).
+"""
+
+
+# ---- who works on what --------------------------------------------------------------------------------------------
+
+def status(workers: list[dict]) -> list[dict]:
+    """One row per employee on the staff: busy with the running worker's ticket, or idle.
+    workers: runner.snapshot()["workers"]. An employee on two tickets at once shows the one started first and
+    `also` lists the rest."""
+    mine: dict[str, list[dict]] = {}
+    for w in workers:
+        if w.get("employee"):
+            mine.setdefault(w["employee"], []).append(w)
+    out = []
+    for emp, e in staff().items():
+        runs = sorted(mine.get(emp, []), key=lambda w: w.get("started", 0))
+        row = {"id": emp, "name": e["name"], "job": e["job"], "state": "busy" if runs else "idle",
+               "project": "", "ticket": "", "title": "", "step": "", "plain_step": "", "started": 0.0, "host": ""}
+        if runs:
+            w = runs[0]
+            row.update(project=w.get("project", ""), ticket=w.get("ref", ""), title=w.get("plain_title") or w.get("title", ""),
+                       step=w.get("step", ""), plain_step=w.get("plain_step", ""), started=w.get("started", 0.0),
+                       host=w.get("host", ""))
+            row["also"] = [x.get("ref", "") for x in runs[1:]]
+        out.append(row)
+    return out

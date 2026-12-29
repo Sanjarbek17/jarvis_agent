@@ -49,6 +49,9 @@ is readable by whoever has the file (ticket 31ed52a7).
     POST /api/accounts/switch {account?|engine?}  switches account / engine like the chat commands; {reply, ok}
     GET  /api/workers                        {count, workers: [{project, ref, title, url, started, step,
                                              active}], waiting}: the ticket workers running right now
+    GET  /api/employees                      {employees: [{id, name, job, state: busy|idle, project, ticket, title, step,
+                                             plain_step, started, host, also?}], busy, idle, at}: who works on what
+                                             (format: docs/EMPLOYEES.md); /api/workers rows also carry `employee`
     WS   /api/call?token=&chat=              a live call: phone sends 48 kHz mono s16 PCM, gets
                                              24 kHz mono s16 PCM back; text frames are transcript
                                              lines {"who", "text"}
@@ -91,7 +94,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import accounts, answering, projectguide, board, chatcmd, cluster, livestats, localboard, macremote, origin, tickettext, usagewatch, workerview
+from . import accounts, answering, employees, projectguide, board, chatcmd, cluster, livestats, localboard, macremote, origin, tickettext, usagewatch, workerview
 from .brain import Brain, is_silent
 from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
@@ -1709,6 +1712,17 @@ async def workers(req: Request):
     return JSONResponse({**status, "node": NODE_NAME})   # which server this Jarvis runs on, for the website
 
 
+async def employees_status(req: Request):
+    """GET /api/employees: every employee on the staff, busy with a running ticket or idle (docs/EMPLOYEES.md)."""
+    if not _authorized(req):
+        return _deny(req)
+    snap = await asyncio.to_thread(worker_status) if worker_status else {"workers": []}
+    rows = employees.status(snap.get("workers", []))
+    busy = sum(r["state"] == "busy" for r in rows)
+    return JSONResponse({"employees": rows, "busy": busy, "idle": len(rows) - busy, "at": time.time(),
+                         "node": NODE_NAME, **({"error": "the ticket runner isn't up"} if worker_status is None else {})})
+
+
 async def accounts_switch(req: Request):
     """POST /api/accounts/switch {account?: email|#, engine?: claude|gemini|auto}: the same switch as the
     /account, /claude, /gemini, /engine chat commands (synced to every node); {reply} is the chat-style result."""
@@ -1868,6 +1882,7 @@ app = Starlette(routes=[
     Route("/api/board", board_view, methods=["GET", "POST"]),
     Route("/api/tickets/{ref}", ticket_view, methods=["GET", "POST"]),
     Route("/api/workers", workers),
+    Route("/api/employees", employees_status),
     Route("/api/accounts/switch", accounts_switch, methods=["POST"]),
     Route("/api/app/latest", app_latest),
     Route("/api/app/apk", app_apk),
