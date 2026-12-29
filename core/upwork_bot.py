@@ -95,6 +95,10 @@ def _keys(ref: str) -> dict:
                                 [{"text": "📄 Full proposal", "callback_data": f"uw:full:{ref}"}]]}
 
 
+PENDING = VAR / "state" / "upwork_pending.json"   # ref -> {sent, mid, busy, done}: when each job notice first went out
+EXPIRE_AFTER = 24 * 3600      # a job nobody answered for a day is skipped (ticket 05eef54e)
+BUSY_FOR = 3600               # a "Send?" question or a send in progress keeps the job from expiring this long
+SWEEP_EVERY = 600
 FULL = VAR / "state" / "upwork_full"      # the whole original notice per ref: the letter word for word, bid, Connects
 
 
@@ -147,6 +151,69 @@ def shorten(text: str) -> str:
     return "\n".join(lines)
 
 
+def _pending() -> dict:
+    try:
+        return json.loads(PENDING.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _mark(ref: str, **fields) -> None:
+    data = _pending()
+    data.setdefault(ref, {}).update(fields)
+    PENDING.parent.mkdir(parents=True, exist_ok=True)
+    PENDING.write_text(json.dumps(data))
+
+
+def mark_done(ref: str) -> None:
+    """He sent or skipped it (button, words or chat tool): it never expires."""
+    _mark(ref, done=True)
+
+
+def _full_path(ref: str) -> Path:
+    return FULL / f"{re.sub(r'[^A-Za-z0-9_-]', '', ref)}.txt"
+
+
+def _first_sent(ref: str) -> float:
+    """When the notice first went out: kept across a resend; for older ones, when its full text was first saved."""
+    if (t := _pending().get(ref, {}).get("sent")):
+        return t
+    try:
+        return _full_path(ref).stat().st_mtime
+    except OSError:
+        return time.time()
+
+
+async def expire_old(now: float | None = None) -> list[str]:
+    """Skip every job notice with no answer 24 hours after it was first sent: same as his Skip tap, never a send."""
+    now = now or time.time()
+    gone = []
+    try:
+        refs = [f.stem for f in FULL.glob("*.txt")]
+    except OSError:
+        return gone
+    for ref in refs:
+        info = _pending().get(ref, {})
+        if info.get("done") or now - _first_sent(ref) < EXPIRE_AFTER or now - info.get("busy", 0) < BUSY_FOR:
+            continue
+        if not info.get("sent"):
+            _mark(ref, sent=_first_sent(ref))
+        res = await upwork.run("skip", ref)
+        if res.startswith(("UNCLEAR", "Upwork isn't set up")):
+            log.warning("upwork bot: auto-skip %s not done: %s", ref, res[:200])
+            continue
+        mark_done(ref)
+        gone.append(ref)
+        log.info("upwork bot: %s skipped after a day with no answer", ref)
+        if mid := info.get("mid"):
+            try:
+                await _api("editMessageReplyMarkup", chat_id=OWNER_ID, message_id=mid,
+                           reply_markup={"inline_keyboard": [[{"text": "⏭ Skipped: no answer in a day", "callback_data": "noop"}]]})
+            except Exception as e:
+                log.warning("upwork bot: couldn't mark notice %s: %s", ref, e)
+    return gone
+
+
 def _save_full(ref: str, text: str) -> None:
     FULL.mkdir(parents=True, exist_ok=True)
     (FULL / f"{re.sub(r'[^A-Za-z0-9_-]', '', ref)}.txt").write_text(text)
@@ -162,9 +229,11 @@ def _load_full(ref: str) -> str:
 async def send_notice(text: str) -> int:
     """Show the job notice in the bot; returns the message id."""
     ref = NOTICE.match(text).group(1)
+    first = _first_sent(ref) if _full_path(ref).exists() else time.time()
     _save_full(ref, text)
     msg = await _api("sendMessage", chat_id=OWNER_ID, text=shorten(text)[:4000], reply_markup=_keys(ref),
                      disable_web_page_preview=True)
+    _mark(ref, sent=first, mid=msg["message_id"], done=False)
     LAST.parent.mkdir(parents=True, exist_ok=True)
     LAST.write_text(json.dumps({"ref": ref}))
     _expect_more(text)
@@ -240,6 +309,7 @@ async def handle_callback(cq: dict) -> None:
     if act == "full":
         return
     if act == "ask":                  # a real send spends Connects: ask once more
+        _mark(ref, busy=time.time())
         await _say(f"Send the proposal for ref {ref} to Upwork now? It spends Connects.",
                    reply_markup={"inline_keyboard": [[{"text": "Yes, send", "callback_data": f"uw:send:{ref}"},
                                                       {"text": "Cancel", "callback_data": f"uw:no:{ref}"}]]})
@@ -247,8 +317,10 @@ async def handle_callback(cq: dict) -> None:
         if mid:
             await _api("editMessageReplyMarkup", chat_id=OWNER_ID, message_id=mid, reply_markup={"inline_keyboard": []})
         log.info("upwork bot: %s %s (button)", act, ref)
+        mark_done(ref)
         await _say(await upwork.run(act, ref))
     elif act == "no" and mid:
+        _mark(ref, busy=0)
         await _api("editMessageReplyMarkup", chat_id=OWNER_ID, message_id=mid, reply_markup={"inline_keyboard": []})
         await _say("Cancelled, nothing sent.")
 
@@ -266,8 +338,10 @@ async def handle_message(m: dict) -> None:
     if not ref:
         await _say("No job waiting that I know of. " + HELP)
     elif low in ("skip", "no", "declined"):
+        mark_done(ref)
         await _say(await upwork.run("skip", ref))
     elif low in ("send", "yes", "send it"):
+        _mark(ref, busy=time.time())
         await _say(f"Send the proposal for ref {ref} to Upwork now? It spends Connects.",
                    reply_markup={"inline_keyboard": [[{"text": "Yes, send", "callback_data": f"uw:send:{ref}"},
                                                       {"text": "Cancel", "callback_data": f"uw:no:{ref}"}]]})
@@ -284,6 +358,7 @@ async def poll() -> None:
     if not token():
         log.info("upwork bot: no token, notices stay in Jarvis's chat")
         return
+    asyncio.create_task(_sweep_forever())
     offset = 0
     while True:
         try:
@@ -300,3 +375,12 @@ async def poll() -> None:
         except Exception as e:
             log.warning("upwork bot poll: %s", str(e).replace(token(), "***"))
             await asyncio.sleep(10)
+
+
+async def _sweep_forever() -> None:
+    while True:
+        try:
+            await expire_old()
+        except Exception:
+            log.exception("upwork bot: expiry sweep failed")
+        await asyncio.sleep(SWEEP_EVERY)

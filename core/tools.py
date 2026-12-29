@@ -1000,6 +1000,9 @@ def make_server(source: str) -> MCPServer:
         if act == "reply" and not text.strip():
             return "Nothing done: text (the reply) is needed."
         log.info("upwork %s %s: %s", act, ref, sanjar_words[:200])
+        if act in ("send", "skip"):
+            from . import upwork_bot
+            upwork_bot.mark_done(ref)              # answered: the one-day auto-skip leaves it alone
         return await upwork.run(act, ref, text, bid)
 
     @server.tool()

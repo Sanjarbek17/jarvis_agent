@@ -1,5 +1,7 @@
 """Upwork notices and answers through @findjob17_bot: only Sanjar's id counts, and send needs a second tap."""
 import asyncio
+import os
+import time
 
 import pytest
 
@@ -22,6 +24,10 @@ def env(monkeypatch):
     monkeypatch.setattr(upwork_bot, "_api", api)
     monkeypatch.setattr(upwork_bot, "FULL", __import__("pathlib").Path("/tmp/uwbot_full_test"))
     monkeypatch.setattr(upwork_bot, "LAST", __import__("pathlib").Path("/tmp/uwbot_last_test.json"))
+    monkeypatch.setattr(upwork_bot, "PENDING", __import__("pathlib").Path("/tmp/uwbot_pending_test.json"))
+    upwork_bot.PENDING.unlink(missing_ok=True)
+    for f in upwork_bot.FULL.glob("*.txt") if upwork_bot.FULL.exists() else []:
+        f.unlink()
     return ran, said
 
 
@@ -176,3 +182,57 @@ def test_full_text_and_bid_behind_buttons(env):
     sent = [kw for m, kw in said if m == "sendMessage"]
     assert "Bid: $5" in sent[-2]["text"] and "uw:send:8610" in str(sent[-1]["reply_markup"])
     assert ran == []
+
+
+DAY = 24 * 3600
+
+
+def test_job_unanswered_for_a_day_is_skipped_and_its_button_removed(env):
+    ran, said = env
+    asyncio.run(upwork_bot.send_notice("New Upwork job (ref 111)\nx"))
+    asyncio.run(upwork_bot.send_notice("New Upwork job (ref 222)\nx"))
+    upwork_bot._mark("111", sent=time.time() - DAY - 5)
+    upwork_bot._mark("222", sent=time.time() - DAY + 600)            # younger: untouched
+    said.clear()
+    assert asyncio.run(upwork_bot.expire_old()) == ["111"]
+    assert ran == [("skip", "111")]                                  # never a send
+    assert said[0][0] == "editMessageReplyMarkup" and said[0][1]["message_id"] == 7
+    assert asyncio.run(upwork_bot.expire_old()) == []                # not skipped twice
+    assert ran == [("skip", "111")]
+
+
+def test_resend_does_not_restart_the_clock(env):
+    asyncio.run(upwork_bot.send_notice("New Upwork job (ref 333)\nx"))
+    upwork_bot._mark("333", sent=time.time() - DAY - 5)
+    asyncio.run(upwork_bot.send_notice("New Upwork job (ref 333)\nx"))
+    assert asyncio.run(upwork_bot.expire_old()) == ["333"]
+
+
+def test_answered_or_midsend_jobs_never_expire(env):
+    ran, _ = env
+    for r in ("444", "555", "666"):
+        asyncio.run(upwork_bot.send_notice(f"New Upwork job (ref {r})\nx"))
+        upwork_bot._mark(r, sent=time.time() - 2 * DAY)
+    upwork_bot.mark_done("444")
+    asyncio.run(upwork_bot.handle_callback(cb("uw:ask:555")))        # "Send?" question is open
+    ran.clear()
+    asyncio.run(upwork_bot.expire_old())
+    assert ran == [("skip", "666")]
+
+
+def test_failed_skip_is_retried_later(env, monkeypatch):
+    asyncio.run(upwork_bot.send_notice("New Upwork job (ref 777)\nx"))
+    upwork_bot._mark("777", sent=time.time() - 2 * DAY)
+
+    async def bad(*a):
+        return "UNCLEAR: it broke"
+    monkeypatch.setattr(upwork, "run", bad)
+    assert asyncio.run(upwork_bot.expire_old()) == []
+    assert not upwork_bot._pending()["777"].get("done")
+
+
+def test_old_waiting_job_without_record_uses_its_saved_time(env):
+    upwork_bot._save_full("888", "New Upwork job (ref 888)\nx")
+    old = time.time() - 2 * DAY
+    os.utime(upwork_bot._full_path("888"), (old, old))
+    assert asyncio.run(upwork_bot.expire_old()) == ["888"]
