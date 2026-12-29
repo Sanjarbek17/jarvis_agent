@@ -57,7 +57,9 @@ def accounts(project: str) -> list[dict]:
 
 
 PROJECTS = ("Haydovchi darslari", "Instagram Channels")
-RETIRED = {"read.classics.daily"}  # Sanjar retired it 2026-12-30: never read or list it again
+# read.classics.daily: Sanjar retired it 2026-12-30. learn.rust.daily: renamed to @haydovchi_darslari (ticket cfae00ff),
+# the same Instagram account that Haydovchi darslari reads; its old name now shows no profile (followers None).
+RETIRED = {"read.classics.daily", "learn.rust.daily"}
 
 
 async def accounts_anywhere(project: str) -> tuple[list[dict], str]:

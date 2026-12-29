@@ -106,3 +106,11 @@ def test_haydovchi_without_profile_has_no_accounts(tmp_path, monkeypatch):
     assert livestats.accounts("Haydovchi darslari") == []
     (tmp_path / "posting" / "chrome-profile").mkdir(parents=True)
     assert [a["account"] for a in livestats.accounts("Haydovchi darslari")] == ["haydovchi_darslari"]
+
+
+def test_renamed_rust_account_is_not_read_twice(monkeypatch, tmp_path):
+    ch = tmp_path / "instagram_channels"
+    (ch / "accounts" / "code-chrome").mkdir(parents=True)
+    (ch / "channels.json").write_text('{"code": {"username": "learn.rust.daily"}}')
+    monkeypatch.setattr(livestats, "CHANNELS", ch)
+    assert livestats.accounts("Instagram Channels") == []
