@@ -20,7 +20,10 @@ def env(monkeypatch):
     async def api(method, **kw):
         said.append((method, kw))
         return {"message_id": 7}
+    async def summary(text):
+        return "📌 A job.\n✍️ An offer."
     monkeypatch.setattr(upwork, "run", run)
+    monkeypatch.setattr(upwork_bot, "summarize", summary)
     monkeypatch.setattr(upwork_bot, "_api", api)
     monkeypatch.setattr(upwork_bot, "FULL", __import__("pathlib").Path("/tmp/uwbot_full_test"))
     monkeypatch.setattr(upwork_bot, "LAST", __import__("pathlib").Path("/tmp/uwbot_last_test.json"))
@@ -245,3 +248,27 @@ def test_old_waiting_job_without_record_uses_its_saved_time(env):
     old = time.time() - 2 * DAY
     os.utime(upwork_bot._full_path("888"), (old, old))
     assert asyncio.run(upwork_bot.expire_old()) == ["888"]
+
+
+def test_full_proposal_is_folded_with_summary_and_never_cut(env):
+    ran, said = env
+    long_letter = " ".join(f"w{i}" for i in range(3000))              # far more than one message
+    asyncio.run(upwork_bot.send_notice("New Upwork job (ref 9)\n--- the client gets ---\nCover letter:\n" + long_letter
+                                       + "\n\nBid: $5\n--- end ---"))
+    assert "📌 A job." in said[0][1]["text"] and said[0][1]["text"].index("📌") < said[0][1]["text"].index("<blockquote")
+    said.clear()
+    asyncio.run(upwork_bot.handle_callback(cb("uw:full:9")))
+    msgs = [kw["text"] for m, kw in said if m == "sendMessage"]
+    assert len(msgs) > 1 and msgs[0].startswith("📌 A job.") and all(len(t) < 4096 for t in msgs)
+    assert all("<blockquote expandable>" in t and t.endswith("</blockquote>") for t in msgs)
+    import html, re
+    body = "".join(html.unescape(re.search(r"<blockquote expandable>[^\n]*\n(.*)</blockquote>", t, re.S).group(1)) for t in msgs)
+    assert body == upwork_bot._load_full("9")                          # word for word
+    assert all(kw.get("parse_mode") == "HTML" for m, kw in said if m == "sendMessage")
+
+
+def test_revised_proposal_is_folded_too(env):
+    ran, said = env
+    asyncio.run(upwork_bot.handle_message(msg("bid 12", reply="job (ref 9)")))
+    sent = [kw for m, kw in said if m == "sendMessage"][-1]
+    assert sent["text"].startswith("📌 A job.") and "<blockquote expandable>" in sent["text"] and "uw:ask:9" in str(sent["reply_markup"])

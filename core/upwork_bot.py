@@ -20,8 +20,9 @@ from pathlib import Path
 
 import httpx
 
-from . import maclink, upwork
-from .config import DEV, IS_MAC, OWNER_ID
+from . import accounts, maclink, upwork
+from .brain import BRAIN_MODEL
+from .config import AGY_BRAIN_MODEL, AGY_CLI, DEV, IS_MAC, JARVIS_ENGINE, OWNER_ID
 from .paths import VAR
 
 log = logging.getLogger("jarvis.upwork_bot")
@@ -121,7 +122,95 @@ def _short_title(title: str, limit: int = 60) -> str:
     return cut + "…"
 
 
-def shorten(text: str) -> str:
+SUMMARIES = VAR / "state" / "upwork_summary"      # quick summary per text (sha1), so a text is summarised once
+SUMMARY_TIMEOUT = 90
+SUMMARY_PROMPT = (
+    "Below is an Upwork job notice or a proposal (cover letter and bid) written for it. Write a quick summary for the "
+    "freelancer in 2-3 short lines of simple English: line 1 = what the job is (from the job text), line 2 = what the "
+    "proposal says or offers (only if a letter or bid is in the text), optional line 3 = bid / budget. Use ONLY facts "
+    "that are written in the text: invent nothing, no promises, no numbers that are not there. No markdown, no "
+    "heading, no quotes. Each line starts with an emoji bullet like 📌, ✍️, 💰. Answer with the lines only.\n\n"
+    "TEXT:\n{text}")
+
+
+def _summary_path(text: str) -> Path:
+    import hashlib
+    return SUMMARIES / (hashlib.sha1(text.encode()).hexdigest()[:20] + ".txt")
+
+
+async def _ask_summary(text: str) -> str:
+    prompt = SUMMARY_PROMPT.format(text=text[:12000])
+    for attempt in (0, 1):
+        run_engine = accounts.active_engine(JARVIS_ENGINE)
+        if run_engine == "antigravity":
+            cmd = [AGY_CLI, "-p", prompt, "--model", AGY_BRAIN_MODEL, "--output-format", "json",
+                   "--dangerously-skip-permissions"]
+        else:
+            cmd = ["claude", "-p", prompt, "--model", BRAIN_MODEL, "--output-format", "json", "--tools", "",
+                   "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"]
+        proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), SUMMARY_TIMEOUT)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise
+        env = json.loads(out)
+        if env.get("is_error") or env.get("status") == "ERROR":
+            err = str(env.get("error") or env.get("result") or "")
+            if attempt == 0 and run_engine == "antigravity" and accounts.LIMIT_TEXT.search(err):
+                sw = await accounts.handle_usage_limit(accounts.active_email(), reason="upwork_summary_quota")
+                if sw.switched or sw.fallback_engine == "claude":
+                    continue
+            raise RuntimeError(err[:200])
+        return (env.get("response") or env.get("result") or "").strip()
+    return ""
+
+
+async def summarize(text: str) -> str:
+    """2-3 plain lines on what the job is and what the proposal says, written by the model from the text only.
+    Saved per text. "" when the model is unavailable: the text is then shown without a summary, never a made-up one."""
+    path = _summary_path(text)
+    try:
+        return path.read_text()
+    except OSError:
+        pass
+    try:
+        out = "\n".join(l.strip() for l in (await _ask_summary(text)).splitlines() if l.strip())[:700]
+    except Exception as e:
+        log.warning("upwork bot: summary failed: %r", e)
+        return ""
+    if out:
+        SUMMARIES.mkdir(parents=True, exist_ok=True)
+        path.write_text(out)
+    return out
+
+
+QUOTE = 3500       # characters of the full text per message: fits one Telegram message with the summary on the first
+
+
+def full_messages(text: str, summary: str = "") -> list[str]:
+    """The text as Telegram HTML messages: the quick summary on top, the whole text word for word in collapsed quotes."""
+    esc = html.escape
+    head = (esc(summary) + "\n\n") if summary else ""
+    parts = [text[i:i + QUOTE] for i in range(0, len(text), QUOTE)] or [""]
+    out = []
+    for n, part in enumerate(parts):
+        label = "📄 Full text (tap to open)" if len(parts) == 1 else f"📄 Full text, part {n + 1} of {len(parts)} (tap to open)"
+        out.append((head if n == 0 else "") + f"<blockquote expandable>{label}\n{esc(part)}</blockquote>")
+    return out
+
+
+async def show_full(text: str, **kw) -> None:
+    """Send a proposal text the folded way; kw (the buttons) go on the last message."""
+    msgs = full_messages(text, await summarize(text))
+    for i, m in enumerate(msgs):
+        await _api("sendMessage", chat_id=OWNER_ID, text=m, parse_mode="HTML", disable_web_page_preview=True,
+                   **(kw if i == len(msgs) - 1 else {}))
+
+
+def shorten(text: str, summary: str = "") -> str:
     """The glance version of a job notice, as Telegram HTML: key lines on top, the letter in a collapsed quote."""
     m = NOTICE.match(text)
     if not m:
@@ -147,6 +236,8 @@ def shorten(text: str) -> str:
         lines.append(f"⚠️ {esc(know[:200])}")
     if url := _clean_url(text):
         lines.append(f"🔗 {esc(url)}")
+    if summary:
+        lines.append(esc(summary))
     lines.append("Not sent.")
     if letter:
         room = 3300 - len("\n".join(lines))
@@ -235,7 +326,7 @@ async def send_notice(text: str) -> int:
     ref = NOTICE.match(text).group(1)
     first = _first_sent(ref) if _full_path(ref).exists() or _pending().get(ref, {}).get("sent") else time.time()
     _save_full(ref, text)
-    msg = await _api("sendMessage", chat_id=OWNER_ID, text=shorten(text), parse_mode="HTML", reply_markup=_keys(ref),
+    msg = await _api("sendMessage", chat_id=OWNER_ID, text=shorten(text, await summarize(text)), parse_mode="HTML", reply_markup=_keys(ref),
                      disable_web_page_preview=True)
     _mark(ref, sent=first, mid=msg["message_id"], done=False)
     LAST.parent.mkdir(parents=True, exist_ok=True)
@@ -308,8 +399,7 @@ async def handle_callback(cq: dict) -> None:
     mid = cq.get("message", {}).get("message_id")
     if act in ("full", "ask"):        # the whole letter and bid, word for word (before any send)
         full = _load_full(ref) or "The full text isn't saved. Ask me to resend this job."
-        for i in range(0, len(full), PART):
-            await _say(full[i:i + PART])
+        await show_full(full)
     if act == "full":
         return
     if act == "ask":                  # a real send spends Connects: ask once more
@@ -350,9 +440,9 @@ async def handle_message(m: dict) -> None:
                    reply_markup={"inline_keyboard": [[{"text": "Yes, send", "callback_data": f"uw:send:{ref}"},
                                                       {"text": "Cancel", "callback_data": f"uw:no:{ref}"}]]})
     elif b := re.fullmatch(r"bid\s+\$?(\d+(?:\.\d+)?)", low):
-        await _say(await upwork.run("revise", ref, "", float(b.group(1))) + "\n\nNot sent. Tap Send when ready.", reply_markup=_keys(ref))
+        await show_full(await upwork.run("revise", ref, "", float(b.group(1))) + "\n\nNot sent. Tap Send when ready.", reply_markup=_keys(ref))
     elif low.startswith("letter:") and text[7:].strip():
-        await _say(await upwork.run("revise", ref, text[7:].strip(), 0) + "\n\nNot sent. Tap Send when ready.", reply_markup=_keys(ref))
+        await show_full(await upwork.run("revise", ref, text[7:].strip(), 0) + "\n\nNot sent. Tap Send when ready.", reply_markup=_keys(ref))
     else:
         await _say("Not clear what to change. " + HELP)
 
