@@ -38,6 +38,26 @@ def test_notice_detection():
     assert not upwork_bot.is_notice({"text": "hello"})
 
 
+def test_notice_sent_by_send_message_names_sanjar_as_recipient():
+    assert upwork_bot.is_notice({"text": "New Upwork job (ref 8610)\nx", "to": OWNER_ID})
+
+
+def test_long_notice_second_part_follows_to_bot(env):
+    ran, said = env
+    asyncio.run(upwork_bot.send_notice("New Upwork job (ref 8610)\n" + "x" * 3880))
+    rest = {"text": "rest of the letter", "to": OWNER_ID}
+    assert upwork_bot.is_continuation(rest)
+    asyncio.run(upwork_bot.send_more(rest["text"]))
+    assert "reply_markup" not in said[-1][1]
+    assert not upwork_bot.is_continuation(rest)          # that was the last part
+    assert not upwork_bot.is_continuation({"text": "hi", "to": 5})
+
+
+def test_short_notice_does_not_pull_in_next_message(env):
+    asyncio.run(upwork_bot.send_notice("New Upwork job (ref 1)\nshort"))
+    assert not upwork_bot.is_continuation({"text": "unrelated", "to": OWNER_ID})
+
+
 def test_notice_goes_to_bot_with_buttons(env):
     ran, said = env
     asyncio.run(upwork_bot.send_notice("New Upwork job (ref 5305)\nx"))

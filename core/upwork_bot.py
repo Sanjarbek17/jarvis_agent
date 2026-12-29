@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -44,8 +45,37 @@ def token() -> str:
     return ""
 
 
+PART = 3900                 # check.py's tell() cuts a long notice into parts of this many characters
+CONTINUE_WITHIN = 180       # seconds: a part after a full-size part is the rest of that notice
+_more_until = 0.0
+
+
+def _to_me(note: dict) -> bool:
+    # send_message.py always names the recipient (Sanjar's id), so "to" = Sanjar is still "no other recipient"
+    return note.get("to") in (None, 0, "", OWNER_ID)
+
+
 def is_notice(note: dict) -> bool:
-    return bool(NOTICE.match(note.get("text") or "")) and not note.get("to") and not note.get("file") and not note.get("files")
+    return (bool(NOTICE.match(note.get("text") or "")) and _to_me(note)
+            and not note.get("file") and not note.get("files"))
+
+
+def is_continuation(note: dict) -> bool:
+    """The later part of a notice tell() split: no heading, but it follows a full-size part right away."""
+    return (time.time() < _more_until and bool((note.get("text") or "").strip()) and _to_me(note)
+            and not note.get("file") and not note.get("files") and not NOTICE.match(note.get("text") or ""))
+
+
+def _expect_more(text: str) -> None:
+    global _more_until
+    _more_until = time.time() + CONTINUE_WITHIN if len(text) >= PART else 0.0
+
+
+async def send_more(text: str) -> int:
+    """Later part of a long notice, in the bot, without buttons (the first part has them)."""
+    msg = await _api("sendMessage", chat_id=OWNER_ID, text=text[:4000], disable_web_page_preview=True)
+    _expect_more(text)
+    return msg["message_id"]
 
 
 async def _api(method: str, **params) -> dict:
@@ -69,6 +99,7 @@ async def send_notice(text: str) -> int:
                      disable_web_page_preview=True)
     LAST.parent.mkdir(parents=True, exist_ok=True)
     LAST.write_text(json.dumps({"ref": ref}))
+    _expect_more(text)
     return msg["message_id"]
 
 
