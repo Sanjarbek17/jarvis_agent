@@ -239,23 +239,57 @@ Repo: {team['repo']}. Everything shared lives in `{dir_of(slug)}` (never in the 
 {join_part}"""
 
 
+def _file_ticket(project: str, title: str, body: str, *, queued: bool, employee: str, after: str, host: str = "") -> str:
+    """File one ticket on the MAIN board and return its ref (ticket eeee1452).
+
+    Root cause it fixes: launch wrote straight into this node's boards.db. On a server that isn't running Jarvis
+    that file is a private copy no runner reads, so the whole team's tickets were stranded. Same route as
+    scripts/board.py: when another node runs Jarvis, the add goes to its node agent (/relay/board)."""
+    from . import relay
+    url = relay.target_retrying()
+    if not url:
+        return localboard.add_ticket(project, title, body, queued=queued, employee=employee, after=after, host=host).ref
+    argv = ["add", project, title[:200], "--text-file", "-", "--employee", employee]
+    argv += (["--queue"] if queued else []) + (["--after", after] if after else []) + (["--host", host] if host else [])
+    res = relay.post(url, "/relay/board", {"argv": argv, "stdin": body}, timeout=60)
+    ref = (res.get("out") or "").strip()
+    if res.get("rc") != 0 or not re.fullmatch(r"[0-9a-f]{8}", ref):
+        raise ValueError(f"couldn't file the ticket on the main board: {res.get('err') or res.get('error') or res}")
+    return ref
+
+
 def launch(slug: str, project: str, repo: str, goal: str, parts: dict[str, str], plan_text: str,
-           integrator: str = "", base: str = "dev", queued: bool = True) -> dict:
-    """The lead starts a team: creates it, writes the plan, files one ticket per employee (assigned to them). Members
-    work in parallel; the integrator's ticket waits (`after`) for all of them. Boards on the Mac only."""
+           integrator: str = "", base: str = "dev", queued: bool = True, tester: str = "") -> dict:
+    """The lead starts a team: creates it, writes the plan, files one ticket per employee (assigned to them) on the
+    main board. Order: the parts run in PARALLEL (no `after`), the integrator waits for all parts and joins, the
+    tester (if any) waits for the integrator and checks the joined result.
+
+    The shared state (plan, decisions, messages, branches) lives in var/teams and the repo of THIS node, so when
+    the team is launched from a server, every ticket is pinned to that server (`host`) to see them."""
+    from . import relay
+    tester = employees.resolve(tester) if tester else ""
+    if tester and (tester not in {employees.resolve(e) for e in parts}
+                   or tester == (employees.resolve(integrator) if integrator else employees.resolve(next(iter(parts))))):
+        raise ValueError("the tester must be a team member other than the integrator")
     team = create(slug, project, repo, goal, parts, integrator, base)
     write_plan(team["slug"], plan_text)
-    refs, integ = {}, team["integrator"]
+    integ, host = team["integrator"], ""
+    if relay.target_retrying():
+        host = relay.node_name()
+    team["tester"], team["host"] = tester, host
+
+    def file(emp: str, title: str, after: str) -> str:
+        return _file_ticket(project, title[:200], f"{team['members'][emp]['part']}\n{team_note(team, emp)}",
+                            queued=queued, employee=emp, after=after, host=host)
+
+    refs: dict[str, str] = {}
     for emp, m in team["members"].items():
-        if emp == integ:
-            continue
-        refs[emp] = localboard.add_ticket(project, f"[Team {team['slug']}] {emp}: {m['part']}"[:200],
-                                          f"{m['part']}\n{team_note(team, emp)}", queued=queued, employee=emp).ref
-    first = list(refs.values())
-    last = localboard.add_ticket(project, f"[Team {team['slug']}] {integ}: {team['members'][integ]['part']} and join all parts"[:200],
-                                 f"{team['members'][integ]['part']}\n{team_note(team, integ)}", queued=queued, employee=integ,
-                                 after=",".join(first))
-    refs[integ] = last.ref
+        if emp not in (integ, tester):
+            refs[emp] = file(emp, f"[Team {team['slug']}] {emp}: {m['part']}", "")
+    refs[integ] = file(integ, f"[Team {team['slug']}] {integ}: {team['members'][integ]['part']} and join all parts",
+                       ",".join(refs.values()))
+    if tester:
+        refs[tester] = file(tester, f"[Team {team['slug']}] {tester}: {team['members'][tester]['part']}", refs[integ])
     team["tickets"] = refs
     _save(team)
     return team

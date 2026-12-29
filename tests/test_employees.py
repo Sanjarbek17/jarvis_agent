@@ -63,7 +63,7 @@ def test_two_employees_one_piece_of_work_joined_without_overwrites(fresh):
     assert localboard.get(t["tickets"]["builder"]).employee == "builder"
     integ = localboard.get(t["tickets"]["builder"])          # integrator = first member
     other = localboard.get(t["tickets"]["builder-2"])
-    assert integ.after == other.ref and board.waits_for(integ)
+    assert integ.after == other.ref and board.waits_for(integ) and not other.after
     teamwork.claim("demo", "builder", "engine.py")
     teamwork.claim("demo", "builder-2", "cli.py")
     with pytest.raises(ValueError):
@@ -133,3 +133,33 @@ def test_board_edit_queue_hands_idle_ticket_to_jarvis(fresh, monkeypatch, capsys
     got = localboard.get(t.ref)
     assert got.jarvis == "Queued" and got.employee == "designer"
     assert cli.main() == 1            # already queued
+
+
+def test_launch_order_build_join_test_and_from_a_server(fresh, monkeypatch):
+    """Parts in parallel, integrator after all parts, tester after the integrator; launched on a server that doesn't
+    run Jarvis, the tickets go to the main board through the relay, pinned to this server (ticket eeee1452)."""
+    from core import relay
+    sent = []
+
+    def fake_post(url, path, data, timeout=60):
+        sent.append((url, path, data))
+        a = data["argv"]
+        kw = {"project": a[1], "title": a[2], "body": data["stdin"], "queued": "--queue" in a, "employee": a[a.index("--employee") + 1],
+              "after": a[a.index("--after") + 1] if "--after" in a else "", "host": a[a.index("--host") + 1] if "--host" in a else ""}
+        return {"rc": 0, "out": localboard.add_ticket(kw.pop("project"), kw.pop("title"), kw.pop("body"), **kw).ref + "\n", "err": ""}
+
+    monkeypatch.setattr(relay, "target_retrying", lambda *a, **k: "https://main")
+    monkeypatch.setattr(relay, "node_name", lambda *a, **k: "namangan")
+    monkeypatch.setattr(relay, "post", fake_post)
+    repo = fresh / "repo"
+    repo.mkdir()
+    t = teamwork.launch("site", "A", str(repo), "a site", {"designer": "mockup", "builder": "page", "builder-2": "css", "tester": "check"},
+                        "plan", integrator="builder", tester="tester")
+    assert len(sent) == 4 and all(u == "https://main" and p == "/relay/board" for u, p, _ in sent)
+    g = {e: localboard.get(r) for e, r in t["tickets"].items()}
+    assert not g["designer"].after and not g["builder-2"].after                       # parts run in parallel
+    assert set(g["builder"].after.split(",")) == {g["designer"].ref, g["builder-2"].ref}   # join waits for every part
+    assert g["tester"].after == g["builder"].ref                                       # the check waits for the join
+    assert all(x.employee == e and x.host == "namangan" and x.jarvis == "Queued" for e, x in g.items())
+    with pytest.raises(ValueError):
+        teamwork.launch("s2", "A", str(repo), "g", {"builder": "a", "tester": "b"}, "p", integrator="builder", tester="builder")
