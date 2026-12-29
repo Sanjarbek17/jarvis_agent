@@ -1,0 +1,41 @@
+# Employees (ticket 76a71d75)
+
+Jarvis is the lead. It assigns tickets to **employees**, each with a fixed job, its own rules and a lasting memory,
+instead of anonymous workers. Employees work across ALL projects.
+
+## Staff
+`config/employees.json`: `{id: {name, job, rules: [..]}}`. Edit it to hire, fire or retune. Starting staff: `designer`,
+`builder`, `builder-2`, `tester`, `researcher`. List: `scripts/employee.py list`.
+
+## Assigning
+- `scripts/board.py add <project> <title> --employee builder --queue`, `board.py edit <ref> --employee tester` (`""` clears).
+- Brain tools: `add_task(..., employee="builder")`, `queue_ticket(..., employee="tester")`.
+- Boards on the Mac (local boards) only. A ticket with no employee runs exactly as before.
+- The runner puts the employee's job, rules and memory into the worker prompt (`core/employees.py:prompt_block`).
+
+## Memory
+- `<var>/employees/<id>/general.md`: lessons that hold everywhere (Sanjar's taste).
+- `<var>/employees/<id>/projects/<project>.md`: that project's details, loaded ONLY for a run on that project.
+- Workers save with `scripts/employee.py remember <id> --general "..."` or `--project <P> "..."`.
+
+## Teams (several employees, one piece of work): `core/teamwork.py`, `scripts/team.py`
+Small fixes go to one employee; tightly connected work is not split. Otherwise `team.py launch` files one ticket
+per employee. Shared state is in `<var>/teams/<slug>/`: `plan.md` (the one written plan), `owners.json` (file
+ownership, claims can't overlap), `decisions.md` (all shared decisions), `inbox/<emp>.md` (direct messages, only
+when blocked). Each employee works on branch `team-<slug>/<emp>`. The **integrator** (its ticket waits for all
+others via `after`) runs `team.py join`, which refuses a branch that touched files it doesn't own, merges all parts
+into `join-<slug>`, verifies no part was overwritten, then tests the whole. The Tester ticket afterwards is the
+Critic of the builder-critic loop (`core/bcloop.py`) and can reject the result.
+
+## App server: `GET /api/employees` (login required, same auth as `/api/workers`)
+```
+{"employees": [
+   {"id": "builder", "name": "Builder", "job": "...", "state": "busy" | "idle",
+    "project": "Jarvis", "ticket": "76a71d75", "title": "plain ticket title",
+    "step": "raw current step", "plain_step": "Editing Api.kt", "started": 1767000000.0,
+    "host": "namangan", "also": ["ref2"]}      // project..host are "" / 0 when idle; `also` only when busy
+ ],
+ "busy": 1, "idle": 4, "at": 1767000100.0, "node": "namangan"}
+```
+One row per employee on the staff, in `config/employees.json` order. An employee on several tickets shows the
+oldest; the rest are in `also`. `/api/workers` rows also carry `employee` ("" for anonymous workers).

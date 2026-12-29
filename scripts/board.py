@@ -4,9 +4,9 @@
     .venv/bin/python scripts/board.py list <project> [--all]
     .venv/bin/python scripts/board.py show <ref>
     .venv/bin/python scripts/board.py add <project> <title> [--text-file F | --text T] [--sprint S] [--queue]
-                                          [--start-after "YYYY-MM-DD HH:MM" | HH:MM] [--after <ref>] [--host mac]
+                                          [--start-after "YYYY-MM-DD HH:MM" | HH:MM] [--after <ref>] [--host mac] [--employee <id>]
     .venv/bin/python scripts/board.py edit <ref> [--title T] [--text-file F | --text T] [--sprint S] [--status S]
-                                          [--start-after ...] [--after <ref>] [--host mac|andijon|namangan|""]
+                                          [--start-after ...] [--after <ref>] [--host mac|andijon|namangan|""] [--employee <id>|""]
     .venv/bin/python scripts/board.py log <ref> <line>...
 
 --text-file - reads the text from stdin. Only Jarvis moves a ticket's Jarvis state; `add --queue` hands a
@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from core import board, localboard, relay  # noqa: E402
+from core import board, employees, localboard, relay  # noqa: E402
 
 CLOSED = ("done", "dropped", "cancelled", "canceled")
 
@@ -77,6 +77,7 @@ def main() -> int:
         p.add_argument("--start-after", help='not started before this local time: "YYYY-MM-DD HH:MM", or HH:MM '
                                              '(today, or tomorrow if that time has passed); "" clears it')
         p.add_argument("--after", help='not started before this other ticket (its ref) is finished; "" clears it')
+        p.add_argument("--employee", help='assign the ticket to an employee (scripts/employee.py list); "" = none')
         p.add_argument("--host", help='the machine this ticket must run on: mac or a server name; "" = its project\'s')
     p = sub.add_parser("log")
     p.add_argument("ref")
@@ -85,6 +86,12 @@ def main() -> int:
     if getattr(a, "host", None) is not None:
         try:
             a.host = board.clean_host(a.host)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 1
+    if getattr(a, "employee", None) is not None:
+        try:
+            a.employee = employees.resolve(a.employee)
         except ValueError as e:
             print(e, file=sys.stderr)
             return 1
@@ -112,7 +119,8 @@ def main() -> int:
             return 1
         t = localboard.add_ticket(a.project, a.title, _text(a) or "", queued=a.queue, status=a.status or "",
                                   sprint=a.sprint or "", start_after=start_time(a.start_after or ""),
-                                  after=(a.after or "").strip().lower(), host=a.host or "")
+                                  after=(a.after or "").strip().lower(), host=a.host or "",
+                                  employee=a.employee or "")
         print(t.ref)
         return 0
     t = localboard.get(a.ref)
@@ -125,7 +133,8 @@ def main() -> int:
               f"   Sprint: {t.sprint or '-'}   Due: {t.due or '-'}"
               + (f"   Starts after: {t.start_after}" if t.start_after else "")
               + (f"   After ticket: {t.after}" if t.after else "")
-              + (f"   Runs on: {board.host_label(t.host)}" if t.host else ""))
+              + (f"   Runs on: {board.host_label(t.host)}" if t.host else "")
+              + (f"   Employee: {t.employee}" if t.employee else ""))
         if t.note:
             print(f"Note: {t.note}")
         if d["notion_url"]:
@@ -142,7 +151,8 @@ def main() -> int:
             return 1
         fields = {"title": a.new_title or a.title, "body": _text(a), "sprint": a.sprint, "status": a.status,
                   "start_after": None if a.start_after is None else start_time(a.start_after),
-                  "after": None if a.after is None else a.after.strip().lower(), "host": a.host}
+                  "after": None if a.after is None else a.after.strip().lower(), "host": a.host,
+                  "employee": a.employee}
         if fields["after"] and not localboard.get(fields["after"]):
             print(f"No ticket {a.after} on the boards on the Mac", file=sys.stderr)
             return 1

@@ -18,7 +18,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, grants, localboard, macjobs, maclink, memory, origin, remote, tickettext, websearch
+from . import board, cluster, coremem, employees, grants, localboard, macjobs, maclink, memory, origin, remote, tickettext, websearch
 from . import runner as runner_mod
 from .config import (TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
@@ -242,7 +242,8 @@ def make_server(source: str) -> MCPServer:
 
     @server.tool()
     async def add_task(project: str, task: str, request: str, done_when: str, limits: str = "", assumptions: str = "",
-                       original_message: str = "", on_mac: bool = False, host: str = "", ctx: Context = None) -> str:
+                       original_message: str = "", on_mac: bool = False, host: str = "", employee: str = "",
+                       ctx: Context = None) -> str:
         """Put a NEW ticket on the project's own board, queued for Jarvis; a Claude Code
         worker will do it. The worker can't see this chat: you are the interpreter, so write what Sanjar means, never
         paste what he typed. If you can't tell what he means, ask him one short question before filing.
@@ -255,6 +256,8 @@ def make_server(source: str) -> MCPServer:
         never add wishes of your own. Empty if none.
         original_message: his message exactly as he typed or said it (all of them if it took several), kept as a
         small reference at the bottom. Leave passwords, keys and tokens out of every field.
+        employee: the employee (id from employees.staff(): designer, builder, builder-2, tester, researcher) who
+        does it, by job; you are the lead and assign by job. Empty = an anonymous worker. Boards on the Mac only.
         Leave host empty and on_mac=False normally: projects route
         automatically to their configured server, and when a server is offline,
         unpinned server-project tickets automatically fall back to any other available server
@@ -270,27 +273,33 @@ def make_server(source: str) -> MCPServer:
             return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
         try:
             _, target_host = _parse_host_arg(host, on_mac)
+            emp = employees.resolve(employee)
         except ValueError as e:
             return str(e)
+        if emp and not localboard.is_local(project):
+            return f"{project}'s board isn't on the Mac, so its tickets can't be assigned to an employee."
         if why := tickettext.problem(request, original_message, done_when):
             return why
         o = origin.from_ctx(ctx)
         label = origin.label(o, source)
         text = tickettext.new_ticket(request, label, limits, done_when, assumptions, original_message)
-        t = await board.add_ticket(project, task, text, label, host=target_host)
+        t = await board.add_ticket(project, task, text, label, host=target_host, **({"employee": emp} if emp else {}))
         origin.set(t.ref, o)              # its result goes back where he asked (the app chat or Telegram)
-        host_note = f" for {board.host_label(target_host)}" if target_host else ""
+        host_note = (f" for {board.host_label(target_host)}" if target_host else "") + (f" as {emp}" if emp else "")
         return (f"Added ticket {t.ref} to the {project} board and queued it{host_note}"
                 + f": {task}" + _followed(o, project))
 
     @server.tool()
-    async def queue_ticket(project: str, ticket: str, on_mac: bool = False, host: str = "", ctx: Context = None) -> str:
+    async def queue_ticket(project: str, ticket: str, on_mac: bool = False, host: str = "", employee: str = "",
+                           ctx: Context = None) -> str:
         """Hand an EXISTING ticket on the project's board to Jarvis (sets its Jarvis column to Queued).
         ticket: words from its title, or its ref. Returns the matches if it's ambiguous.
         Leave host empty and on_mac=False normally (unpinned server tickets automatically fall back to
         any available server, or the Mac if no server is up — never set on_mac=True
         for a server project just because a server is offline). Set host="<server>" / "mac" (or host="project" to clear a
-        pin back to the project's default) only when Sanjar explicitly wants a specific machine."""
+        pin back to the project's default) only when Sanjar explicitly wants a specific machine.
+        employee: assign it to an employee by job (designer, builder, builder-2, tester, researcher), or "none" to
+        clear; empty leaves it as it is. Boards on the Mac only."""
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
         found = await board.find_open(project, ticket)
@@ -302,8 +311,14 @@ def make_server(source: str) -> MCPServer:
             return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
         try:
             explicit, target_host = _parse_host_arg(host, on_mac)
+            emp = employees.resolve(employee) if employee else None
         except ValueError as e:
             return str(e)
+        if emp is not None:
+            if not localboard.is_local(project):
+                return f"{project}'s board isn't on the Mac, so its tickets can't be assigned to an employee."
+            if t.jarvis != "Working":
+                localboard.set_fields(t.ref, employee=emp)
         o = origin.from_ctx(ctx)
         if t.jarvis == "Working":
             return f"{t.ref} is already Working: {t.title}"

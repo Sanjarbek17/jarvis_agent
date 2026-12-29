@@ -1,0 +1,123 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from core import board, employees, localboard, teamwork
+from core.runner import _worker_prompt
+
+
+@pytest.fixture
+def fresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(employees, "ROOT", tmp_path / "emp")
+    monkeypatch.setattr(teamwork, "ROOT", tmp_path / "teams")
+    monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")
+    monkeypatch.setattr("core.config.PROJECTS", {"A": {"local": True}, "B": {"local": True}}, raising=False)
+    return tmp_path
+
+
+def test_staff_loaded_and_resolve():
+    assert {"designer", "builder", "tester", "researcher"} <= set(employees.staff())
+    assert employees.resolve("Builder") == "builder" and employees.resolve("none") == ""
+    with pytest.raises(ValueError):
+        employees.resolve("nobody")
+
+
+def test_ticket_assigned_runs_as_employee_and_memory_is_split_per_project(fresh):
+    employees.remember("builder", "Sanjar likes short plain answers")
+    employees.remember("builder", "uses sqlite", project="A")
+    ta = localboard.add_ticket("A", "do a", "x", employee="builder")
+    tb = localboard.add_ticket("B", "do b", "x", employee="builder")
+    assert localboard.get(ta.ref).employee == "builder"
+    pa = _worker_prompt(localboard.get(ta.ref), Path("/tmp/shots"))
+    pb = _worker_prompt(localboard.get(tb.ref), Path("/tmp/shots"))
+    assert "YOU ARE AN EMPLOYEE: Builder" in pa and "uses sqlite" in pa
+    assert "Sanjar likes short plain answers" in pb and "uses sqlite" not in pb      # same general, not A's notes
+    plain = localboard.add_ticket("A", "plain", "x")
+    assert "EMPLOYEE" not in _worker_prompt(localboard.get(plain.ref), Path("/tmp/shots"))
+
+
+def test_status_busy_and_idle():
+    rows = {r["id"]: r for r in employees.status([
+        {"employee": "builder", "project": "A", "ref": "r1", "plain_title": "T", "step": "s", "plain_step": "Editing x",
+         "started": 5.0, "host": "h"}, {"employee": "", "ref": "anon"}])}
+    assert rows["builder"]["state"] == "busy" and rows["builder"]["ticket"] == "r1" and rows["builder"]["project"] == "A"
+    assert rows["tester"]["state"] == "idle" and rows["tester"]["ticket"] == ""
+
+
+def _git(repo, *a):
+    r = subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def test_two_employees_one_piece_of_work_joined_without_overwrites(fresh):
+    repo = fresh / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _git(repo, "config", "user.email", "t@t"), _git(repo, "config", "user.name", "t")
+    (repo / "README").write_text("base\n")
+    _git(repo, "add", "-A"), _git(repo, "commit", "-qm", "base")
+    t = teamwork.launch("demo", "A", str(repo), "calc app", {"builder": "the engine", "builder-2": "the CLI"},
+                        "Engine in engine.py, CLI in cli.py")
+    assert localboard.get(t["tickets"]["builder"]).employee == "builder"
+    integ = localboard.get(t["tickets"]["builder"])          # integrator = first member
+    other = localboard.get(t["tickets"]["builder-2"])
+    assert integ.after == other.ref and board.waits_for(integ)
+    teamwork.claim("demo", "builder", "engine.py")
+    teamwork.claim("demo", "builder-2", "cli.py")
+    with pytest.raises(ValueError):
+        teamwork.claim("demo", "builder-2", "engine.py")     # overlapping claim refused
+    teamwork.decide("demo", "builder", "engine exposes add(a, b)")
+    teamwork.message("demo", "builder-2", "builder", "need add() name")
+    assert "need add()" in teamwork.inbox("demo", "builder") and teamwork.inbox("demo", "builder") == ""
+    for emp, fname, body in (("builder", "engine.py", "def add(a, b): return a + b\n"),
+                             ("builder-2", "cli.py", "from engine import add\nprint(add(1, 2))\n")):
+        _git(repo, "checkout", "-q", "-b", t["members"][emp]["branch"], "dev")
+        (repo / fname).write_text(body)
+        _git(repo, "add", "-A"), _git(repo, "commit", "-qm", emp)
+        _git(repo, "checkout", "-q", "dev")
+    assert teamwork.violations("demo", "builder", ["cli.py"]) == ["cli.py"]
+    res = teamwork.join("demo")
+    assert res["ok"], res
+    assert (repo / "engine.py").read_text().startswith("def add") and (repo / "cli.py").exists()
+    assert subprocess.run(["python3", "cli.py"], cwd=repo, capture_output=True, text=True).stdout.strip() == "3"
+
+
+def test_join_refuses_a_part_that_touched_someone_elses_file(fresh):
+    repo = fresh / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _git(repo, "config", "user.email", "t@t"), _git(repo, "config", "user.name", "t")
+    (repo / "a.py").write_text("1\n")
+    _git(repo, "add", "-A"), _git(repo, "commit", "-qm", "base")
+    t = teamwork.create("x", "A", str(repo), "g", {"builder": "p1", "builder-2": "p2"})
+    teamwork.claim("x", "builder", "a.py")
+    teamwork.claim("x", "builder-2", "b.py")
+    for emp, f in (("builder", "a.py"), ("builder-2", "a.py")):     # builder-2 overwrites builder's file
+        _git(repo, "checkout", "-q", "-b", t["members"][emp]["branch"], "dev")
+        (repo / f).write_text(emp + "\n")
+        _git(repo, "commit", "-qam", emp)
+        _git(repo, "checkout", "-q", "dev")
+    res = teamwork.join("x")
+    assert not res["ok"] and "builder-2 changed files that are not theirs: a.py" in res["problems"][0]
+
+
+def test_multiple_after_refs_wait_for_all(fresh):
+    a = localboard.add_ticket("A", "a", "")
+    b = localboard.add_ticket("A", "b", "")
+    c = localboard.add_ticket("A", "c", "", after=f"{a.ref},{b.ref}")
+    localboard.set_fields(a.ref, jarvis="Done")
+    assert board.waits_for(localboard.get(c.ref)) == f"ticket {b.ref} to finish"
+
+
+def test_employees_endpoint(sign_in, monkeypatch):
+    from starlette.testclient import TestClient
+    from core import appserver
+    sign_in("k")
+    monkeypatch.setattr(appserver, "worker_status", lambda: {"workers": [
+        {"employee": "tester", "project": "A", "ref": "r9", "title": "t", "step": "s", "started": 1.0}]})
+    r = TestClient(appserver.app).get("/api/employees", headers={"Authorization": "Bearer k"})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["busy"] == 1 and {e["id"]: e["state"] for e in d["employees"]}["tester"] == "busy"
