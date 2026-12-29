@@ -50,11 +50,26 @@ def accounts(project: str) -> list[dict]:
         except (OSError, json.JSONDecodeError):
             return []
         return [{"account": c["username"], "profile": str(CHANNELS / "accounts" / f"{key}-chrome"), "own": True}
-                for key, c in chans.items() if c.get("username") and (CHANNELS / "accounts" / f"{key}-chrome").exists()]
+                for key, c in chans.items() if c.get("username") and c["username"] not in RETIRED and (CHANNELS / "accounts" / f"{key}-chrome").exists()]
     return []
 
 
 PROJECTS = ("Haydovchi darslari", "Instagram Channels")
+RETIRED = {"read.classics.daily"}  # Sanjar retired it 2026-12-30: never read or list it again
+
+
+async def accounts_anywhere(project: str) -> tuple[list[dict], str]:
+    """(accounts, why-none): the Chrome profiles and channels.json live on the Mac, so a host without them (satira)
+    asks the Mac for the list instead of reading an empty one (ticket 51d457b5)."""
+    accs = accounts(project)
+    if accs or IS_MAC:
+        return accs, ("" if accs else f"no {project} accounts or Chrome profiles found on {NODE_NAME}")
+    from . import maclink
+    if not await maclink.available():
+        return [], f"{project} has no accounts on {NODE_NAME} and the Mac is offline"
+    res = await maclink.call("livestats_accounts", timeout=30, project=project)
+    got = (res.get("result") or []) if res.get("ok") else []
+    return got, ("" if got else f"Mac has no {project} accounts ({res.get('error') or 'empty list'})")
 
 
 def is_status(text: str) -> bool:
@@ -127,13 +142,16 @@ async def fetch(project: str, max_age: float = MAX_AGE) -> dict:
         hit = _load().get(project)
         if hit and time.time() - hit.get("at", 0) < max_age:
             return hit
-        accs = accounts(project)
+        accs, why = await accounts_anywhere(project)
+        if not accs:                               # an empty reading is a failure, never cached as a success
+            return {"project": project, "at": time.time(), "accounts": [], "error": why}
         sem = asyncio.Semaphore(AT_ONCE)
         got = await asyncio.gather(*(_one(a, sem) for a in accs))
         res = {"project": project, "at": time.time(), "accounts": list(got)}
-        data = _load()
-        data[project] = res
-        CACHE.write_text(json.dumps(data))
+        if any(not a.get("error") for a in got):   # a reading where every account failed is not reused for 15 min
+            data = _load()
+            data[project] = res
+            CACHE.write_text(json.dumps(data))
         log.info("live stats for %s: %s", project, ", ".join(
             f"{a['account']} {a.get('followers')}f" if not a.get("error") else f"{a['account']} error" for a in got))
         return res
@@ -163,7 +181,11 @@ def text(res: dict) -> str:
     live = age < MAX_AGE
     head = (f"LIVE from Instagram, read at {time.strftime('%H:%M', time.localtime(res['at']))} ({_ago(age)})" if live
             else f"NOT LIVE: read at {time.strftime('%d %b %H:%M', time.localtime(res['at']))} ({_ago(age)}), say so")
-    lines = [f"{res['project']}: {head}"]
+    if res.get("error") or not res.get("accounts"):
+        lines = [f"{res['project']}: COULD NOT BE READ, no numbers ({res.get('error') or 'no accounts returned'}). "
+                 f"Say so plainly; don't present saved numbers as current."]
+    else:
+        lines = [f"{res['project']}: {head}"]
     for a in res.get("accounts", []):
         if a.get("error"):
             lines.append(f"- @{a['account']}: couldn't read it now ({a['error'][:120]})")

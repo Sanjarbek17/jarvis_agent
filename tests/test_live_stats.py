@@ -77,3 +77,25 @@ def test_an_old_check_file_is_only_shown_with_its_age(monkeypatch):
         {"first_line": "Svetofor", "likes": 101, "saves": 18, "shares": 12}]}})
     t = livestats.text({"project": "Haydovchi darslari", "at": time.time(), "accounts": []})
     assert "Older, only for likes" in t and "9 h" in t
+
+
+def test_empty_reading_is_a_failure_not_a_header(monkeypatch, tmp_path):
+    monkeypatch.setattr(livestats, "CACHE", tmp_path / "live.json")
+
+    async def none(project):
+        return [], "Mac is offline"
+
+    monkeypatch.setattr(livestats, "accounts_anywhere", none)
+    res = asyncio.run(livestats.fetch("Instagram Channels"))
+    t = livestats.text(res)
+    assert "COULD NOT BE READ" in t and "Mac is offline" in t and "LIVE from" not in t
+    assert not livestats.CACHE.exists()
+
+
+def test_retired_account_is_never_listed(monkeypatch, tmp_path):
+    ch = tmp_path / "instagram_channels"
+    (ch / "accounts" / "books-chrome").mkdir(parents=True)
+    (ch / "accounts" / "english-chrome").mkdir()
+    (ch / "channels.json").write_text('{"books": {"username": "read.classics.daily"}, "english": {"username": "inglizcha.oson.qoida"}}')
+    monkeypatch.setattr(livestats, "CHANNELS", ch)
+    assert [a["account"] for a in livestats.accounts("Instagram Channels")] == ["inglizcha.oson.qoida"]

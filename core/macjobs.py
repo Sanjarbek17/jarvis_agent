@@ -233,6 +233,10 @@ def handlers(mac, guard) -> dict[str, Handler]:
         from . import livestats
         return {"result": await livestats._one(a.get("acc") or {}, asyncio.Semaphore(1))}
 
+    async def livestats_accounts(a):
+        from . import livestats
+        return {"result": livestats.accounts(str(a.get("project") or ""))}
+
     async def disable_project_jobs(a):
         proj = str(a.get("project") or "").strip()
         return {"disabled": await asyncio.to_thread(disable_project_backup_jobs, proj) if proj else []}
@@ -284,5 +288,5 @@ def handlers(mac, guard) -> dict[str, Handler]:
             "mac_task": mac_task, "mac_progress": mac_progress, "mac_stop": mac_stop, "guard": guard_job,
             "rpc": rpc, "screen": screen, "frame": frame, "input": mac_input, "wake": wake, "release": release, "windows": windows,
             "spaces": spaces,
-            "livestats_one": livestats_one, "follow_dev": follow_dev, "discover_repos": discover_repos,
+            "livestats_one": livestats_one, "livestats_accounts": livestats_accounts, "follow_dev": follow_dev, "discover_repos": discover_repos,
             "disable_project_jobs": disable_project_jobs}
