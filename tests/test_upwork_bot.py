@@ -20,8 +20,13 @@ def env(monkeypatch):
         return {"message_id": 7}
     monkeypatch.setattr(upwork, "run", run)
     monkeypatch.setattr(upwork_bot, "_api", api)
+    monkeypatch.setattr(upwork_bot, "FULL", __import__("pathlib").Path("/tmp/uwbot_full_test"))
     monkeypatch.setattr(upwork_bot, "LAST", __import__("pathlib").Path("/tmp/uwbot_last_test.json"))
     return ran, said
+
+
+def _full(ref):
+    return upwork_bot._load_full(ref)
 
 
 def msg(text, uid=OWNER_ID, reply=None):
@@ -48,7 +53,8 @@ def test_long_notice_second_part_follows_to_bot(env):
     rest = {"text": "rest of the letter", "to": OWNER_ID}
     assert upwork_bot.is_continuation(rest)
     asyncio.run(upwork_bot.send_more(rest["text"]))
-    assert "reply_markup" not in said[-1][1]
+    assert len(said) == 1                                # one short message; the rest waits behind 📄
+    assert _full("8610").endswith("rest of the letter")
     assert not upwork_bot.is_continuation(rest)          # that was the last part
     assert not upwork_bot.is_continuation({"text": "hi", "to": 5})
 
@@ -141,3 +147,32 @@ def test_resend_shows_only_that_waiting_job():
     assert upwork_bot.is_notice({"text": text}) and "letter 5305" in text
     assert "7530" not in text and "6450" not in text
     assert notice(d, "1111") == "" and notice(d, "9999") == ""
+
+
+OLD = ("New Upwork job (ref 8610): AI Automation Engineer | n8n, Make. com, Zapier, GoHighLevel\n"
+       "https://www.upwork.com/jobs/~022137946868137998610?utm_campaign=LLM_claude_MCP_jobpost&utm_source=claude\n\n"
+       "Budget: $15-30/hr | Proposals: 5 to 10\nWhy: Fits the n8n work\nKnow before: client is new\n\n"
+       "--- the client gets ---\nCover letter:\nHi Lucas, " + "words " * 200 + "\n\nSanjar\n\nBid: $5\n\n"
+       "Portfolio projects:\n- A\n\nConnects: 14 (balance 65)\n--- end ---\n\nNot sent. Reply here: send, skip, or what to change.")
+
+
+def test_short_notice_is_short_and_clean():
+    short = upwork_bot.shorten(OLD)
+    assert len(short) < len(OLD) / 4 and len(short) < 700
+    assert "(ref 8610)" in short and "Bid $5" in short and "14 Connects" in short
+    assert "utm_" not in short and "?" not in short.split("🔗")[1]
+    assert "balance" not in short and upwork_bot.REF.search(short).group(1) == "8610"
+
+
+def test_full_text_and_bid_behind_buttons(env):
+    ran, said = env
+    asyncio.run(upwork_bot.send_notice(OLD))
+    assert "uw:full:8610" in str(said[0][1]["reply_markup"])
+    asyncio.run(upwork_bot.handle_callback(cb("uw:full:8610")))
+    assert "Bid: $5" in "".join(kw["text"] for m, kw in said[1:] if m == "sendMessage")
+    assert ran == []
+    said.clear()
+    asyncio.run(upwork_bot.handle_callback(cb("uw:ask:8610")))      # the send question shows the letter + bid first
+    sent = [kw for m, kw in said if m == "sendMessage"]
+    assert "Bid: $5" in sent[-2]["text"] and "uw:send:8610" in str(sent[-1]["reply_markup"])
+    assert ran == []

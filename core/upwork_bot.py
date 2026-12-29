@@ -72,10 +72,12 @@ def _expect_more(text: str) -> None:
 
 
 async def send_more(text: str) -> int:
-    """Later part of a long notice, in the bot, without buttons (the first part has them)."""
-    msg = await _api("sendMessage", chat_id=OWNER_ID, text=text[:4000], disable_web_page_preview=True)
+    """Later part of a long notice: it joins the full text behind the 📄 button, nothing new is shown."""
+    ref = _last_ref()
+    if ref:
+        _save_full(ref, _load_full(ref) + text)
     _expect_more(text)
-    return msg["message_id"]
+    return 0
 
 
 async def _api(method: str, **params) -> dict:
@@ -89,13 +91,79 @@ async def _api(method: str, **params) -> dict:
 
 def _keys(ref: str) -> dict:
     return {"inline_keyboard": [[{"text": "✅ Send", "callback_data": f"uw:ask:{ref}"},
-                                 {"text": "⏭ Skip", "callback_data": f"uw:skip:{ref}"}]]}
+                                 {"text": "⏭ Skip", "callback_data": f"uw:skip:{ref}"}],
+                                [{"text": "📄 Full proposal", "callback_data": f"uw:full:{ref}"}]]}
+
+
+FULL = VAR / "state" / "upwork_full"      # the whole original notice per ref: the letter word for word, bid, Connects
+
+
+def _field(text: str, name: str) -> str:
+    m = re.search(rf"^{name}:[ \t]*(.+)$", text, re.M | re.I)
+    return m.group(1).strip() if m else ""
+
+
+def _clean_url(text: str) -> str:
+    m = re.search(r"https?://\S+", text)
+    return m.group(0).split("?")[0] if m else ""
+
+
+def _short_title(title: str, limit: int = 60) -> str:
+    title = re.sub(r"\s+", " ", title.replace("Make. com", "Make.com")).strip()
+    if len(title) <= limit:
+        return title
+    cut = title[:limit].rsplit(" ", 1)[0].rstrip(" ,|-")
+    return cut + "…"
+
+
+def shorten(text: str) -> str:
+    """The glance version of a job notice: what, pay, cost, why, one link. The full text stays behind a button."""
+    m = NOTICE.match(text)
+    if not m:
+        return text
+    ref = m.group(1)
+    title = text[m.end():].lstrip(": ").split("\n", 1)[0].strip()
+    body = re.search(r"--- (?:the client gets|letter) ---\n(.*?)\n--- end ---", text, re.S)
+    body = body.group(1) if body else ""
+    letter = re.sub(r"^Cover letter:\s*", "", body.split("\n\nBid:")[0].strip())
+    bid = _field(body, "Bid") or _field(text, "Bid")
+    connects = re.sub(r"\s*\(balance[^)]*\)", "", _field(body, "Connects"))
+    budget, props = _field(text, "Budget"), _field(text, "Proposals")
+    budget = budget.split("|")[0].strip() if budget else ""
+    cost = " · ".join(x for x in (f"Budget {budget}" if budget else "", f"Bid {bid}" if bid else "",
+                                  f"{connects} Connects" if connects else "", f"{props} proposals" if props else "") if x)
+    lines = [f"🆕 {_short_title(title)}  (ref {ref})"]
+    if cost:
+        lines.append(f"💰 {cost}")
+    if why := _field(text, "Why"):
+        lines.append(f"👍 {why[:200]}")
+    if know := _field(text, "Know before"):
+        lines.append(f"⚠️ {know[:200]}")
+    if letter:
+        lines.append(f"✍️ {re.sub(r'\s+', ' ', letter)[:140].rstrip()}…")
+    if url := _clean_url(text):
+        lines.append(f"🔗 {url}")
+    lines.append("Not sent. Full letter and bid: 📄 button.")
+    return "\n".join(lines)
+
+
+def _save_full(ref: str, text: str) -> None:
+    FULL.mkdir(parents=True, exist_ok=True)
+    (FULL / f"{re.sub(r'[^A-Za-z0-9_-]', '', ref)}.txt").write_text(text)
+
+
+def _load_full(ref: str) -> str:
+    try:
+        return (FULL / f"{re.sub(r'[^A-Za-z0-9_-]', '', ref)}.txt").read_text()
+    except OSError:
+        return ""
 
 
 async def send_notice(text: str) -> int:
     """Show the job notice in the bot; returns the message id."""
     ref = NOTICE.match(text).group(1)
-    msg = await _api("sendMessage", chat_id=OWNER_ID, text=text[:4000], reply_markup=_keys(ref),
+    _save_full(ref, text)
+    msg = await _api("sendMessage", chat_id=OWNER_ID, text=shorten(text)[:4000], reply_markup=_keys(ref),
                      disable_web_page_preview=True)
     LAST.parent.mkdir(parents=True, exist_ok=True)
     LAST.write_text(json.dumps({"ref": ref}))
@@ -165,6 +233,12 @@ async def handle_callback(cq: dict) -> None:
     _, act, ref = parts
     await _api("answerCallbackQuery", callback_query_id=cq["id"])
     mid = cq.get("message", {}).get("message_id")
+    if act in ("full", "ask"):        # the whole letter and bid, word for word (before any send)
+        full = _load_full(ref) or "The full text isn't saved. Ask me to resend this job."
+        for i in range(0, len(full), PART):
+            await _say(full[i:i + PART])
+    if act == "full":
+        return
     if act == "ask":                  # a real send spends Connects: ask once more
         await _say(f"Send the proposal for ref {ref} to Upwork now? It spends Connects.",
                    reply_markup={"inline_keyboard": [[{"text": "Yes, send", "callback_data": f"uw:send:{ref}"},
