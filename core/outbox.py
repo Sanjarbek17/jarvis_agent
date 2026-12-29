@@ -314,6 +314,10 @@ async def run(tg, owner_id: int, on_file=None) -> None:
                     result["message_id"] = await upwork_bot.send_notice(note["text"])
                     f.with_suffix(".done").write_text(json.dumps(result)); f.unlink(missing_ok=True)
                     continue
+                if note.get("text") and upwork_bot.token() and upwork_bot.is_continuation(note):
+                    result["message_id"] = await upwork_bot.send_more(note["text"])
+                    f.with_suffix(".done").write_text(json.dumps(result)); f.unlink(missing_ok=True)
+                    continue
                 if note.get("accept_login"):
                     from telethon.tl.functions.auth import AcceptLoginTokenRequest
                     await tg(AcceptLoginTokenRequest(base64.b64decode(note["accept_login"])))
