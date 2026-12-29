@@ -235,7 +235,8 @@ def handlers(mac, guard) -> dict[str, Handler]:
 
     async def livestats_accounts(a):
         from . import livestats
-        return {"result": livestats.accounts(str(a.get("project") or ""))}
+        project = str(a.get("project") or "")
+        return {"result": livestats.accounts(project), "none_active": livestats.none_active(project)}
 
     async def disable_project_jobs(a):
         proj = str(a.get("project") or "").strip()

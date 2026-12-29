@@ -104,6 +104,49 @@ def test_retired_account_is_never_listed(monkeypatch, tmp_path):
     assert [a["account"] for a in livestats.accounts("Instagram Channels")] == ["inglizcha.oson.qoida"]
 
 
+def _no_channels(monkeypatch, tmp_path, channels="{}"):
+    ch = tmp_path / "instagram_channels"
+    ch.mkdir()
+    (ch / "channels.json").write_text(channels)
+    monkeypatch.setattr(livestats, "CHANNELS", ch)
+    monkeypatch.setattr(livestats, "CACHE", tmp_path / "live.json")
+
+
+def test_no_active_channels_is_said_and_is_not_a_failure(monkeypatch, tmp_path):
+    """Every Instagram Channels account is retired (ticket f1a45aa4)."""
+    _no_channels(monkeypatch, tmp_path)
+    brief, report = asyncio.run(livestats.live_for("Instagram Channels", "status"))
+    assert "no active channels" in brief and "COULD NOT BE READ" not in brief and "LIVE from" not in brief
+    assert report["about"] == ["Instagram Channels"]
+
+
+def test_a_broken_channel_list_is_still_a_failure(monkeypatch, tmp_path):
+    _no_channels(monkeypatch, tmp_path, "{broken")
+    monkeypatch.setattr(livestats, "IS_MAC", True)
+    t = livestats.text(asyncio.run(livestats.fetch("Instagram Channels")))
+    assert "COULD NOT BE READ" in t and "no active channels" not in t
+
+
+def test_satira_hears_from_the_mac_that_no_channel_is_active(monkeypatch, tmp_path):
+    from core import maclink
+    monkeypatch.setattr(livestats, "CHANNELS", tmp_path / "not-here")
+    monkeypatch.setattr(livestats, "CACHE", tmp_path / "live.json")
+    monkeypatch.setattr(livestats, "IS_MAC", False)
+    answer = {"ok": True, "result": [], "none_active": True}
+
+    async def available(fresh=False):
+        return True
+
+    async def call(op, timeout=60, **args):
+        return answer
+
+    monkeypatch.setattr(maclink, "available", available)
+    monkeypatch.setattr(maclink, "call", call)
+    assert "no active channels" in livestats.text(asyncio.run(livestats.fetch("Instagram Channels")))
+    answer["none_active"] = False
+    assert "COULD NOT BE READ" in livestats.text(asyncio.run(livestats.fetch("Instagram Channels")))
+
+
 def test_haydovchi_without_profile_has_no_accounts(tmp_path, monkeypatch):
     monkeypatch.setattr(livestats, "HAYDOVCHI", tmp_path)
     assert livestats.accounts("Haydovchi darslari") == []
