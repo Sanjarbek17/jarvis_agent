@@ -557,4 +557,5 @@ h1, h2, p { margin: 0; }
 /* the worker's own sentences with tool steps beneath (ticket 309586a5) */
 .said { margin: 10px 0 2px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
 .step-line { margin: 1px 0 1px 14px; overflow-wrap: anywhere; }
-.wfeed { max-height: 60vh; overflow-y: auto; }
+/* no scroll box of its own: the feed is redrawn on every refresh, and a box rebuilt each time forgets where it was scrolled (ticket 04f6315d) */
+.wfeed { }
