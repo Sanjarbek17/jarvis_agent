@@ -528,6 +528,20 @@ def ensure_private_github_repo(
     }
 
 
+def _other_dev_worktrees(repo: Path) -> list[Path]:
+    """Other worktrees of this repo that have `dev` checked out."""
+    out = _git(repo, "worktree", "list", "--porcelain", timeout=10).stdout
+    me = repo.resolve()
+    found: list[Path] = []
+    path = None
+    for line in out.splitlines() + [""]:
+        if line.startswith("worktree "):
+            path = Path(line[9:])
+        elif line == "branch refs/heads/dev" and path and path.resolve() != me and path.exists():
+            found.append(path)
+    return found
+
+
 def sync_dev_local(repo: Path) -> dict:
     """Sync local `dev` branch with `origin/dev` cleanly (push if ahead, ff-pull if behind, never force)."""
     url = github_remote_url(repo)
@@ -566,9 +580,17 @@ def sync_dev_local(repo: Path) -> dict:
         if cur == "dev":
             # only changes to tracked files block it: untracked ones (the Mac checkout's stray *.db) can't be lost,
             # since an ff-only merge refuses to overwrite them (ticket d84d61dd)
-            dirty = bool(_git(repo, "status", "--porcelain", "--untracked-files=no", timeout=15).stdout.strip())
-            if dirty:
-                return {"status": "dirty_skipped"}
+            # `dev` is one ref shared by every worktree of the repo: moving it under another worktree that has
+            # `dev` checked out leaves that one's files and index at the old commit, which then shows up as staged
+            # reversals of everything that was merged (ticket ffd44525). So bring those worktrees along first.
+            others = _other_dev_worktrees(repo)
+            for wt in [repo, *others]:
+                if _git(wt, "status", "--porcelain", "--untracked-files=no", timeout=15).stdout.strip():
+                    return {"status": "dirty_skipped"}
+            for wt in others:
+                rt = _git(wt, "read-tree", "-m", "-u", local_sha, remote_sha, timeout=60)
+                if rt.returncode != 0:
+                    return {"status": "pull_failed", "error": rt.stderr.strip()[:200]}
             mr = _git(repo, "merge", "--ff-only", "origin/dev", timeout=30)
             return {"status": "pulled" if mr.returncode == 0 else "pull_failed", "error": mr.stderr.strip()[:200]}
         br = _git(repo, "branch", "-f", "dev", "origin/dev", timeout=15)
