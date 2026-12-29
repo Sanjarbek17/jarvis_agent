@@ -3,7 +3,7 @@
     python scripts/upwork_resend.py <ref>      # run it on the node that holds the Upwork login
 """
 import asyncio
-import re
+import json
 import sys
 from pathlib import Path
 
@@ -16,14 +16,26 @@ load_dotenv(ROOT / ".env")
 from core import upwork, upwork_bot  # noqa: E402
 
 
+def notice(drafts: dict, ref: str) -> str:
+    """The notice for one waiting job, with exactly the text act.py compares before a send. "" = not waiting.
+    Read from the drafts file: act.py's `list` is for reading (five at a time, all in one text)."""
+    hits = [d for d in drafts.values() if d.get("kind") == "job" and d.get("ref") == ref and d.get("status") == "waiting"]
+    if len(hits) != 1:
+        return ""
+    d = hits[0]
+    return (f"New Upwork job (ref {ref}): {d['title']}\n{d['url']}\n\n--- the client gets ---\n"
+            f"{d.get('shown') or d['params']['cover_letter']}\n--- end ---\n\nNot sent.")
+
+
 async def main(ref: str):
-    out = await upwork.run("list")
-    m = re.search(rf"(?:^|\n)(.*?\bref {re.escape(ref)}\b.*?)(?=\n(?:New Upwork job|.*\bref \d+\b)|\Z)", out, re.S)
-    if not m:
-        sys.exit(f"No draft with ref {ref} here. upwork list said: {out[:300]}")
-    text = m.group(1).strip()
-    if not text.lower().startswith("new upwork job"):
-        text = f"New Upwork job (ref {ref})\n{text}"
+    file = upwork.STATE / "drafts.json"
+    if not file.exists():
+        sys.exit("No Upwork drafts on this machine (they are on satira).")
+    text = notice(json.loads(file.read_text()), ref)
+    if not text:
+        sys.exit(f"Ref {ref} is not waiting (already sent, skipped or unknown). Nothing was shown.")
     print("sent, message", await upwork_bot.send_notice(text))
 
-asyncio.run(main(sys.argv[1]))
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1]))
