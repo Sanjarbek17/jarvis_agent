@@ -2443,6 +2443,7 @@ function macLive(pic, pointer, status, view) {
 const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1);
 const workerSteps = new Map();     // ref -> the ticket's log lines, fetched when a worker is opened
 let workerOpen = "";
+let drawnWorker = null;
 let usageShown = false;
 
 const WICON = {
@@ -2499,7 +2500,20 @@ function runningFor(w) {
   return !t ? "" : t === "now" ? "just now" : `${t} running`;
 }
 
+// Redraws replace whole blocks; put every scroll position back so reading isn't interrupted by the 6 s refresh.
 function drawWorkers() {
+  const keep = ["wlist", "wdetail", "workers"].map(id => document.getElementById(id));
+  const tops = keep.map(el => el ? el.scrollTop : 0);
+  const winTop = window.scrollY;
+  const same = drawnWorker === workerOpen;      // opening another worker starts at its top
+  drawnWorker = workerOpen;
+  drawWorkersNow();
+  if (!same) return;
+  keep.forEach((el, i) => { if (el && el.scrollTop !== tops[i]) el.scrollTop = tops[i]; });
+  if (window.scrollY !== winTop) window.scrollTo(0, winTop);
+}
+
+function drawWorkersNow() {
   const list = document.getElementById("wlist");
   if (!list || !workers) return;
   const n = workers.count;
@@ -2552,11 +2566,14 @@ function drawWorkerDetail(w) {
       workerOpen ? h("a", { class: "btn", href: "#/workers", text: "Back to the workers" }) : null);
     return;
   }
-  if (!workerSteps.has(w.ref)) {
-    workerSteps.set(w.ref, null);
-    api(`/api/tickets/${encodeURIComponent(w.ref)}`).then(d => { workerSteps.set(w.ref, d); drawWorkers(); setTimeout(() => workerSteps.delete(w.ref), 20000); }, () => workerSteps.delete(w.ref));
+  // Keep the last steps on screen while fresh ones load: dropping them shortened the page and the browser clamped the scroll to the top.
+  let cached = workerSteps.get(w.ref);
+  if (!cached) workerSteps.set(w.ref, cached = { data: null, at: 0, busy: false });
+  if (!cached.busy && Date.now() - cached.at > 20000) {
+    cached.busy = true;
+    api(`/api/tickets/${encodeURIComponent(w.ref)}`).then(d => { cached.data = d; cached.at = Date.now(); cached.busy = false; drawWorkers(); }, () => { cached.at = Date.now(); cached.busy = false; });
   }
-  const data = workerSteps.get(w.ref);
+  const data = cached.data;
   // The worker's own sentences in order, each tool step as a short line beneath (ticket 309586a5).
   const feed = (data?.log || []).filter(l => l.line.startsWith("• ")).slice(-40)
     .map(l => l.line.startsWith("• said: ") ? { said: l.line.slice(8) } : { step: cap1(l.line.slice(2).replace(/^running:\s*/i, "")) });
