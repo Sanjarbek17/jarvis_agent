@@ -443,3 +443,33 @@ def test_auto_ensure_project_does_not_git_init_non_git_copy_of_other_nodes_proje
     monkeypatch.setattr(gitsync, "auto_enabled", lambda: True)
     assert asyncio.run(gitsync.auto_ensure_project("P")) == []
     assert not (folder / ".git").exists()
+
+
+def test_sync_dev_local_updates_every_worktree_on_dev(tmp_path):
+    """dev is one ref: a second worktree on dev must not be left with stale files/index (ticket ffd44525)."""
+    bare = tmp_path / "github.com" / "Sanjarbek17" / "origin.git"
+    bare.parent.mkdir(parents=True)
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    a = tmp_path / "clone_a"
+    _init_committed_repo(a, {"f.txt": "1\n"})
+    _git(a, "branch", "dev", "main")
+    _git(a, "checkout", "dev")
+    _git(a, "remote", "add", "origin", str(bare))
+    _git(a, "push", "-u", "origin", "main")
+    _git(a, "push", "-u", "origin", "dev")
+    b = tmp_path / "clone_b"
+    subprocess.run(["git", "clone", "-b", "dev", str(bare), str(b)], check=True, capture_output=True)
+    _git(b, "config", "user.name", "Test")
+    _git(b, "config", "user.email", "test@example.com")
+    (b / "skill.md").write_text("new\n")
+    _git(b, "add", "-A")
+    _git(b, "commit", "-m", "skill")
+    _git(b, "push", "origin", "dev")
+
+    live = tmp_path / "clone_a_live"
+    _git(a, "worktree", "add", "--force", str(live), "dev")
+    assert gitsync.sync_dev_local(live)["status"] == "pulled"
+    assert (live / "skill.md").exists()
+    assert (a / "skill.md").exists()
+    assert _git(a, "status", "--porcelain").stdout == ""
+    assert _git(live, "status", "--porcelain").stdout == ""
