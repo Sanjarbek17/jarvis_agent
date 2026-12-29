@@ -69,7 +69,7 @@ def test_last_step_and_progress_text_handle_nul_and_invalid_bytes(tmp_path):
     )
     assert runner.last_step(p)[0] == "finishing up"
     txt = runner.progress_text(p, running=False)
-    assert "editing runner.py" in txt
+    assert "Editing runner.py" in txt
     assert "Fixed." in txt
 
 

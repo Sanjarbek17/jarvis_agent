@@ -553,3 +553,8 @@ h1, h2, p { margin: 0; }
 .decision.approve { color: var(--ok); }
 .decision.decline { color: var(--danger); }
 .guide-text { overflow-y: auto; min-height: 0; max-height: calc(100dvh - 200px); }
+
+/* the worker's own sentences with tool steps beneath (ticket 309586a5) */
+.said { margin: 10px 0 2px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
+.step-line { margin: 1px 0 1px 14px; overflow-wrap: anywhere; }
+.wfeed { max-height: 60vh; overflow-y: auto; }

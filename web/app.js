@@ -2254,7 +2254,8 @@ function drawTicket(data, editing = false) {
     data.text ? h("div", { class: "ticket-text md" }, rich(data.text)) : h("p", { class: "muted", text: "This ticket has no text." }),
     data.log.length ? h("details", { class: "log", open: steps.length > 0 },
       h("summary", { text: `Jarvis's log (${data.log.length})` }),
-      ...data.log.map(l => h("div", { class: l.line.startsWith("• ") ? "muted small" : "", text: l.line }))) : null,
+      ...data.log.map(l => l.line.startsWith("• said: ") ? h("p", { class: "said", text: l.line.slice(8) })
+        : h("div", { class: l.line.startsWith("• ") ? "muted small step-line" : "", text: l.line.startsWith("• ") ? "↳ " + cap1(l.line.slice(2).replace(/^running:\s*/i, "")) : l.line }))) : null,
     data.notion_url || !local ? h("a", { class: "small", href: data.notion_url || t.url, target: "_blank", rel: "noopener noreferrer", text: "Open the original page" }) : null,
   ].filter(Boolean));
 }
@@ -2439,6 +2440,7 @@ function macLive(pic, pointer, status, view) {
 
 // The Workers page: list on the left, the opened worker on the right; on a phone one at a time (ticket c70a5f70).
 // #/workers shows the list, #/workers/<ref> opens a worker inside the page.
+const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1);
 const workerSteps = new Map();     // ref -> the ticket's log lines, fetched when a worker is opened
 let workerOpen = "";
 let usageShown = false;
@@ -2555,7 +2557,9 @@ function drawWorkerDetail(w) {
     api(`/api/tickets/${encodeURIComponent(w.ref)}`).then(d => { workerSteps.set(w.ref, d); drawWorkers(); setTimeout(() => workerSteps.delete(w.ref), 20000); }, () => workerSteps.delete(w.ref));
   }
   const data = workerSteps.get(w.ref);
-  const done = (data?.log || []).filter(l => l.line.startsWith("• ")).map(l => l.line.slice(2).replace(/^running:\s*/i, "")).map(l => l.charAt(0).toUpperCase() + l.slice(1)).slice(-6);
+  // The worker's own sentences in order, each tool step as a short line beneath (ticket 309586a5).
+  const feed = (data?.log || []).filter(l => l.line.startsWith("• ")).slice(-40)
+    .map(l => l.line.startsWith("• said: ") ? { said: l.line.slice(8) } : { step: cap1(l.line.slice(2).replace(/^running:\s*/i, "")) });
   const stage = stageText(w);
   const tech = [w.ref, w.model_label || w.model, w.account, w.host].filter(Boolean).join(" · ");
   box.replaceChildren(h("div", { class: "wd" },
@@ -2569,10 +2573,10 @@ function drawWorkerDetail(w) {
       h("div", { class: "wd-step", text: w.plain_step || "Getting started" }),
       w.stalled ? h("div", { class: "small warn", text: "It seems stuck and is being restarted." }) : null,
       stageDots(w)),
-    done.length ? h("div", {},
+    feed.length ? h("div", {},
       h("div", { class: "wsect", text: "What it did" }),
-      h("ul", { class: "wsteps" }, ...done.map((line, i) => h("li", { class: i === done.length - 1 ? "now" : "" },
-        h("span", { class: "mark" }, i === done.length - 1 ? null : wIcon("check")), h("span", { text: line }))))) : null,
+      h("div", { class: "wfeed" }, ...feed.map(e => e.said ? h("p", { class: "said", text: e.said })
+        : h("div", { class: "step-line muted small", text: "↳ " + e.step })))) : null,
     data?.ticket?.note ? h("div", {}, h("div", { class: "wsect", text: "Result so far" }), h("p", { text: data.ticket.note })) : null,
     h("a", { class: "btn open-ticket", href: ticketLink(w.project, w.ref) }, h("span", { text: "Open the ticket" }), wIcon("ext")),
     h("details", { class: "tech" }, h("summary", { text: "Technical details" }),

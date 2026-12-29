@@ -99,3 +99,28 @@ def plain_step(step: str) -> str:
     if low.startswith("calling "):
         return "Using the tool " + s[8:]
     return s[:1].upper() + s[1:]
+
+
+SAID = "said: "      # board log line "• said: <the worker's own sentence>" (ticket 309586a5)
+
+
+def say_text(text: str, limit: int = 1500) -> str:
+    """The worker's own sentence for the log: whitespace folded, secrets scrubbed, kept in full up to `limit`."""
+    from .memory import scrub
+    t = scrub(" ".join((text or "").split()))
+    return t if len(t) <= limit else t[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def log_line(line: str) -> str:
+    """A board log line made readable: '• running: <raw command>' becomes what the command is for.
+    Everything else (the worker's sentences, results) is unchanged."""
+    if line.startswith("• ") and not line.startswith("• " + SAID):
+        return "• " + plain_step(line[2:])
+    return line
+
+
+def note_text(step: str) -> str:
+    """The ticket note / 'Working' text for a step: a plain sentence, the worker's own words when it spoke."""
+    if step.startswith(SAID):
+        return step[len(SAID):][:300]
+    return plain_step(step)
