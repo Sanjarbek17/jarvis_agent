@@ -15,7 +15,7 @@ def env(monkeypatch):
 
     async def run(*a):
         ran.append(a)
-        return "ok"
+        return "Skipped: Job. Nothing was sent, no Connects spent." if a[0] == "skip" else "ok"
 
     async def api(method, **kw):
         said.append((method, kw))
@@ -224,11 +224,13 @@ def test_failed_skip_is_retried_later(env, monkeypatch):
     asyncio.run(upwork_bot.send_notice("New Upwork job (ref 777)\nx"))
     upwork_bot._mark("777", sent=time.time() - 2 * DAY)
 
-    async def bad(*a):
-        return "UNCLEAR: it broke"
-    monkeypatch.setattr(upwork, "run", bad)
-    assert asyncio.run(upwork_bot.expire_old()) == []
-    assert not upwork_bot._pending()["777"].get("done")
+    for answer in ("UNCLEAR: it broke", "NOT DONE: no waiting job matches '777'", "ok", "",
+                   "Upwork isn't set up on the server"):
+        async def bad(*a, answer=answer):
+            return answer
+        monkeypatch.setattr(upwork, "run", bad)
+        assert asyncio.run(upwork_bot.expire_old()) == []
+        assert not upwork_bot._pending()["777"].get("done")      # only act.py's "Skipped:" counts
 
 
 def test_old_waiting_job_without_record_uses_its_saved_time(env):

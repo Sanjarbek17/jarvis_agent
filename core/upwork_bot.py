@@ -203,7 +203,7 @@ async def expire_old(now: float | None = None) -> list[str]:
         if not info.get("sent"):
             _mark(ref, sent=_first_sent(ref))
         res = await upwork.run("skip", ref)
-        if res.startswith(("UNCLEAR", "Upwork isn't set up")):
+        if not res.startswith("Skipped:"):      # act.py's only success answer: "Skipped: <title>. Nothing was sent..."
             log.warning("upwork bot: auto-skip %s not done: %s", ref, res[:200])
             continue
         mark_done(ref)
