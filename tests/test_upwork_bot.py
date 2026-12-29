@@ -208,6 +208,13 @@ def test_resend_does_not_restart_the_clock(env):
     assert asyncio.run(upwork_bot.expire_old()) == ["333"]
 
 
+def test_first_notice_with_a_known_time_keeps_that_time(env):
+    t = time.time() - DAY - 5                        # sent earlier in the old format: no saved full text yet
+    upwork_bot._mark("334", sent=t)
+    asyncio.run(upwork_bot.send_notice("New Upwork job (ref 334)\nx"))
+    assert upwork_bot._pending()["334"]["sent"] == t
+
+
 def test_answered_or_midsend_jobs_never_expire(env):
     ran, _ = env
     for r in ("444", "555", "666"):
