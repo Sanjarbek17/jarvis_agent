@@ -99,3 +99,10 @@ def test_retired_account_is_never_listed(monkeypatch, tmp_path):
     (ch / "channels.json").write_text('{"books": {"username": "read.classics.daily"}, "english": {"username": "inglizcha.oson.qoida"}}')
     monkeypatch.setattr(livestats, "CHANNELS", ch)
     assert [a["account"] for a in livestats.accounts("Instagram Channels")] == ["inglizcha.oson.qoida"]
+
+
+def test_haydovchi_without_profile_has_no_accounts(tmp_path, monkeypatch):
+    monkeypatch.setattr(livestats, "HAYDOVCHI", tmp_path)
+    assert livestats.accounts("Haydovchi darslari") == []
+    (tmp_path / "posting" / "chrome-profile").mkdir(parents=True)
+    assert [a["account"] for a in livestats.accounts("Haydovchi darslari")] == ["haydovchi_darslari"]

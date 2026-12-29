@@ -43,7 +43,9 @@ BOTH = re.compile(r"instagram|insta\b|reels?\b|kanal", re.I)
 def accounts(project: str) -> list[dict]:
     """[{account, profile, own}] for a project with live stats, [] otherwise."""
     if project == "Haydovchi darslari":
-        return [{"account": "haydovchi_darslari", "profile": str(HAYDOVCHI / "posting" / "chrome-profile"), "own": False}]
+        prof = HAYDOVCHI / "posting" / "chrome-profile"
+        # only where the profile really is: a host without it must get [] so it asks the Mac (ticket d30b2417)
+        return [{"account": "haydovchi_darslari", "profile": str(prof), "own": False}] if prof.exists() else []
     if project == "Instagram Channels":
         try:
             chans = json.loads((CHANNELS / "channels.json").read_text())
