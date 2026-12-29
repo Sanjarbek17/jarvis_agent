@@ -1009,11 +1009,14 @@ function bubble(m, gap) {
     el.append(h("button", { class: "quote", title: "Show that message", onclick: () => jumpTo(m.reply.ts) },
       h("b", { text: m.reply.role === "me" ? "You" : "Jarvis" }), h("span", { text: snippet(m.reply) })));
   }
-  for (const name of m.images || []) {
-    const pic = h("img", { class: "pic", alt: "Image from Jarvis", onclick: () => lightbox(pic.src) });
-    pic.addEventListener("load", () => { if (open?.pinned) toBottom(); });    // images arrive late and push the end down
-    image(name).then(url => { pic.src = url; }, () => pic.replaceWith(h("div", { class: "muted small", text: "Image not available" })));
-    el.append(pic);
+  if (m.images?.length) {   // ticket ba35f881: small thumbnails with the text right below; a click opens the slideshow
+    const urls = m.images.map(name => image(name));
+    el.append(h("div", { class: "gallery" }, ...m.images.map((name, i) => {
+      const pic = h("button", { class: "gthumb", type: "button", "aria-label": `Open image ${i + 1} of ${m.images.length}`,
+        onclick: () => slideshow(urls, i) }, h("img", { alt: "" }));
+      urls[i].then(url => { pic.firstChild.src = url; }, () => pic.replaceWith(h("div", { class: "muted small", text: "Image not available" })));
+      return pic;
+    })));
   }
   if (m.text) el.append(h("div", { class: "text md" }, rich(m.text)));
   if (m.confirm) {   // "do you understand?" (ticket 66278e59): Approve / Decline once; then which one he chose
@@ -1037,14 +1040,42 @@ function bubble(m, gap) {
   return el;
 }
 
-function lightbox(src) {
-  if (!src) return;
+/** The message's images large over the chat; ‹ › or the arrow keys move, Esc / ✕ / a click on the backdrop close.
+ *  It's an overlay, so the chat underneath keeps its scroll position. */
+function slideshow(urls, start) {
+  let at = start;
+  const img = h("img", { alt: "" });
+  const count = h("div", { class: "lb-count" });
+  const show = async () => {
+    count.textContent = `${at + 1} / ${urls.length}`;
+    const shown = at;
+    img.removeAttribute("src");
+    try { const url = await urls[at]; if (shown === at) img.src = url; } catch { count.textContent += " · image not available"; }
+  };
+  const move = by => { if (urls.length > 1) { at = (at + by + urls.length) % urls.length; show(); } };
   const close = () => { box.remove(); document.removeEventListener("keydown", onKey); };
-  const onKey = e => { if (e.key === "Escape") close(); };
-  const box = h("button", { class: "lightbox", "aria-label": "Close image", onclick: close }, h("img", { src, alt: "" }));
+  const onKey = e => {
+    if (e.key === "Escape") close();
+    else if (e.key === "ArrowLeft") move(-1);
+    else if (e.key === "ArrowRight") move(1);
+  };
+  const nav = (text, label, by, cls) => h("button", { class: `lb-btn ${cls}`, type: "button", "aria-label": label, text,
+    onclick: e => { e.stopPropagation(); move(by); } });
+  const box = h("div", { class: "lightbox", role: "dialog", "aria-label": "Image viewer", onclick: close },
+    img, count,
+    h("button", { class: "lb-btn lb-close", type: "button", "aria-label": "Close image", text: "✕", onclick: close }),
+    ...(urls.length > 1 ? [nav("‹", "Previous image", -1, "lb-prev"), nav("›", "Next image", 1, "lb-next")] : []));
+  let x0 = null;   // swipe on a phone
+  box.addEventListener("touchstart", e => { x0 = e.touches[0].clientX; }, { passive: true });
+  box.addEventListener("touchend", e => {
+    if (x0 === null) return;
+    const dx = e.changedTouches[0].clientX - x0;
+    x0 = null;
+    if (Math.abs(dx) > 50) { move(dx < 0 ? 1 : -1); e.preventDefault(); }
+  });
   document.addEventListener("keydown", onKey);
   document.body.append(box);
-  box.focus();
+  show();
 }
 
 /** Jarvis Markdown -> DOM nodes (safe: textContent only, never innerHTML). */
