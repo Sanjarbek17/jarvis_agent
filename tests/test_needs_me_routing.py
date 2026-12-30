@@ -8,7 +8,7 @@ CARD = NS(ref="c8be3763", project="Gas Finder", title="Build the MVP", page_id="
 
 def setup(monkeypatch, tmp_path, got):
     monkeypatch.setattr(runner, "AUTO_ANSWERS", tmp_path / "auto_answers.json")
-    monkeypatch.setattr(runner.autoanswer, "enabled", lambda p: True)
+    monkeypatch.setattr(runner.autoanswer, "enabled", lambda p, e="": True)
 
     async def answer(card, q, r):
         return got

@@ -1,0 +1,85 @@
+"""Chain of command (ticket 5e6b4fcc): employees go only to the lead; only the lead talks to Sanjar."""
+import asyncio
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
+
+import pytest
+
+from core import autoanswer, employees, runner
+
+CARD = NS(project="Jarvis", ref="abc", title="Do a thing", url="u", employee="builder")
+
+
+def _runner(monkeypatch, tmp_path):
+    r = runner.Runner.__new__(runner.Runner)
+    r.finished = {}
+    r._write = AsyncMock()
+    r.notify = AsyncMock()
+    monkeypatch.setattr(runner, "AUTO_ANSWERS", tmp_path / "aa.json")
+    return r
+
+
+def test_settled_question_is_answered_by_the_lead_without_messaging_sanjar(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(autoanswer, "answer", AsyncMock(return_value={"answer": "Use sqlite.", "basis": "memory", "needs_sanjar": False, "ask_sanjar": ""}))
+    assert asyncio.run(r._auto_answer(CARD, "Which db?", "r")) is True
+    r.notify.assert_not_called()
+    assert r._write.call_args.kwargs["jarvis"] == "Queued"
+
+
+def test_unsettled_question_reaches_sanjar_once_in_the_leads_words(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(autoanswer.memory, "recall_text", AsyncMock(return_value="He prefers short answers."))
+    monkeypatch.setattr(autoanswer, "answer", AsyncMock(return_value={"answer": "", "basis": "", "needs_sanjar": True, "ask_sanjar": ""}))
+    got = AsyncMock(return_value={"answer": "", "basis": "", "needs_sanjar": True,
+                                  "ask_sanjar": asyncio.run(autoanswer.lead_words(CARD, "RAW employee text?"))})
+    monkeypatch.setattr(autoanswer, "answer", got)
+    assert asyncio.run(r._auto_answer(CARD, "RAW employee text?", "r")) is True
+    r.notify.assert_called_once()
+    msg = r.notify.call_args.args[2]
+    assert msg.startswith("Sanjar, ") and "Do a thing" in msg and "short answers" in msg and "Builder" in msg
+
+
+def test_permission_questions_always_reach_him_and_are_never_answered(monkeypatch):
+    monkeypatch.setattr(autoanswer.memory, "recall_text", AsyncMock(return_value=""))
+    for q in ("May I deploy to production?", "Can I push to main?", "I need the payment password"):
+        got = asyncio.run(autoanswer.answer(CARD, q, "r"))      # no engine is run: decided before it
+        assert got["needs_sanjar"] and not got["answer"] and got["ask_sanjar"].startswith("Sanjar, ")
+
+
+def test_when_the_lead_cannot_answer_sanjar_still_hears_the_lead_not_the_employee(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(autoanswer, "answer", AsyncMock(return_value=None))
+    assert asyncio.run(r._auto_answer(CARD, "q?", "r")) is False      # the runner then words it as the lead
+    monkeypatch.setattr(autoanswer.memory, "recall_text", AsyncMock(return_value=""))
+    assert asyncio.run(autoanswer.lead_words(CARD, "q?")).startswith("Sanjar, for")
+
+
+def test_employee_questions_ignore_a_project_that_turns_auto_answer_off(monkeypatch):
+    monkeypatch.setattr(autoanswer, "PROJECTS", {"Jarvis": {"auto_answer": False}})
+    monkeypatch.setattr(autoanswer, "reload_projects", lambda: None)
+    assert autoanswer.enabled("Jarvis") is False and autoanswer.enabled("Jarvis", "builder") is True
+
+
+def test_work_outside_an_employees_part_reaches_the_lead_and_is_filed(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    clean, items = employees.split_handoffs("Done.\n- HANDOFF: The API needs a /health route. Owned by builder-2.\nNEEDS ME: nothing")
+    assert items == ["The API needs a /health route. Owned by builder-2."] and "HANDOFF" not in clean
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    made = asyncio.run(r._file_handoffs(CARD, items))
+    assert len(made) == 1 and add.call_args.kwargs["queued"] is True and "employee" not in add.call_args.kwargs
+
+
+def test_profile_rules_and_prompt_say_who_the_owner_is(monkeypatch):
+    rule = employees.get("builder")["rules"][0]
+    assert "never Sanjar" in rule and "HANDOFF" in rule
+    block = employees.prompt_block("builder", "Jarvis", decisions="Use sqlite.")
+    assert "Only the lead talks to Sanjar" in block.replace("ONLY to Jarvis, the lead. ", "") or "Only the lead talks to Sanjar" in block
+    assert "Use sqlite." in block and "HANDOFF:" in block
+
+
+def test_employee_prompt_has_no_send_file_instruction():
+    t = NS(employee="builder", ref="r")
+    assert "send_file.py" not in runner._send_file_note(t)
+    assert "send_file.py" in runner._send_file_note(NS(employee="", ref="r"))

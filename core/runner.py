@@ -873,14 +873,22 @@ scripts/mac.py). board.py, send_file.py and core/asks.py pass your requests to t
 Don't restart Jarvis on the Mac for this ticket: the Mac's Jarvis is only the standby."""
 
 
-def _worker_prompt(t: Ticket, shots: Path) -> str:
+def _send_file_note(t: Ticket) -> str:
+    if t.employee:    # employees never reach Sanjar themselves: the lead forwards what is in the screenshot folder (ticket 5e6b4fcc)
+        return ("- You do not send Sanjar anything yourself. Put files for him (an APK, a PDF...) in the ticket's "
+                "screenshot folder and name them in your final message; the lead sends them on.\n")
+    return (f"- To send Sanjar a file (an APK, a PDF...), run:\n"
+            f'  {HERE / ".venv/bin/python"} {HERE / "scripts/send_file.py"} <file> "<caption>"\n')
+
+
+def _worker_prompt(t: Ticket, shots: Path, decisions: str = "") -> str:
     proj_deploy = project_deploy_allowed(t.project)
     rules_block = never_do(
         push_main=grants.allowed(t.ref, grants.PUSH_MAIN),
         deploy=proj_deploy or grants.allowed(t.ref, grants.DEPLOY),
         project=t.project if proj_deploy else "",
     )
-    return f"""{_ticket_intro(t)}{employees.prompt_block(t.employee, t.project) if t.employee else ""}
+    return f"""{_ticket_intro(t)}{employees.prompt_block(t.employee, t.project, decisions=decisions) if t.employee else ""}
 {tickettext.READING_NOTE}
 
 Sanjar is away from the computer and won't approve anything, so work on your own until it's done.
@@ -914,9 +922,7 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   keychain reads, Accessibility/Screen Recording/Automation/Full Disk Access, installers, system settings, a first
   access to a protected folder or app) without asking first: nobody is at the Mac to click, so it hangs forever.
   Pick another way if there is one; otherwise stop and end with {NEEDS_ME} <what needs the prompt and why>.
-- To send Sanjar a file (an APK, a PDF...), run:
-  {HERE / ".venv/bin/python"} {HERE / "scripts/send_file.py"} <file> "<caption>"
-{serverdocs.PROMPT_NOTE}{_theater_preview_note(t)}
+{_send_file_note(t)}{serverdocs.PROMPT_NOTE}{_theater_preview_note(t)}
 {TEST_ISOLATION_RULE}
 - If you truly can't continue without a decision from Sanjar, stop and make the LAST line of
   your final message: {NEEDS_ME} <one short question>
@@ -2143,7 +2149,8 @@ class Runner:
         result, is_error, last_push, pending = "", False, 0.0, []
         if not adopt:
             take_added(card.ref)        # a fresh start reads the whole ticket, his additions in its log too
-        prompt = _worker_prompt(card, shots)
+        decisions = await autoanswer.decisions_for(card) if getattr(card, "employee", "") else ""
+        prompt = _worker_prompt(card, shots, decisions) if decisions else _worker_prompt(card, shots)
         if is_remote and host == "mac":
             prompt += _mac_worker_note(card)
         elif host in rhosts:
@@ -2406,7 +2413,7 @@ class Runner:
                         worker_email = ""
                         self._record_worker_info(card.ref, run_engine, worker_email)
                         prompt = (
-                            _worker_prompt(card, shots)
+                            (_worker_prompt(card, shots, decisions) if decisions else _worker_prompt(card, shots))
                             + (parallel_note(card.ref, worktrees) if worktrees else "")
                             + "\n\nNote: Antigravity accounts hit their quota limit mid-work and Jarvis switched this task "
                             "to Claude. Continue where the previous attempt left off: check git status, your branch, and "
@@ -2549,6 +2556,10 @@ class Runner:
 
         photos = sorted(shots.glob("*.png"))
         question = ""
+        handoffs: list[str] = []
+        if getattr(card, 'employee', ''):             # work outside its part goes to the lead, who files and assigns it
+            result, handoffs = employees.split_handoffs(result)
+            await self._file_handoffs(card, handoffs)
         lines = result.strip().splitlines()
         if lines and lines[-1].strip().upper().startswith(NEEDS_ME):
             question = needs_me_question(lines[-1])
@@ -2557,6 +2568,8 @@ class Runner:
         status, kind = ("Needs me", "needs_me") if question else ("Failed", "failed") if is_error else ("Done", "done")
         if question and await self._auto_answer(card, question, result):
             return
+        if question and getattr(card, 'employee', ''):     # the lead couldn't settle it: Sanjar hears the lead, not the employee's text
+            question = await autoanswer.lead_words(card, question)
         if status == "Done":
             st = restartwait.state(RESTART_TICKETS, card.ref)
             if st == "waiting":
@@ -2684,14 +2697,29 @@ class Runner:
             await self.notify(card, "paused", f"The {engine_name} usage limit stopped the workers. They're back in the "
                                               f"queue and continue by themselves after {at}.", [])
 
+    async def _file_handoffs(self, card: Ticket, items: list[str]) -> list:
+        """An employee's `HANDOFF:` lines: work the ticket needs outside its part. The lead files each as a queued
+        ticket with no employee (so it is assigned by who fits) and never leaves it undone or asks Sanjar (ticket 5e6b4fcc)."""
+        made = []
+        for item in items[:5]:
+            text = (f"Needed by ticket {card.ref} \"{card.title}\", outside the part of the {card.employee} who found it, "
+                    f"so the lead files it here to be assigned.\n\n{item}")
+            try:
+                made.append(await board.add_ticket(card.project, item.split(".")[0][:100], text,
+                                                   f"{card.employee} via the lead", queued=True))
+                log.info("%s: handoff filed as %s", card.ref, made[-1].ref)
+            except Exception as e:
+                log.warning("%s: couldn't file handoff %r: %r", card.ref, item[:60], e)
+        return made
+
     async def _auto_answer(self, card: Ticket, question: str, result: str) -> bool:
         """A worker's question goes to Jarvis first (core/autoanswer.py): he answers it and re-queues the
         ticket (nothing sent to Sanjar), or, if it truly needs Sanjar, tells him in plain words.
         False = Jarvis couldn't handle it: send the worker's question to Sanjar as before."""
-        if not autoanswer.enabled(card.project):
+        if not autoanswer.enabled(card.project, getattr(card, 'employee', '')):
             return False
         counts = json.loads(AUTO_ANSWERS.read_text()) if AUTO_ANSWERS.exists() else {}
-        if counts.get(card.ref, 0) >= autoanswer.MAX_PER_TICKET:
+        if counts.get(card.ref, 0) >= autoanswer.MAX_PER_TICKET and not autoanswer.is_permission(question, card):
             return False
         got = await autoanswer.answer(card, question, result)
         if not got:

@@ -48,3 +48,27 @@ first review also covers its whole folder structure (once per project, `structur
 Clean review or check: Sanjar gets no message. `VERDICT: PROBLEMS` bullets: a fix ticket for the Builder is filed from
 them; when it is Done with code, ONE check ticket is queued; the check ends the chain. Stopped projects, tickets without
 code, tickets already reviewed and hand-assigned reviewer tickets queue nothing.
+
+## Chain of command (ticket 5e6b4fcc)
+Sanjar talks with the lead (Jarvis); the lead talks with the employees. An employee never messages Sanjar, because it
+does not remember what he and the lead agreed. "Owner" in a rule always means the employee who owns a file in the team
+plan. Every path from an employee to Sanjar, and what it does now:
+- **Final `NEEDS ME:` question**: goes to the lead first (`runner._auto_answer`, `core/autoanswer.py`), for every
+  employee ticket even when the project has `auto_answer: false`. The lead reads long-term memory, the ticket, project
+  docs and rules, answers the employee and re-queues the ticket; Sanjar hears nothing. If it truly needs him, he gets
+  the lead's own message with context (`autoanswer.lead_words`), once, never the employee's raw text.
+- **Lead can't settle it** (auto-answer failed, or hit its per-ticket limit): same lead-worded message, not the raw text.
+- **Permission questions** (main, deploys, payments, passwords/codes, anything irreversible, `autoanswer.PERMISSION`):
+  always reach him in the lead's words, are never answered for him, and ignore the per-ticket limit.
+- **"Waiting on you" at the end of a result without NEEDS ME** (`blocked_question`): same route as a question.
+- **Done / Failed notices**: sent by the runner, i.e. by the lead, as the ticket's report. Unchanged. Clean automatic
+  code reviews stay silent.
+- **Files**: employees do not run `send_file.py`; they leave files in the ticket's screenshot folder and the lead forwards them.
+- **Team messages** (`inbox/<emp>.md`): employee to employee only, never forwarded to Sanjar.
+- **Selfcheck** (`core/selfcheck.py`): lists open "Needs me" tickets to the lead, who answers them first; only the lead messages him.
+- **Work outside an employee's part**: a `HANDOFF: <what and why>` line in its final message. The runner files each as a
+  queued ticket (no employee, so it is assigned by who fits) on the same board (`runner._file_handoffs`) and strips the lines from the report.
+- **Decisions passed down**: an employee's prompt gets what long-term memory holds about the ticket
+  ("what Sanjar and the lead already agreed", `autoanswer.decisions_for`).
+Permissions stay Sanjar's: pushes to main, production deploys, payments, passwords and anything irreversible need his
+explicit yes, asked by the lead.

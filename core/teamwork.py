@@ -13,7 +13,8 @@ worktree): the workers share it, the git repo only gets the code.
     decisions.md  every shared decision, one line each, in one place (append only)
     inbox/<e>.md  direct messages between employees, only when something blocks; read and cleared by the receiver
 
-Rules: change only files you own; need another's file => message its owner (or the lead), never edit it. One
+Rules: change only files you own; need another's file => message the employee who owns it (never Sanjar), never edit it; work outside your part
+=> a `HANDOFF:` line to the lead, who assigns it. One
 employee, the integrator, merges every member's branch into `join-<slug>`, refuses a branch that touched files it
 doesn't own, checks that no member's change was lost, then runs the whole thing's tests.
 """
