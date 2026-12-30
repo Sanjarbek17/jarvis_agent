@@ -52,6 +52,7 @@ function loadUnreadItems() {
 let unreadItems = loadUnreadItems();
 let unread = unreadItems ? unreadItems.length : (Number(store.get("jarvis.unread")) || 0);
 let workers = null;
+let employees = null;      // GET /api/employees (null until loaded or when the server lacks it)
 let ticks = 0;
 let timer = null;
 const waiting = new Map(); // chat id -> {since, text, voice, lost, at}: a message Jarvis is answering
@@ -366,7 +367,7 @@ function renderSide() {
         unread ? h("span", { class: "badge", text: String(unread) }) : null),
       h("a", { class: `row ${count ? "busy" : ""} ${here === "#/workers" ? "on" : ""}`, href: "#/workers" },
         h("span", { class: "dot" }),
-        h("span", { class: "grow" }, h("div", { class: "name", text: "Workers" }),
+        h("span", { class: "grow" }, h("div", { class: "name", text: "Employees" }),
           h("div", { class: "about", text: count ? `${count} running` : (workers?.limit_status || "Nobody is working") }))),
       h("a", { class: `row ${here === "#/mac" ? "on" : ""}`, href: "#/mac" },
         avatar("Mac"),
@@ -2181,8 +2182,8 @@ async function showTicket(project, ref) {
   const backToBoard = () => { location.hash = ticketBackTo || boardLink(project); };
   main.replaceChildren(
     h("header", { class: "top" },
-      h("button", { class: "back", "aria-label": ticketBackTo ? "Back to the workers" : "Back to the board", text: "‹", onclick: backToBoard }),
-      h("div", { class: "grow" }, h("h2", { id: "ticket-head", text: ref }), h("div", { class: "sub" }, ticketBackTo ? h("a", { href: ticketBackTo, text: "Workers" }) : h("a", { href: boardLink(project), text: `${project} board` })))),
+      h("button", { class: "back", "aria-label": ticketBackTo ? "Back to the employees" : "Back to the board", text: "‹", onclick: backToBoard }),
+      h("div", { class: "grow" }, h("h2", { id: "ticket-head", text: ref }), h("div", { class: "sub" }, ticketBackTo ? h("a", { href: ticketBackTo, text: "Employees" }) : h("a", { href: boardLink(project), text: `${project} board` })))),
     h("div", { class: "ticket", id: "ticket" }, h("p", { class: "empty", text: "Loading…" })));
   try {
     const data = await api(`/api/tickets/${encodeURIComponent(ref)}`);
@@ -2467,7 +2468,7 @@ function showWorkers() {
   document.getElementById("main").replaceChildren(
     h("header", { class: "top" },
       h("button", { class: "back", "aria-label": "Back", text: "‹", onclick: () => { location.hash = workerOpen ? "#/workers" : "#/"; } }),
-      h("div", { class: "grow" }, h("h2", { text: "Workers" }), h("div", { class: "sub", id: "workers-sub" })),
+      h("div", { class: "grow" }, h("h2", { text: "Employees" }), h("div", { class: "sub", id: "workers-sub" })),
       h("div", { class: "usage-anchor" },
         h("div", { class: "usage-chips", id: "usage-chips" }),
         h("div", { class: "usage-more hide", id: "usage-more" }))),
@@ -2523,15 +2524,38 @@ function drawWorkersNow() {
   const items = workers.workers || [];
   const shown = workerOpen || items[0]?.ref || "";
   const note = workers.error || (workers.waiting ? `Next in line: ${workers.waiting}` : n ? "" : "No tickets are being worked on right now.");
-  list.replaceChildren(...[
-    items.length ? h("div", { class: "wsect", text: "Working now" }) : null,
-    ...items.map(w => h("a", { class: `wrow${w.ref === shown ? " on" : ""}`, href: `#/workers/${encodeURIComponent(w.ref)}`, "data-ref": w.ref },
-      h("span", { class: "wav", style: `background:${avatarColor(w.project)}`, text: (w.project || "?")[0].toUpperCase() }),
+  const staff = employees ? employees.employees : [];
+  const onRow = new Set(staff.filter(e => e.state === "busy" && e.ticket).map(e => e.ticket));
+  // Every running job is visible: those an employee row doesn't show (no employee, or a second ticket) go under "Unassigned jobs".
+  const loose = items.filter(w => !onRow.has(w.ref));
+  const jobRow = w => h("a", { class: `wrow${w.ref === shown ? " on" : ""}`, href: `#/workers/${encodeURIComponent(w.ref)}`, "data-ref": w.ref },
+    h("span", { class: "wav", style: `background:${avatarColor(w.project)}`, text: (w.project || "?")[0].toUpperCase() }),
+    h("span", { class: "grow" },
+      h("span", { class: "wline" }, h("b", { text: w.project }), h("span", { class: "muted small", text: ago(w.started) === "now" ? "just now" : ago(w.started) })),
+      h("span", { class: "wtitle", text: w.plain_title || w.title }),
+      h("span", { class: "muted small", text: w.employee ? `Employee: ${w.employee}` : "Unassigned: no employee was given this job" }),
+      h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: w.plain_step || "Getting started" })),
+      stageDots(w)));
+  const staffRow = e => {
+    const busy = e.state === "busy" && e.ticket;
+    const inner = [
+      h("span", { class: "wav", style: `background:${avatarColor(e.id)}`, text: (e.name || e.id || "?")[0].toUpperCase() }),
       h("span", { class: "grow" },
-        h("span", { class: "wline" }, h("b", { text: w.project }), h("span", { class: "muted small", text: ago(w.started) === "now" ? "just now" : ago(w.started) })),
-        h("span", { class: "wtitle", text: w.plain_title || w.title }),
-        h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: w.plain_step || "Getting started" })),
-        stageDots(w)))),
+        h("span", { class: "wline" }, h("b", { text: e.name || e.id }),
+          h("span", { class: `tag emp-state ${busy ? "ok" : "idle"}`, text: busy ? "Working" : "Idle" })),
+        h("span", { class: "muted small", text: e.job || "" }),
+        busy ? h("span", { class: "wtitle", text: `${e.project} · ${e.title || e.ticket}` }) : null,
+        busy ? h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: e.plain_step || "Getting started" })) : null,
+        busy && (e.also || []).length ? h("span", { class: "muted small", text: `Also on ${e.also.length} more` }) : null)];
+    const cls = `wrow emp${busy && e.ticket === shown ? " on" : ""}`;
+    return busy ? h("a", { class: cls, href: `#/workers/${encodeURIComponent(e.ticket)}`, "data-emp": e.id }, ...inner)
+      : h("div", { class: cls, "data-emp": e.id }, ...inner);
+  };
+  list.replaceChildren(...[
+    staff.length ? h("div", { class: "wsect", text: `Employees · ${staff.filter(e => e.state === "busy").length} working, ${staff.filter(e => e.state !== "busy").length} idle` }) : null,
+    ...staff.map(staffRow),
+    loose.length ? h("div", { class: "wsect", text: staff.length ? "Unassigned jobs" : "Working now" }) : null,
+    ...loose.map(jobRow),
     note ? h("p", { class: "muted wnote", text: note }) : null].filter(Boolean));
   drawWorkerDetail(items.find(w => w.ref === shown));
 }
@@ -2567,8 +2591,8 @@ function drawWorkerDetail(w) {
   document.getElementById("workers").dataset.open = workerOpen ? "1" : "";
   if (!w) {
     delete box.dataset.sig;
-    box.replaceChildren(...[h("p", { class: "empty", text: workerOpen ? "This worker has finished. Its result is in the ticket." : "" }),
-      workerOpen ? h("a", { class: "btn", href: "#/workers", text: "Back to the workers" }) : null].filter(Boolean));
+    box.replaceChildren(...[h("p", { class: "empty", text: workerOpen ? "This job has finished. Its result is in the ticket." : "" }),
+      workerOpen ? h("a", { class: "btn", href: "#/workers", text: "Back to the employees" }) : null].filter(Boolean));
     return;
   }
   // Keep the last steps on screen while fresh ones load: dropping them shortened the page and the browser clamped the scroll to the top.
@@ -2733,7 +2757,7 @@ function usageCard(w) {
   const fb = w.fallback || limits.fallback_info || {};
   const fallback = Boolean(limits.fallback || fb.active);
   const mode = fallback ? `Auto fallback${fb.until ? ` until ${whenStr(fb.until)}` : ""}` : limits.manual_engine ? "Picked by you" : "";
-  const now = [brain ? (worker !== brain ? `Brain: ${brain} · Workers: ${worker}` : brain) : "", mode].filter(Boolean).join(" · ");
+  const now = [brain ? (worker !== brain ? `Brain: ${brain} · Employees: ${worker}` : brain) : "", mode].filter(Boolean).join(" · ");
   const paused = cl.paused;
   const current = rows.filter(r => r.classList.contains("active"));
   const others = rows.filter(r => !r.classList.contains("active"));
@@ -2747,7 +2771,7 @@ function usageCard(w) {
           return h("button", { class: `seg-btn${on ? " on" : ""}`, "aria-pressed": String(Boolean(on)), disabled: switching || (to === "auto" && !limits.manual_engine), text, onclick: () => switchTo({ engine: to }) });
         }))),
     now ? h("div", { class: "muted small", text: now }) : null,
-    paused ? h("div", { class: "limit-paused small", text: `Workers paused at ${Math.round((paused.util || 0) * 100)}% · they continue after ${paused.until_str || "the reset"}` }) : null,
+    paused ? h("div", { class: "limit-paused small", text: `Employees paused at ${Math.round((paused.util || 0) * 100)}% · they continue after ${paused.until_str || "the reset"}` }) : null,
     ...current,
     others.length ? h("div", { class: "wsect usect", text: "Other accounts" }) : null,
     ...others,
@@ -2764,7 +2788,9 @@ function whenStr(ts) {
 
 async function pollWorkers() {
   try {
-    workers = await api("/api/workers");
+    const [w, emp] = await Promise.all([api("/api/workers"), api("/api/employees").catch(() => null)]);
+    workers = w;
+    employees = emp && Array.isArray(emp.employees) ? emp : null;
     offline(false);
     renderSideKeepingScroll();
     drawWorkers();

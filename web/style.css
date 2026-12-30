@@ -587,3 +587,7 @@ h1, h2, p { margin: 0; }
 .quotas.compact .quota-reset { display: none; }
 .usect { margin: 10px 0 0; }
 .usage-card .limit-header { align-items: center; }
+/* employees (ticket 98d45b98) */
+.wrow.emp { cursor: default; }
+a.wrow.emp { cursor: pointer; }
+.emp-state.idle { background: var(--field); color: var(--muted); }
