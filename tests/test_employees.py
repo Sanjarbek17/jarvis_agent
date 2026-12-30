@@ -179,3 +179,11 @@ def test_every_filing_path_gets_an_employee(fresh):
 def test_staff_description_comes_from_config():
     d = employees.describe_staff()
     assert all(k in d for k in employees.staff()) and "game-designer" in d
+
+
+def test_code_reviewer_is_on_the_staff_and_assignable():
+    e = employees.get("code-reviewer")
+    assert e and e["name"] == "Code Reviewer" and e["rules"]
+    assert employees.resolve("Code Reviewer") == "code-reviewer"
+    assert employees.pick("Code review of the web folder structure") == "code-reviewer"
+    assert "code-reviewer" in employees.describe_staff()
