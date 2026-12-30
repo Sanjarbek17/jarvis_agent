@@ -11,7 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import localboard, origin, relay
+from . import folderlinks, localboard, origin, relay
 from .config import DEV, HERE, PROJECTS, STATE, reload_projects
 
 DEFAULT_PROJECT = "Echoes of the Valley"
@@ -43,6 +43,7 @@ TITLE_PREFIX = "[Story Loop"
 
 def default_repo(project: str = DEFAULT_PROJECT) -> Path:
     reload_projects()
+    folderlinks.ensure()   # a folder kept outside ~/dev gets its link (ticket cefc5569)
     folders = PROJECTS.get(project, {}).get("folders") or []
     if folders:
         return (DEV / folders[0]).resolve()
