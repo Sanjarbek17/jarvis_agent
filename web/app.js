@@ -2577,7 +2577,7 @@ async function showEmpProfile(id) {
   const body = h("div", { class: "eprof-body" }, h("p", { class: "muted", text: "Loading…" }));
   const close = () => sheet.remove();
   const sheet = h("div", { id: "eprof", class: "eprof", role: "dialog", "aria-modal": "true" },
-    h("div", { class: "eprof-top" }, h("button", { class: "back", type: "button", "aria-label": "Close", text: "‹", onclick: close }), h("b", { text: "Employee" })), body);
+    h("div", { class: "eprof-top" }, h("button", { class: "eprof-close", type: "button", "aria-label": "Close", text: "‹ Back", onclick: close }), h("b", { text: "Employee" })), body);
   document.body.append(sheet);
   const sect = (title, ...kids) => h("section", {}, h("div", { class: "wsect", text: title }), ...kids);
   const pre = t => h("pre", { class: "eprof-text", text: t });
@@ -2590,7 +2590,7 @@ async function showEmpProfile(id) {
       sect("Skills", h("p", { text: d.skills?.note || "No skills of their own." })),
       sect("Memory · general", d.memory?.general ? pre(d.memory.general) : h("p", { class: "muted", text: "Nothing yet." })),
       ...projects.map(p => sect(`Memory · ${p.project}`, h("details", {}, h("summary", { text: "Show notes" }), pre(p.text)))),
-      projects.length ? null : h("p", { class: "muted small", text: "No project notes yet." }));
+      ...(projects.length ? [] : [h("p", { class: "muted small", text: "No project notes yet." })]));
   } catch (e) {
     body.replaceChildren(h("p", { class: "muted", text: "Couldn't load this employee. " + (e.message || "") }));
   }

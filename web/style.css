@@ -621,3 +621,4 @@ a.ecard:hover { background: var(--field); }
 .eprof-body { max-width: 720px; margin: 0 auto; padding: 4px 16px 40px; }
 .eprof-text { white-space: pre-wrap; word-break: break-word; font: inherit; font-size: 14px; background: var(--card); border-radius: 12px; padding: 10px 12px; margin: 6px 0; }
 .eprof-rules { padding-left: 20px; } .eprof-rules li { margin: 6px 0; }
+.eprof-close { background: none; border: 0; color: var(--text, inherit); font: inherit; font-size: 16px; padding: 6px 8px; cursor: pointer; }
