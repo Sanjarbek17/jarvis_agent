@@ -183,9 +183,10 @@ def never_do(push_main: bool = False, deploy: bool = False, project: str = "") -
     if deploy:
         scope = f"workers on {project} to deploy its releases" if project else "THIS ticket to deploy"
         extras.append(
-            f"- Sanjar explicitly allowed {scope} to production servers. Follow the project's\n"
-            "  deploy skill/scripts (run dry-run/checks first where available), never deploy unrelated\n"
-            "  projects, and list the exact deployed tag/commit, servers, and health check in your summary."
+            f"- Sanjar's going-live rule allows {scope} to production servers. Follow the project's\n"
+            "  deploy skill/scripts (run dry-run/checks first where available) only after the work is tested, never deploy\n"
+            "  unrelated projects, never touch payments or delete real data (always Sanjar's call),\n"
+            "  and list the exact deployed tag/commit, servers, and health check in your summary."
         )
     return "\n".join([text, *extras])
 
@@ -387,10 +388,26 @@ def project_dirs(project: str, folder: str = "") -> list[Path]:
     return [d for d in dirs if d.is_dir()] or [DEV]
 
 
-def project_deploy_allowed(project: str) -> bool:
-    """Whether Sanjar allowed workers on this project to deploy releases to production servers."""
+# real people depend on these: Sanjar is asked before every deploy, even if a node's projects.json lacks the flag
+REAL_USER_PROJECTS = frozenset({"Theater", "School", "Obod Mahalla"})
+
+
+def project_has_real_users(project: str) -> bool:
     reload_projects()
-    return bool(PROJECTS.get(project, {}).get("deploy_allowed"))
+    return project in REAL_USER_PROJECTS or bool(PROJECTS.get(project, {}).get("real_users"))
+
+
+def project_deploy_allowed(project: str) -> bool:
+    """Going-live rule (Sanjar, 2026-12-31): projects still in development may deploy once tested, the lead decides;
+    a project marked "real_users": true in projects.json (Theater, School, Obod Mahalla) never does without his yes
+    for the ticket. An explicit "deploy_allowed" overrides either way. Unknown projects: no."""
+    reload_projects()
+    cfg = PROJECTS.get(project)
+    if cfg is None:
+        return False
+    if "deploy_allowed" in cfg:
+        return bool(cfg["deploy_allowed"])
+    return not project_has_real_users(project)
 
 
 def project_stopped(project: str) -> str:
@@ -424,7 +441,7 @@ def projects_text(max_about: int = 160) -> str:
     for name, p in PROJECTS.items():
         board = "" if p.get("board") else ", no board"
         host = project_host(name)
-        deploy = ", deploy allowed" if project_deploy_allowed(name) else ""
+        deploy = ", deploy allowed" if project_deploy_allowed(name) else (", real users: deploy needs Sanjar" if project_has_real_users(name) else "")
         stopped_reason = project_stopped(name) if p.get("stopped") else ""
         stopped = f" [STOPPED: {stopped_reason[:60]}]" if p.get("stopped") else ""
         about = " ".join(str(p.get("about") or "").split())

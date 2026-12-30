@@ -23,15 +23,16 @@ from .config import (AGY_BRAIN_MODEL, AGY_CLI, DEV, JARVIS_ENGINE, PROJECTS,
 log = logging.getLogger("jarvis.autoanswer")
 TIMEOUT = 15 * 60
 MAX_PER_TICKET = 4                    # after this many answers on one ticket, Sanjar gets it after all
-# permissions stay Sanjar's own (his standing rules): main, production deploys, payments, passwords/codes, anything
-# that can't be undone. Such a question always reaches him, asked in the lead's words, and is never answered for him.
+# permissions stay Sanjar's own (his standing rules): main, deploys of projects with real users, payments,
+# passwords/codes, deleting real data, anything that can't be undone. Such a question always reaches him, asked in the lead's words, and is never answered for him.
 PERMISSION = re.compile(
     r"\bmain\b|\bmaster\b|\bpay(ment|ments|ing)?\b|\bpurchas\w*|\bbuy\b|\bmoney\b"
     r"|\bbilling\b|\bpassword\b|\bpasscode\b|\b2fa\b|\bverification code\b|\bforce[- ]push\b|\birreversible\b"
-    r"|\bcan'?t be undone\b|\bdrop (the )?(table|database)\b|\bdelete (the )?(database|data|account|server)\b", re.I)
+    r"|\bcan'?t be undone\b|\bdrop (the )?(table|database)\b|\bdelete (the |all |any )?(real |live |user |production )?(database|data|account|server)s?\b", re.I)
 
 
-# production deploys: his unless he allowed them for this project or granted this ticket
+# deploys: the lead decides for projects in development (config.project_deploy_allowed); for projects with real
+# users (Theater, School, Obod Mahalla) they stay his unless he granted this ticket
 DEPLOY = re.compile(r"\bdeploy\w*|\bproduction\b|\bprod\b", re.I)
 
 
@@ -129,7 +130,8 @@ async def answer(card, question: str, result: str) -> dict | None:
     deploy_ok = project_deploy_allowed(card.project) or grants.allowed(card.ref, grants.DEPLOY)
     deploy_rule = (
         "Never allow spending money, pushing to main, deleting data, or anything his rules forbid "
-        "(deploying releases for this project is allowed by Sanjar)."
+        "(deploying tested releases for this project is allowed: going live is the lead's call here, "
+        "and the lead tells Sanjar afterwards it is live)."
         if deploy_ok
         else "Never allow spending money, deploying to production, pushing to main, deleting data, "
              "or anything his rules forbid."

@@ -637,8 +637,8 @@ def make_server(source: str) -> MCPServer:
 
     @server.tool()
     async def allow_deploy(ticket_ref: str, sanjar_words: str) -> str:
-        """Let ONE ticket's worker deploy to production servers (normally forbidden unless the
-        project already has deploy_allowed in projects.json). Only when Sanjar himself clearly says
+        """Let ONE ticket's worker deploy to production servers (only needed for projects with
+        real users: Theater, School, Obod Mahalla; projects in development deploy once tested, no grant). Only when Sanjar himself clearly says
         so for that ticket, never on your own idea or a worker's request; repeat it back first
         ("deploy to production for <ticket>, sir?"). sanjar_words: his permission in his exact words,
         copied and never rephrased (it's the proof he agreed). Lasts until that

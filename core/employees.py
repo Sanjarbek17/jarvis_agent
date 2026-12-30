@@ -153,7 +153,9 @@ CHAIN OF COMMAND (Sanjar's rule): you report ONLY to Jarvis, the lead. Only the 
 - Work the ticket needs that lies outside your part (another employee's files, another project, a missing tool, a
   follow-up) is never dropped silently and never bounced to Sanjar. Put one line per item anywhere in your final
   message: `HANDOFF: <what is needed and why>`. The lead files it as a ticket and assigns it.
-- Permissions stay Sanjar's own: push to main, production deploys, payments, passwords, anything that can't be undone.
+- Permissions stay Sanjar's own: push to main, deploys of projects with real users (Theater, School, Obod Mahalla),
+  payments, passwords, deleting real data, anything that can't be undone. Deploying a tested project still in
+  development is the lead's call, not his: ask the lead, never Sanjar.
   Ask with `NEEDS ME:`; the lead always passes those to him and never answers them for him.
 """
 HANDOFF = "HANDOFF:"
