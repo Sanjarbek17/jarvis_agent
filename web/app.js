@@ -2549,11 +2549,11 @@ function drawWorkersNow() {
       : h("div", { class: "ecard", "data-card": e.id }, ...inner);
   };
   const jobRow = w => h("a", { class: `wrow${w.ref === shown ? " on" : ""}`, href: `#/workers/${encodeURIComponent(w.ref)}`, "data-ref": w.ref },
-    h("span", { class: "wav", style: `background:${avatarColor(w.project)}`, text: (w.project || "?")[0].toUpperCase() }),
+    empAvatar(w.employee, staff),
     h("span", { class: "grow" },
-      h("span", { class: "wline" }, h("b", { text: w.project }), h("span", { class: "muted small", text: ago(w.started) === "now" ? "just now" : ago(w.started) })),
+      h("span", { class: "wline" }, h("b", { class: w.employee ? "" : "noemp", text: empName(w.employee, staff) }), h("span", { class: "muted small", text: ago(w.started) === "now" ? "just now" : ago(w.started) })),
       h("span", { class: "wtitle", text: w.plain_title || w.title }),
-      h("span", { class: "muted small", text: w.employee ? `Employee: ${w.employee}` : "Unassigned: no employee was given this job" }),
+      h("span", { class: "muted small", text: w.project }),
       h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: w.plain_step || "Getting started" })),
       stageDots(w)));
   const openEmp = staff.find(e => e.id === empOpen);
@@ -2589,6 +2589,17 @@ function drawUsage() {
   more.replaceChildren(...(usageShown && card ? [card] : []));
 }
 
+// The employee behind a job: the same coloured letter and display name as in the strip (ticket da2ec42b).
+function empName(id, staff) {
+  if (!id) return "No employee assigned";
+  const e = (staff || []).find(x => x.id === id);
+  return e?.name || cap1(id);
+}
+function empAvatar(id, staff, cls = "") {
+  if (!id) return h("span", { class: `wav none ${cls}`.trim(), "aria-hidden": "true", text: "?" });
+  return h("span", { class: `wav ${cls}`.trim(), "data-emp-av": id, style: `background:${avatarColor(id)}`, text: empName(id, staff)[0].toUpperCase() });
+}
+
 function avatarColor(name) {
   let x = 0;
   for (const c of name || "") x = (x * 31 + c.charCodeAt(0)) >>> 0;
@@ -2618,12 +2629,15 @@ function drawWorkerDetail(w) {
     .map(l => l.line.startsWith("• said: ") ? { said: l.line.slice(8) } : { step: cap1(l.line.slice(2).replace(/^running:\s*/i, "")) });
   const stage = stageText(w);
   // Nothing new to show: leave the page alone. Rebuilding identical content still resets scroll, selection and the open "Technical details".
-  const sig = JSON.stringify([w, feed, data?.ticket?.note || "", runningFor(w)]);
+  const sig = JSON.stringify([w, employees?.employees?.map(e => e.name), feed, data?.ticket?.note || "", runningFor(w)]);
   if (box.dataset.sig === sig && box.firstChild) return;
   box.dataset.sig = sig;
   const techOpen = box.querySelector("details.tech")?.open;
   const tech = [w.ref, w.model_label || w.model, w.account, w.host].filter(Boolean).join(" · ");
+  const staff = employees ? employees.employees : [];
   box.replaceChildren(h("div", { class: "wd" },
+    h("div", { class: "wd-emp" }, empAvatar(w.employee, staff, "big"),
+      h("div", {}, h("div", { class: "wd-label", text: "Working on it" }), h("b", { class: `wd-ename${w.employee ? "" : " noemp"}`, text: empName(w.employee, staff) }))),
     h("div", { class: "wd-head" },
       h("span", { class: "tag", text: w.project }),
       stage ? h("span", { class: "tag ok", text: stage }) : null,

@@ -606,3 +606,10 @@ a.wrow.emp { cursor: pointer; }
 .epill { flex: none; font-size: 12px; color: var(--muted); background: var(--card); border-radius: 999px; padding: 5px 10px; white-space: nowrap; }
 .ecard { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; margin: 2px 0 6px; border-radius: 14px; background: var(--card); color: inherit; text-decoration: none; }
 a.ecard:hover { background: var(--field); }
+
+/* Which employee works on a task (ticket da2ec42b) */
+.wav.big { width: 48px; height: 48px; font-size: 20px; }
+.wav.none { background: transparent; border: 2px dashed var(--muted); color: var(--muted); }
+.wd-emp { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.wd-ename { font-size: 18px; }
+.noemp { color: var(--muted); }
