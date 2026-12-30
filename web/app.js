@@ -2468,8 +2468,9 @@ function showWorkers() {
     h("header", { class: "top" },
       h("button", { class: "back", "aria-label": "Back", text: "‹", onclick: () => { location.hash = workerOpen ? "#/workers" : "#/"; } }),
       h("div", { class: "grow" }, h("h2", { text: "Workers" }), h("div", { class: "sub", id: "workers-sub" })),
-      h("div", { class: "usage-chips", id: "usage-chips" })),
-    h("div", { class: "usage-more hide", id: "usage-more" }),
+      h("div", { class: "usage-anchor" },
+        h("div", { class: "usage-chips", id: "usage-chips" }),
+        h("div", { class: "usage-more hide", id: "usage-more" }))),
     h("div", { class: "wsplit", id: "workers", "data-open": workerOpen ? "1" : "" },
       h("div", { class: "wlist", id: "wlist" }), h("div", { class: "wdetail", id: "wdetail" })));
   drawWorkers();
@@ -2540,13 +2541,16 @@ function drawUsage() {
   const more = document.getElementById("usage-more");
   if (!chips) return;
   const limits = workers.limits || {};
-  const geminiLeft = (workers.accounts || []).map(a => accountState(a).q5).filter(v => v != null);
+  const engine = workers.active_engine || limits.engine || "";
+  const geminiLeft = (workers.accounts || [])
+    .map(a => geminiFiveHour(a, engine === "antigravity" && a.active ? limits.gemini || {} : {}).left).filter(v => v != null);
   const card = usageCard(workers);
-  chips.replaceChildren(
+  // replaceChildren turns a null child into the text "null": only real nodes go in (ticket bc80cb03).
+  chips.replaceChildren(...[
     leftChip("Claude", (limits.claude || {}).remaining),
     geminiLeft.length ? leftChip("Gemini", Math.max(...geminiLeft)) : null,
-    card ? h("button", { class: "uchip more", "aria-expanded": String(usageShown), onclick: () => { usageShown = !usageShown; drawUsage(); } },
-      h("span", { text: "Details" }), wIcon("chev")) : null);
+    card ? h("button", { class: "uchip more", "aria-expanded": String(usageShown), "aria-haspopup": "true", onclick: () => { usageShown = !usageShown; drawUsage(); } },
+      h("span", { text: "Details" }), wIcon("chev")) : null].filter(Boolean));
   more.classList.toggle("hide", !usageShown || !card);
   more.replaceChildren(...(usageShown && card ? [card] : []));
 }
@@ -2562,8 +2566,8 @@ function drawWorkerDetail(w) {
   if (!box) return;
   document.getElementById("workers").dataset.open = workerOpen ? "1" : "";
   if (!w) {
-    box.replaceChildren(h("p", { class: "empty", text: workerOpen ? "This worker has finished. Its result is in the ticket." : "" }),
-      workerOpen ? h("a", { class: "btn", href: "#/workers", text: "Back to the workers" }) : null);
+    box.replaceChildren(...[h("p", { class: "empty", text: workerOpen ? "This worker has finished. Its result is in the ticket." : "" }),
+      workerOpen ? h("a", { class: "btn", href: "#/workers", text: "Back to the workers" }) : null].filter(Boolean));
     return;
   }
   // Keep the last steps on screen while fresh ones load: dropping them shortened the page and the browser clamped the scroll to the top.
@@ -2620,15 +2624,28 @@ async function switchTo(body) {
   drawWorkers();
 }
 
+// A Gemini account's 5-hour reading: the same number for the chip and the panel. After its reset time passed the window is full again.
+function geminiFiveHour(a, live = {}) {
+  const st = accountState(a);
+  const left = st.q5 ?? (st.q5Reset ? 1 : live.remaining);
+  return { left: left == null ? null : left, st };
+}
+
+const pctLeft = remaining => remaining == null ? null : Math.min(100, Math.max(0, Math.round(remaining * 100)));
+const levelOf = left => left == null ? "" : left <= 0 ? "danger" : left <= 20 ? "warning" : "ok";
+
 // One limit: how much is LEFT (text and bar say the same thing) and when it comes back.
+// No reading: a quiet dash, no empty bar.
 function quota(label, remaining, reset = "") {
-  const left = remaining == null ? null : Math.min(100, Math.max(0, Math.round(remaining * 100)));
-  const level = left == null ? "" : left <= 0 ? "danger" : left <= 20 ? "warning" : "ok";
+  const left = pctLeft(remaining);
+  const level = levelOf(left);
+  if (left == null) return h("div", { class: "quota none" }, h("span", { class: "quota-label", text: label }), h("span", { class: "muted small", text: "not reported" }));
   return h("div", { class: "quota" },
     h("div", { class: "quota-text small" },
-      h("span", { class: `quota-left ${level}`.trim(), text: `${label}: ${left == null ? "no reading" : `${left}% left`}` }),
-      reset ? h("span", { class: "muted", text: `resets ${reset}` }) : null),
-    h("div", { class: "limit-bar-bg" }, h("div", { class: `limit-bar-fill ${level}`, style: `width: ${left || 0}%` })));
+      h("span", { class: "quota-label", text: label }),
+      h("span", { class: `quota-left ${level}`.trim(), text: `${left}%` }),
+      reset ? h("span", { class: "muted quota-reset", text: `resets ${reset}` }) : null),
+    h("div", { class: "limit-bar-bg" }, h("div", { class: `limit-bar-fill ${level}`, style: `width: ${left}%` })));
 }
 
 function accountState(a, nowSec = Date.now() / 1000) {
@@ -2652,14 +2669,19 @@ function accountState(a, nowSec = Date.now() / 1000) {
   };
 }
 
-function accountRow({ name, inUse, blocked, use, quotas }) {
-  return h("div", { class: `acct-row${inUse ? " active" : ""}` },
-    h("div", { class: "acct-head" },
-      h("span", { class: "acct-name", text: name }),
-      blocked ? h("span", { class: "limit-badge danger", text: blocked }) : null,
-      inUse ? h("span", { class: "limit-active-pill acct-end", text: "In use" })
-        : h("button", { class: "acct-btn acct-end", disabled: switching, text: "Use", onclick: use })),
-    h("div", { class: "quotas" }, ...quotas));
+// The account in use is a full card with both limits; the others are one compact line each.
+function accountRow({ name, engine, inUse, blocked, use, quotas }) {
+  const useBtn = inUse ? h("span", { class: "limit-active-pill acct-end", text: "In use" })
+    : h("button", { class: "acct-btn acct-end", disabled: switching, text: "Use", "aria-label": `Use ${name}`, onclick: use });
+  if (inUse) {
+    return h("div", { class: "acct-row active" },
+      h("div", { class: "acct-head" }, h("span", { class: "acct-engine", text: engine }), h("span", { class: "acct-name", text: name }), blocked ? h("span", { class: "limit-badge danger", text: blocked }) : null, useBtn),
+      h("div", { class: "quotas" }, ...quotas));
+  }
+  return h("div", { class: "acct-row" },
+    h("div", { class: "acct-head" }, h("span", { class: "acct-engine", text: engine }), h("span", { class: "acct-name", text: name }), useBtn),
+    blocked ? h("span", { class: "limit-badge danger", text: blocked }) : null,
+    h("div", { class: "quotas compact" }, ...quotas));
 }
 
 function usageCard(w) {
@@ -2674,7 +2696,8 @@ function usageCard(w) {
   const claudeAcct = limits.claude_account || w.claude_account || "";
   if (claudeAcct || w.claude_available || cl.remaining !== undefined) {
     rows.push(accountRow({
-      name: `Claude · ${claudeAcct || "shared login"}`,
+      name: claudeAcct || "shared login",
+      engine: "Claude",
       inUse: engine === "claude",
       blocked: cl.limited_by ? `${cl.limited_by === "weekly" ? "Weekly" : "5-hour"} limit used up` : "",
       use: () => switchTo({ engine: "claude" }),
@@ -2683,15 +2706,16 @@ function usageCard(w) {
     }));
   }
   list.forEach((a) => {
-    const st = accountState(a, nowSec);
     const inUse = engine === "antigravity" && a.active;
     const live = inUse ? limits.gemini || {} : {};        // the tracker's own, newer reading of the account in use
+    const { left, st } = geminiFiveHour(a, live);
     rows.push(accountRow({
-      name: `Gemini · ${a.email}`,
+      name: a.email,
+      engine: "Gemini",
       inUse,
       blocked: st.limited ? `Limited${st.limitedUntil ? ` until ${whenStr(st.limitedUntil)}` : ""}` : "",
       use: () => switchTo({ account: a.email }),
-      quotas: [quota("5-hour", st.q5 ?? (st.q5Reset ? 1 : live.remaining), reset(a.quota_5h_resets_at, live.resets_at_str)),
+      quotas: [quota("5-hour", left, reset(a.quota_5h_resets_at, live.resets_at_str)),
                quota("Week", st.qw ?? live.weekly_remaining, st.weeklyResetStr || live.weekly_resets_str || "")],
     }));
   });
@@ -2705,15 +2729,22 @@ function usageCard(w) {
   const mode = fallback ? `Auto fallback${fb.until ? ` until ${whenStr(fb.until)}` : ""}` : limits.manual_engine ? "Picked by you" : "";
   const now = [brain ? (worker !== brain ? `Brain: ${brain} · Workers: ${worker}` : brain) : "", mode].filter(Boolean).join(" · ");
   const paused = cl.paused;
+  const current = rows.filter(r => r.classList.contains("active"));
+  const others = rows.filter(r => !r.classList.contains("active"));
+  const engineOn = engine === "antigravity" ? "gemini" : engine;
   return h("div", { class: `limit-card usage-card${fallback || paused ? " warning" : ""}` },
     h("div", { class: "limit-header" },
       h("span", { class: "limit-title", text: "Usage" }),
-      h("div", { class: "acct-engines" },
-        ...[["Gemini", "gemini"], ["Claude", "claude"], ["Auto", "auto"]].map(([text, to]) =>
-          h("button", { class: "acct-btn", disabled: switching || (to === "auto" && !limits.manual_engine), text, onclick: () => switchTo({ engine: to }) })))),
+      h("div", { class: "seg", role: "group", "aria-label": "Engine" },
+        ...[["Gemini", "gemini"], ["Claude", "claude"], ["Auto", "auto"]].map(([text, to]) => {
+          const on = to === "auto" ? !limits.manual_engine : (limits.manual_engine && engineOn === to);
+          return h("button", { class: `seg-btn${on ? " on" : ""}`, "aria-pressed": String(Boolean(on)), disabled: switching || (to === "auto" && !limits.manual_engine), text, onclick: () => switchTo({ engine: to }) });
+        }))),
     now ? h("div", { class: "muted small", text: now }) : null,
     paused ? h("div", { class: "limit-paused small", text: `Workers paused at ${Math.round((paused.util || 0) * 100)}% · they continue after ${paused.until_str || "the reset"}` }) : null,
-    ...rows,
+    ...current,
+    others.length ? h("div", { class: "wsect usect", text: "Other accounts" }) : null,
+    ...others,
     switchMsg ? h("div", { class: "muted small", text: switchMsg }) : null);
 }
 
