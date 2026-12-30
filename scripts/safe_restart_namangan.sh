@@ -20,6 +20,19 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 UNIT=${JARVIS_RESTART_UNIT:-jarvis-safe-restart.service}   # tests use their own unit
 LOG="$ROOT/var/logs/restart.log"
 
+# Ask this machine's own node agent who it is and who runs Jarvis, before the restart takes that agent down. Its name
+# wins over JARVIS_NODE_NAME: that was set to satira by hand on namangan, so the script took namangan for the holder,
+# never forwarded, and namangan's restart was reported as satira's (ticket 1064f390).
+HEALTH=$(curl -s -m 5 "http://127.0.0.1:${JARVIS_NODE_PORT:-8780}/health" 2>/dev/null)
+health_field() { printf '%s' "$HEALTH" | sed -n "s/.*\"$1\": *\"\([a-z0-9_-]*\)\".*/\1/p"; }
+HOLDER=$(health_field active_holder)
+ME=$(health_field node)
+ASKED=$(printf '%s' "${JARVIS_NODE_NAME:-}" | tr 'A-Z' 'a-z')
+if [ -n "$ME" ] && [ -n "$ASKED" ] && [ "$ASKED" != "$ME" ]; then
+  echo "NOTE: this machine is $ME, not $ASKED: the restart here is $ME's" >&2
+fi
+ME=${ME:-${ASKED:-namangan}}
+
 is_worker_pid() {
   [ -r "/proc/$1/cmdline" ] || return 1
   cmd=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null)
@@ -67,10 +80,8 @@ resolve_worker_pid() {
 forward_to_holder() {
   [ -n "$JARVIS_NO_FORWARD" ] && return 0
   [ "$(systemctl --user is-active jarvis.service 2>/dev/null)" = "active" ] && return 0
-  holder=$(curl -s -m 5 "http://127.0.0.1:${JARVIS_NODE_PORT:-8780}/health" 2>/dev/null \
-    | sed -n 's/.*"active_holder": *"\([a-z0-9_-]*\)".*/\1/p')
-  me=$(printf '%s' "${JARVIS_NODE_NAME:-namangan}" | tr 'A-Z' 'a-z')
-  case "$holder" in ''|"$me") return 0 ;; esac
+  holder=$HOLDER
+  case "$holder" in ''|"$ME") return 0 ;; esac
   echo "Jarvis runs on $holder, scheduling the safe restart there too:"
   # the worker belongs to this node, so the holder waits for its own work only (ref and pid 0),
   # while keeping the originating ticket ref in JARVIS_RESTART_TICKET so failures to update dev report there.
@@ -122,7 +133,7 @@ systemctl --user reset-failed "$UNIT" >/dev/null 2>&1   # an old failed one, loa
 
 before=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 systemd-run --user --collect --quiet --unit="$UNIT" --working-directory="$ROOT" \
-  --setenv=JARVIS_NODE_NAME="${JARVIS_NODE_NAME:-namangan}" \
+  --setenv=JARVIS_NODE_NAME="$ME" \
   --setenv=JARVIS_RESTART_DELAY="${JARVIS_RESTART_DELAY:-0}" \
   --setenv=JARVIS_RESTART_TICKET="${JARVIS_RESTART_TICKET:-}" \
   "$ROOT/.venv/bin/python" "$ROOT/scripts/restart_namangan.py" "$@" || {
