@@ -1,0 +1,3 @@
+#!/bin/sh
+# In front of /usr/bin/osascript for everything Jarvis starts: see scripts/hands_exec.py (ticket 1f6f9959)
+exec /usr/bin/python3 "$(dirname "$0")/../hands_exec.py" osascript "$@"

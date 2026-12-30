@@ -12,6 +12,7 @@ Prefer a headless browser (Playwright) for anything that doesn't need his logged
 
 The owner is $JARVIS_OWNER (the runner sets the ticket ref), so the runner closes a worker's windows when it ends.
 Never touches windows or tabs that weren't opened through it.
+Hands off while Sanjar uses the Mac (core/hands.py): opening is refused, closing waits for the next sweep.
 """
 import argparse
 import json
@@ -23,6 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+from core import hands  # noqa: E402
 from core.paths import VAR  # noqa: E402  (tests: a temporary folder, never the real one)
 
 OPENED = VAR / "state" / "opened_chrome.json"
@@ -30,7 +32,7 @@ KEEP_FORGET = 7 * 86400     # a --keep window is forgotten (not closed) after th
 
 
 def _osa(script: str) -> str:
-    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=20)
+    r = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, timeout=20)
     return r.stdout.strip()
 
 
@@ -86,9 +88,11 @@ def _save(rows: list[dict]) -> None:
 
 
 def open_page(url: str, profile: str = "", owner: str = "", keep: bool = False) -> dict:
+    key = hands.begin()
     sure = wait_for_his_chrome_only()
     before = window_ids() if sure else set()
-    cmd = ["open", "-na", "Google Chrome", "--args", "--new-window"]
+    hands.check(key)
+    cmd = ["/usr/bin/open", "-na", "Google Chrome", "--args", "--new-window"]
     if profile:
         cmd.insert(4, f"--profile-directory={profile}")
     subprocess.run(cmd + [url], check=True, timeout=30)
@@ -127,6 +131,9 @@ def _close(row: dict) -> bool | None:
 
 
 def close(owner: str = "", window: int = 0, older_than: float = -1) -> int:
+    if _load() and hands.in_use():                     # a window vanishing under his hands is control too
+        print("Sanjar is using the Mac: nothing closed now, a later sweep does it", file=sys.stderr)
+        return 0
     keep, n = [], 0
     for row in _load():
         mine = (not owner or row.get("owner") == owner) and (not window or row.get("window") == window)
@@ -160,7 +167,11 @@ def main(argv: list[str]) -> None:
     a = p.parse_args(argv)
     owner = os.environ.get("JARVIS_OWNER", "")
     if a.cmd == "open":
-        row = open_page(a.url, a.profile, owner, a.keep)
+        try:
+            row = open_page(a.url, a.profile, owner, a.keep)
+        except hands.Refused as e:
+            print(e, file=sys.stderr)
+            sys.exit(hands.EXIT)
         print(f"opened window {row.get('window', '?')} (close it with: scripts/real_chrome.py close --window {row.get('window', 0)})")
     elif a.cmd == "close":
         who = owner if a.owner is None else a.owner

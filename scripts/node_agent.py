@@ -50,7 +50,7 @@ if str(HERE) not in sys.path:
 from core.paths import ROOT  # noqa: E402  (a worktree has no .env: use the main checkout's)
 load_dotenv(ROOT / ".env")
 
-from core import accounts, appserver, cluster, codewatch, filesync, folderlinks, gitsync, maclink, outbox, procid, relay, workerscope  # noqa: E402
+from core import accounts, appserver, cluster, codewatch, filesync, folderlinks, gitsync, hands, maclink, outbox, procid, relay, workerscope  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service, theater_preview  # noqa: E402
 
@@ -855,6 +855,8 @@ def worker_start(data: dict) -> dict:
     })
     cmd, scope_env = _scoped_cmd(cmd, ref)
     env.update(scope_env)
+    if hands.IS_MAC:
+        env = hands.env(ref, env)
     with log_path.open("ab") as out:
         proc = subprocess.Popen(
             cmd,
@@ -969,6 +971,9 @@ def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = Fa
     w = _load_json_dict(REMOTE_WORKERS).get(ref) or {}
     if pid and w and int(w.get("pid") or 0) != pid:
         return {"ok": True, "stopped": False, "kept": [], "host": NODE_NAME, "newer": True}
+    if hands.IS_MAC and (stop_proc or not _entry_alive(w)):
+        # its commands lead their own process groups: found by parentage and session, detached ones too (1f6f9959)
+        hands.stop_owner(ref, int(w.get("pid") or 0) if stop_proc and not procid.reused(w) else 0)
     stopped = _stop_pid_group(int(w.get("pid") or 0)) if stop_proc and not procid.reused(w) else False
 
     if sys.platform == "darwin" and (stop_proc or remove_worktrees):

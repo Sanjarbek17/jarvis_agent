@@ -5,6 +5,9 @@ message tells the worker what to do instead."""
 import json
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 RAW = re.compile(
     r"""(?:^|[;&|(`\s])open\s+(?:-[a-zA-Z]+\s+)*(?:"?[^"\s]*Chrome[^"\s]*"?\s+)?(?:--args\b[^\n]*?)?"""
@@ -20,6 +23,10 @@ PROFILE_HELP = ("Blocked: never copy or use Sanjar's real Chrome profile data (C
                 "(ticket c09280c2). Log in to the site in your own browser profile (e.g. a Playwright profile in the project, "
                 "and ask Jarvis for the password from the project's .env), or work in his real Chrome itself with "
                 "/Users/sanjarbek/dev/side_project/projects/jarvis/scripts/real_chrome.py.")
+# these ask core/hands.py first when called by their plain names (scripts/hands_bin); a full path goes around it
+AROUND = re.compile(r"(?:^|[;&|(\n]|\bthen\b|\bdo\b|\btimeout\s+\S+)\s*/usr/bin/(?:osascript|open)\b")
+AROUND_HELP = ("Blocked: call `osascript` and `open` by their plain names, not /usr/bin/...: the plain ones stop when Sanjar "
+               "touches the Mac (ticket 1f6f9959).")
 HELP = ("Blocked: don't open pages in Sanjar's own Chrome with `open` / AppleScript; nobody closes them "
         "(ticket 3a61de45). Use a headless browser (Playwright) for anything that doesn't need his logins. If it truly "
         "needs his logged-in Chrome: /Users/sanjarbek/dev/side_project/projects/jarvis/.venv/bin/python "
@@ -36,6 +43,17 @@ def touches_real_profile(command: str) -> bool:
     return bool(REAL_PROFILE.search(command))
 
 
+def stopped_note() -> str:
+    """Once after Sanjar's touch stopped this worker's control: its command was killed and couldn't say why."""
+    try:
+        from core import hands
+        if hands.stopped() == "touch" and not hands.told():
+            return hands.STOPPED_TEXT + " (This command was not run; run it again if it doesn't control the Mac.)"
+    except Exception:
+        pass
+    return ""
+
+
 def main() -> None:
     try:
         data = json.load(sys.stdin)
@@ -44,6 +62,12 @@ def main() -> None:
     command = str((data.get("tool_input") or {}).get("command", "")) if data.get("tool_name") == "Bash" else ""
     if command and touches_real_profile(command):
         print(PROFILE_HELP, file=sys.stderr)
+        sys.exit(2)
+    if command and AROUND.search(command):
+        print(AROUND_HELP, file=sys.stderr)
+        sys.exit(2)
+    if command and (note := stopped_note()):
+        print(note, file=sys.stderr)
         sys.exit(2)
     if command and blocked(command):
         print(HELP, file=sys.stderr)

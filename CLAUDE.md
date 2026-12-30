@@ -49,6 +49,9 @@ Not needed after editing config/projects.json: Jarvis reloads that by itself.
   merged to main in one go. If you made a worktree for the ticket, remove it after the merge to
   `dev` (from the main checkout) and delete the merged branch.
 - Boards on the Mac ("local": true in projects.json) are read and changed with `scripts/board.py`, not Notion.
+- Anything that controls the Mac (pointer, keys, windows, his Chrome) goes through `core/hands.py`: Sanjar's own touch stops
+  it at once, for good. New launcher: `env=hands.env(owner)`; new control code: `hands.begin()`, then `hands.check()` before
+  every action. See [docs/HANDS_OFF.md](docs/HANDS_OFF.md) (ticket 1f6f9959).
 - Test tools through `core.tools.make_server(...).call_tool(...)`; test Notion changes on
   throwaway cards that are never "Queued" (the live runner would pick them up), then archive them.
 - Hosting a service on a public `<name>.sanjarbek17.uz` link: follow `skills/public-domain/SKILL.md`; never give a
