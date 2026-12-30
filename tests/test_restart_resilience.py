@@ -206,6 +206,27 @@ def test_stop_ends_the_detached_worker_and_its_group(monkeypatch, tmp_path):
     assert not runner._pid_alive(pid) and log["told"] == ["stopped"]
 
 
+def test_stop_made_by_a_chat_tool_sends_no_second_update(monkeypatch, tmp_path):
+    """Ticket 57b494ea: stop_worker while answering Sanjar must not also raise a separate "stopped" update
+    (two overlapping replies). A stop from /stop, or any other end, still reports."""
+    async def run(quiet):
+        log = setup(monkeypatch, tmp_path, steps=50)
+
+        async def notify(c, kind, text, photos):
+            log["told"].append(kind)
+
+        r = runner.Runner(notify)
+        task = asyncio.create_task(r._work(card()))
+        await asyncio.sleep(1.0)
+        assert await r.stop_and_wait("r-1", "test", quiet=quiet)
+        await asyncio.wait_for(task, 10)
+        assert not r.quiet_stops
+        return log["told"]
+
+    assert asyncio.run(run(True)) == []
+    assert asyncio.run(run(False)) == ["stopped"]
+
+
 def test_no_worker_starts_while_offline(monkeypatch):
     monkeypatch.setattr(runner, "online", lambda timeout=3: False)
 
