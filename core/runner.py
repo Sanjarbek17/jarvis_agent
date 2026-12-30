@@ -1150,6 +1150,7 @@ class Runner:
         self.hosts: dict[str, str] = {}                 # ref -> execution host ('mac', 'andijon', 'namangan')
         self.worker_info: dict[str, dict[str, str]] = {}  # ref -> {engine, model, model_label, account}
         self.stop_reasons: dict[str, str] = {}          # ref -> why its worker was stopped on purpose
+        self.quiet_stops: set[str] = set()              # refs stopped by Jarvis's own tool while answering Sanjar: no separate [UPDATE]
         self.limit_stops: dict[str, tuple[float, str]] = {}  # ref -> (until, "pause"|"gemini"): stopped at Claude's 80% (b9f896e7)
         self.in_main: dict[str, str] = {}               # project -> ref of the worker in its main checkout
         self.finished: dict[str, float] = {}            # ticket ref -> when it finished (monotonic)
@@ -1848,7 +1849,7 @@ class Runner:
         t = target.strip().lower()
         return [ref for ref, c in self.current.items() if ref.lower() == t or c.project.lower() == t]
 
-    def stop_project(self, target: str, reason: str = "Sanjar used /stop") -> bool:
+    def stop_project(self, target: str, reason: str = "Sanjar used /stop", quiet: bool = False) -> bool:
         """Stop workers on purpose (a project: all of its workers; a ticket ref: that one). Their tickets go off
         the queue (not "Failed")."""
         hit = False
@@ -1856,15 +1857,17 @@ class Runner:
             proc = self.procs.get(ref)
             if proc and proc.returncode is None:
                 self.stop_reasons[ref] = reason
+                if quiet:
+                    self.quiet_stops.add(ref)
                 proc.terminate()
                 hit = True
         return hit
 
-    async def stop_and_wait(self, target: str, reason: str, timeout: float = 30) -> list[Ticket]:
+    async def stop_and_wait(self, target: str, reason: str, timeout: float = 30, quiet: bool = False) -> list[Ticket]:
         """stop_project, then wait until those workers have wrapped up; returns the tickets they were on."""
         refs = self.targets(target)
         cards = [self.current[r] for r in refs if r in self.current]
-        if not self.stop_project(target, reason):
+        if not self.stop_project(target, reason, quiet):
             return []
         end = time.monotonic() + timeout
         escalate_at = time.monotonic() + STALL_KILL_GRACE
@@ -2449,6 +2452,8 @@ class Runner:
             if self.in_main.get(card.project) == card.ref:
                 self.in_main.pop(card.project, None)
             stopped = self.stop_reasons.pop(card.ref, None)
+            quiet_stop = card.ref in self.quiet_stops
+            self.quiet_stops.discard(card.ref)
             self.limit_stops.pop(card.ref, None)
             self.current.pop(card.ref, None)
             self.started.pop(card.ref, None)
@@ -2491,6 +2496,8 @@ class Runner:
                     await board.unqueue(card, f"stopped: {stopped}")
         if stopped is not None:
             log.info("%s stopped: %s", card.ref, stopped)
+            if quiet_stop:      # the tool result already tells the brain, and its reply is Sanjar's one answer
+                return
             await self.notify(card, "stopped", f"Stopped the worker ({stopped}). It's off the queue; "
                                                "queue it again to start over.", [])
             return

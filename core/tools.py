@@ -477,7 +477,7 @@ def make_server(source: str) -> MCPServer:
             if t.ref in hooks.runner.current:
                 if not stop:
                     return f"{t.ref} ({t.title}) is being worked on right now; stop it first with stop_worker."
-                await hooks.runner.stop_and_wait(t.ref, stop)
+                await hooks.runner.stop_and_wait(t.ref, stop, quiet=True)
                 t = await board.find_any(ticket_ref) or t
         return t
 
@@ -490,7 +490,7 @@ def make_server(source: str) -> MCPServer:
         if not hooks.runner.targets(project):
             busy = ", ".join(f"{c.project} ({ref})" for ref, c in hooks.runner.current.items()) or "none"
             return f"No worker is running for {project!r}. Running now: {busy}."
-        cards = await hooks.runner.stop_and_wait(project, reason or "Sanjar asked to stop it")
+        cards = await hooks.runner.stop_and_wait(project, reason or "Sanjar asked to stop it", quiet=True)
         if not cards:
             return f"The {project} worker had already finished."
         return ("Stopped " + ", ".join(f"{c.ref} [{c.project}] ({c.title})" for c in cards)
@@ -511,7 +511,7 @@ def make_server(source: str) -> MCPServer:
             return f"Unknown project {project!r}. Known: {', '.join(PROJECTS)}"
         why = f"{time.strftime('%Y-%m-%d')}: {reason or 'Sanjar stopped it'}"
         set_project_stopped(name, why)
-        stopped = await hooks.runner.stop_and_wait(name, f"the project is stopped ({why})") if hooks.runner.targets(name) else []
+        stopped = await hooks.runner.stop_and_wait(name, f"the project is stopped ({why})", quiet=True) if hooks.runner.targets(name) else []
         closed = await runner_mod.close_project_tickets(name, why)
         stopped_svcs = await remote.stop_project_services(name)
         if name == "Apartment Search":
