@@ -28,11 +28,12 @@ MAX_PER_TICKET = 4                    # after this many answers on one ticket, S
 PERMISSION = re.compile(
     r"\bmain\b|\bmaster\b|\bpay(ment|ments|ing)?\b|\bpurchas\w*|\bbuy\b|\bmoney\b"
     r"|\bbilling\b|\bpassword\b|\bpasscode\b|\b2fa\b|\bverification code\b|\bforce[- ]push\b|\birreversible\b"
-    r"|\bcan'?t be undone\b|\bdrop (the )?(table|database)\b|\bdelete (the |all |any )?(real |live |user |production )?(database|data|account|server)s?\b", re.I)
+    r"|\bcan'?t be undone\b|\bdrop (the )?(table|database)\b"
+    r"|\bdelete (the |all |any )?(real |live |user |production )?(database|data|account|server)s?\b", re.I)
 
 
 # deploys: the lead decides for projects in development (config.project_deploy_allowed); for projects with real
-# users (Theater, School, Obod Mahalla) they stay his unless he granted this ticket
+# users (config.REAL_USER_PROJECTS) they stay his unless he granted this ticket
 DEPLOY = re.compile(r"\bdeploy\w*|\bproduction\b|\bprod\b", re.I)
 
 

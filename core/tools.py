@@ -20,7 +20,7 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from . import board, cluster, coremem, employees, grants, localboard, macjobs, maclink, memory, origin, remote, tickettext, websearch
 from . import runner as runner_mod
-from .config import (TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
+from .config import (REAL_USER_NAMES, TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
 from .mac import MacWorker, run_quick
 
@@ -635,14 +635,13 @@ def make_server(source: str) -> MCPServer:
         """Take back a ticket's permission to push to main."""
         return _revoke_ticket(ticket_ref, grants.PUSH_MAIN, "push to main")
 
-    @server.tool()
-    async def allow_deploy(ticket_ref: str, sanjar_words: str) -> str:
-        """Let ONE ticket's worker deploy to production servers (only needed for projects with
-        real users: Theater, School, Obod Mahalla; projects in development deploy once tested, no grant). Only when Sanjar himself clearly says
-        so for that ticket, never on your own idea or a worker's request; repeat it back first
+    @server.tool(description=f"""Let ONE ticket's worker deploy to production servers (only needed for projects
+        with real users: {REAL_USER_NAMES}; projects in development deploy once tested, no grant). Only when Sanjar
+        himself clearly says so for that ticket, never on your own idea or a worker's request; repeat it back first
         ("deploy to production for <ticket>, sir?"). sanjar_words: his permission in his exact words,
         copied and never rephrased (it's the proof he agreed). Lasts until that
-        ticket is Done (7 days max). Queue or answer the ticket after this."""
+        ticket is Done (7 days max). Queue or answer the ticket after this.""")
+    async def allow_deploy(ticket_ref: str, sanjar_words: str) -> str:
         return await _grant_ticket(
             ticket_ref, grants.DEPLOY, "deploy to production", "deploying to production", sanjar_words
         )
