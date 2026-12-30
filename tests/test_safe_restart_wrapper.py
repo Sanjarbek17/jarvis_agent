@@ -183,3 +183,33 @@ def test_asks_the_node_agent_when_ssh_to_the_holder_fails(tmp_path):
         assert "could not schedule the restart on holdernode" in r.stderr
     finally:
         _stop(unit)
+
+
+def test_wrong_node_name_still_reaches_the_holder(tmp_path):
+    """JARVIS_NODE_NAME=satira on namangan: only namangan restarted and it was reported as satira (1064f390)."""
+    root = _fake_root(tmp_path, (
+        "import os, time, pathlib\n"
+        "log = pathlib.Path(__file__).resolve().parent.parent / 'var/logs/restart.log'\n"
+        "log.open('a').write('scheduled safe restart on ' + os.environ['JARVIS_NODE_NAME'] + '\\n')\n"
+        "time.sleep(20)\n"))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "curl").write_text("#!/bin/sh\necho '{\"node\":\"standby\",\"active_holder\":\"holdernode\"}'\n")
+    (bin_dir / "ssh").write_text(f"#!/bin/sh\necho \"$@\" > {tmp_path}/ssh_args\n")
+    (bin_dir / "systemctl").write_text(
+        "#!/bin/sh\n"
+        "case \"$*\" in *is-active*jarvis.service*) echo inactive;; *) exec /usr/bin/systemctl \"$@\";; esac\n")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    unit = f"jarvis-wrapper-test-{uuid.uuid4().hex[:8]}.service"
+    env = dict(os.environ, JARVIS_RESTART_UNIT=unit, PATH=f"{bin_dir}:{os.environ['PATH']}", JARVIS_NODE_NAME="holdernode")
+    env.pop("JARVIS_NO_FORWARD", None)
+    try:
+        r = subprocess.run(["sh", str(root / "scripts" / SCRIPT.name), "manual", "0"],
+                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        assert "this machine is standby, not holdernode" in r.stderr
+        assert "scheduled safe restart on standby" in (root / "var/logs/restart.log").read_text()
+        assert "JARVIS_NODE_NAME=holdernode" in (tmp_path / "ssh_args").read_text()
+    finally:
+        _stop(unit)
