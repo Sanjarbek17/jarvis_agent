@@ -25,6 +25,32 @@ def _restore_projects(saved):
     config._projects["mtime"] = 0.0
 
 
+def test_going_live_rule_dev_vs_real_users(tmp_path, monkeypatch):
+    """Ticket 08da2487: in-development projects deploy once tested; Theater/School/Obod Mahalla need Sanjar per ticket."""
+    monkeypatch.setattr(grants, "GRANTS", tmp_path / "grants.json")
+    # no real_users flag in this node's projects.json: the code's own list still protects them
+    saved = _use_temp_projects(monkeypatch, tmp_path, {n: {"about": n, "folders": []} for n in
+                               ("Jarvis App", "Game", "Portfolio", "Theater", "School", "Obod Mahalla")})
+    try:
+        for n in ("Jarvis App", "Game", "Portfolio"):
+            assert config.project_deploy_allowed(n) is True
+        for n in ("Theater", "School", "Obod Mahalla"):
+            assert config.project_deploy_allowed(n) is False
+            t = Ticket(page_id="local:x", ref="rx1", project=n, title="Release", status="", jarvis="", note="", sprint="", url="")
+            assert "deploy to production servers" in next(l for l in runner._worker_prompt(t, runner.SHOTS).splitlines() if l.startswith("Never:"))
+            card = NS(project=n, ref="rx1")
+            assert autoanswer.is_permission("May I deploy to production?", card) is True
+        card = NS(project="Portfolio", ref="rx2")
+        assert autoanswer.is_permission("May I deploy to production?", card) is False
+        assert autoanswer.is_permission("Can I pay for the plan?", card) is True
+        assert autoanswer.is_permission("Can I delete the data?", card) is True
+        # a ticket grant still opens a real-users project
+        grants.allow("rx1", grants.DEPLOY, "deploy it")
+        assert autoanswer.is_permission("deploy?", NS(project="Theater", ref="rx1")) is False
+    finally:
+        _restore_projects(saved)
+
+
 def test_never_do_variants():
     base = config.never_do()
     assert base == config.NEVER_DO
@@ -36,35 +62,35 @@ def test_never_do_variants():
     assert "push to main/master" not in main_only
     assert "deploy to production servers" in main_only
 
-    theater_deploy = config.never_do(deploy=True, project="Theater")
+    theater_deploy = config.never_do(deploy=True, project="Portfolio")
     assert "deploy to production servers" not in theater_deploy.splitlines()[0]
     assert "push to main/master" in theater_deploy.splitlines()[0]
-    assert "workers on Theater to deploy its releases to production servers" in theater_deploy
+    assert "workers on Portfolio to deploy its releases to production servers" in theater_deploy
 
     ticket_deploy = config.never_do(deploy=True)
     assert "deploy to production servers" not in ticket_deploy.splitlines()[0]
     assert "THIS ticket to deploy to production servers" in ticket_deploy
 
-    both = config.never_do(push_main=True, deploy=True, project="Theater")
+    both = config.never_do(push_main=True, deploy=True, project="Portfolio")
     assert "push to main/master" not in both.splitlines()[0]
     assert "deploy to production servers" not in both.splitlines()[0]
     assert "push / merge to main" in both
-    assert "workers on Theater to deploy its releases" in both
+    assert "workers on Portfolio to deploy its releases" in both
 
 
 def test_project_deploy_allowed_and_projects_text(tmp_path, monkeypatch):
     saved = _use_temp_projects(monkeypatch, tmp_path, {
-        "Theater": {"about": "hall monitoring", "folders": ["backend/madaniyat_backend"], "host": "namangan", "deploy_allowed": True},
+        "Portfolio": {"about": "site", "folders": ["backend/madaniyat_backend"], "host": "namangan"},
         "School": {"about": "school backend", "folders": ["backend/school_backend"], "host": "namangan"},
     })
     try:
-        assert config.project_deploy_allowed("Theater") is True
+        assert config.project_deploy_allowed("Portfolio") is True
         assert config.project_deploy_allowed("School") is False
         assert config.project_deploy_allowed("Unknown") is False
 
         lines = config.projects_text().splitlines()
-        assert lines[0].startswith("- Theater [namangan, deploy allowed]:")
-        assert lines[1].startswith("- School [namangan]:")
+        assert lines[0].startswith("- Portfolio [namangan, deploy allowed]:")
+        assert lines[1].startswith("- School [namangan, real users: deploy needs Sanjar]:")
     finally:
         _restore_projects(saved)
 
@@ -72,14 +98,14 @@ def test_project_deploy_allowed_and_projects_text(tmp_path, monkeypatch):
 def test_worker_prompt_respects_project_and_ticket_deploy_grants(tmp_path, monkeypatch):
     monkeypatch.setattr(grants, "GRANTS", tmp_path / "grants.json")
     saved = _use_temp_projects(monkeypatch, tmp_path, {
-        "Theater": {"about": "hall", "folders": [], "deploy_allowed": True},
+        "Portfolio": {"about": "site", "folders": []},
         "School": {"about": "school", "folders": []},
     })
     try:
-        theater_t = Ticket(page_id="local:1", ref="th1", project="Theater", title="Release", status="", jarvis="", note="", sprint="", url="")
+        theater_t = Ticket(page_id="local:1", ref="th1", project="Portfolio", title="Release", status="", jarvis="", note="", sprint="", url="")
         theater_prompt = runner._worker_prompt(theater_t, runner.SHOTS)
-        assert "deploy to production servers" not in theater_prompt.splitlines()[2]
-        assert "workers on Theater to deploy its releases to production servers" in theater_prompt
+        assert "deploy to production servers" not in next(l for l in theater_prompt.splitlines() if l.startswith("Never:"))
+        assert "workers on Portfolio to deploy its releases to production servers" in theater_prompt
 
         school_t = Ticket(page_id="local:2", ref="sc1", project="School", title="Fix", status="", jarvis="", note="", sprint="", url="")
         school_prompt = runner._worker_prompt(school_t, runner.SHOTS)
@@ -128,7 +154,7 @@ def test_allow_and_revoke_deploy_tools(tmp_path, monkeypatch):
 def test_autoanswer_prompt_allows_deploy_only_when_permitted(tmp_path, monkeypatch):
     monkeypatch.setattr(grants, "GRANTS", tmp_path / "grants.json")
     saved = _use_temp_projects(monkeypatch, tmp_path, {
-        "Theater": {"about": "hall", "folders": [], "deploy_allowed": True},
+        "Portfolio": {"about": "site", "folders": []},
         "School": {"about": "school", "folders": []},
     })
     prompts = []
@@ -147,10 +173,10 @@ def test_autoanswer_prompt_allows_deploy_only_when_permitted(tmp_path, monkeypat
         monkeypatch.setattr(autoanswer.memory, "recall_text", AsyncMock(return_value=""))
         monkeypatch.setattr(autoanswer.asyncio, "create_subprocess_exec", fake_exec)
 
-        asyncio.run(autoanswer.answer(NS(project="Theater", ref="t1", title="Release", url="u"), "Can I deploy?", "..."))
+        asyncio.run(autoanswer.answer(NS(project="Portfolio", ref="t1", title="Release", url="u"), "Can I deploy?", "..."))
         school = asyncio.run(autoanswer.answer(NS(project="School", ref="s1", title="Fix", url="u"), "Can I deploy?", "..."))
 
-        assert "deploying releases for this project is allowed by Sanjar" in prompts[0]
+        assert "deploying tested releases for this project is allowed" in prompts[0]
         # not allowed: never answered for him (ticket 5e6b4fcc); no engine run, the lead asks him in its own words
         assert len(prompts) == 1 and school["needs_sanjar"] and not school["answer"]
     finally:

@@ -70,5 +70,7 @@ plan. Every path from an employee to Sanjar, and what it does now:
   queued ticket (no employee, so it is assigned by who fits) on the same board (`runner._file_handoffs`) and strips the lines from the report.
 - **Decisions passed down**: an employee's prompt gets what long-term memory holds about the ticket
   ("what Sanjar and the lead already agreed", `autoanswer.decisions_for`).
-Permissions stay Sanjar's: pushes to main, production deploys, payments, passwords and anything irreversible need his
-explicit yes, asked by the lead.
+Permissions stay Sanjar's: pushes to main, deploys of projects with real users (Theater, School, Obod Mahalla),
+payments, passwords, deleting real data and anything irreversible need his explicit yes, asked by the lead. Deploys of
+projects still in development are the lead's call (`config.project_deploy_allowed`): once tested they go live and the lead
+then tells Sanjar. Employees take deploy questions to the lead, never to Sanjar.

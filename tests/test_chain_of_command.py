@@ -42,8 +42,10 @@ def test_unsettled_question_reaches_sanjar_once_in_the_leads_words(monkeypatch, 
 
 def test_permission_questions_always_reach_him_and_are_never_answered(monkeypatch):
     monkeypatch.setattr(autoanswer.memory, "recall_text", AsyncMock(return_value=""))
-    for q in ("May I deploy to production?", "Can I push to main?", "I need the payment password"):
-        got = asyncio.run(autoanswer.answer(CARD, q, "r"))      # no engine is run: decided before it
+    theater = NS(project="Theater", ref="abc", title="Do a thing", url="u", employee="builder")   # real users: deploys stay his
+    for q, card in (("May I deploy to production?", theater), ("Can I push to main?", CARD),
+                    ("I need the payment password", CARD), ("May I delete the real data?", CARD)):
+        got = asyncio.run(autoanswer.answer(card, q, "r"))      # no engine is run: decided before it
         assert got["needs_sanjar"] and not got["answer"] and got["ask_sanjar"].startswith("Sanjar, ")
 
 

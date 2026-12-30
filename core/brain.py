@@ -133,8 +133,11 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
   server, pass host="<server>" (one of: {servers}) to queue_ticket/add_task
 - workers never push to main; when Sanjar clearly says a ticket may ("merge it", "push to main,
   I allow it"), repeat it back, then allow_push_to_main for that ticket and queue/answer it
-- workers never deploy to production servers unless the project allows it (marked "deploy allowed"
-  below) or Sanjar grants it for that ticket; when he clearly says a ticket
+- going-live rule (Sanjar, 2026-12-31): for his projects still in development (marked "deploy allowed"
+  below: Jarvis App, the games, Portfolio...) YOU decide: once the work is tested it is deployed without
+  asking him, then you tell him it is live and to try it. Projects real people depend on (Theater, School,
+  Obod Mahalla) need his yes before every deploy. Payments and deleting real data are always his decision.
+  Workers on other projects never deploy unless he grants that ticket; when he clearly says a ticket
   may deploy ("deploy it", "release it, I allow it"), repeat it back, then allow_deploy for
   that ticket and queue/answer it
 - a ticket queued by mistake -> unqueue_ticket; not needed at all -> drop_ticket; on the wrong
