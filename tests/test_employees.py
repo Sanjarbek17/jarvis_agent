@@ -126,6 +126,22 @@ def test_employees_endpoint(sign_in, monkeypatch):
     assert d["busy"] == 1 and {e["id"]: e["state"] for e in d["employees"]}["tester"] == "busy"
 
 
+def test_employee_detail_endpoint(sign_in):
+    from starlette.testclient import TestClient
+    from core import appserver
+    sign_in("k")
+    c = TestClient(appserver.app)
+    h = {"Authorization": "Bearer k"}
+    r = c.get("/api/employees/builder", headers=h)
+    assert r.status_code == 200
+    d = r.json()
+    assert d["id"] == "builder" and d["name"] and d["job"] and d["rules"]
+    assert "note" in d["skills"] and "own" in d["skills"]
+    assert "general" in d["memory"] and isinstance(d["memory"]["projects"], list)
+    assert c.get("/api/employees/nobody", headers=h).status_code == 404
+    assert c.get("/api/employees/builder").status_code == 401
+
+
 def test_board_edit_queue_hands_idle_ticket_to_jarvis(fresh, monkeypatch, capsys):
     import sys
     sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
