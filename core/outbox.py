@@ -154,7 +154,7 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
          delete_key: str = "", document: bool = False, whoami: bool = False, accept_login: bytes = b"",
          wait: float = 120, app: bool = False, chat: str = "", announce: dict | None = None,
          spambot: bool = False, to: int | str = 0, project: str = "", kind: str = "",
-         flat: dict | None = None, ticket: str = "", files: list[str | Path] | tuple[str | Path, ...] = ()) -> dict:
+         flat: dict | None = None, ticket: str = "", text_to: str = "", files: list[str | Path] | tuple[str | Path, ...] = ()) -> dict:
     """Queue a message for Jarvis to send to Sanjar (or another recipient) and wait for the result.
     to: recipient (user ID, chat ID, or username); defaults to 0 (sends to Sanjar/owner_id).
     key: name this message; a later message with the same key replaces it (old one deleted).
@@ -166,6 +166,8 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
     project/kind: optional project and job kind (e.g. "backup", "backup_alert"); stopped projects are suppressed.
     flat: optional flat metadata dict (key, link, place) for client media reply tracking.
     files: optional sequence of file paths to send together as one grouped album.
+    text_to: a person's name or @username: Jarvis finds them in its own contacts/chats and sends `text` from its own
+    account like the send_text tool (the answer comes back as "reply"; several matches = nothing sent, ticket 4261babc).
     Returns {"ok": bool, ...}."""
     file_list = [str(Path(f).resolve()) for f in (files or ()) if f]
     resolved_file = str(Path(file).resolve()) if file else ""
@@ -175,6 +177,8 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
             "key": key, "delete_key": delete_key, "document": document, "whoami": whoami,
             "accept_login": base64.b64encode(accept_login).decode(), "app": app, "chat": chat,
             "announce": announce, "spambot": spambot, "to": to}
+    if text_to:
+        note["text_to"] = text_to
     if file_list:
         note["files"] = file_list
     if project:
@@ -292,7 +296,7 @@ def accept_relayed(body: dict) -> dict:
     return {"ok": True, "name": drop(note)}
 
 
-async def run(tg, owner_id: int, on_file=None) -> None:
+async def run(tg, owner_id: int, on_file=None, on_text=None) -> None:
     """Inside Jarvis: send whatever scripts queued, to Sanjar or the given recipient. on_file(path, caption, chat): also
     called for files marked `app`; its failure doesn't fail the send."""
     OUTBOX.mkdir(parents=True, exist_ok=True)
@@ -316,6 +320,10 @@ async def run(tg, owner_id: int, on_file=None) -> None:
                     continue
                 if note.get("text") and upwork_bot.token() and upwork_bot.is_continuation(note):
                     result["message_id"] = await upwork_bot.send_more(note["text"])
+                    f.with_suffix(".done").write_text(json.dumps(result)); f.unlink(missing_ok=True)
+                    continue
+                if note.get("text_to") and on_text:      # ticket 4261babc: text a named person from Jarvis's account
+                    result = {"ok": True, "reply": await on_text(note["text_to"], note.get("text") or "")}
                     f.with_suffix(".done").write_text(json.dumps(result)); f.unlink(missing_ok=True)
                     continue
                 if note.get("accept_login"):
