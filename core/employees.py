@@ -177,8 +177,11 @@ def split_handoffs(result: str) -> tuple[str, list[str]]:
     return "\n".join(keep).strip(), items
 
 
+_TICKET_STATE = r"(\b[0-9a-f]{8}\b|\b(fails?|failed|stopped|re-?queue\w*|re-?run\w*|re-?running)\b)"
 _NOISE = (
-    re.compile(r"^(if|when|in case|should|once|unless)\b", re.I),                       # a conditional note, not work
+    # a conditional note about a ticket's state (a ticket ref or fail/stopped/re-queue/re-run in the same line), not work;
+    # "If the DB is down, /health returns 500: fix it" has none of these and is real work
+    re.compile(rf"^(?=(if|when|in case|should|once|unless)\b)(?=.*{_TICKET_STATE})", re.I),
     re.compile(r"^(none|nothing|n/?a|no (handoff|follow-?up)s?\b)", re.I),
     re.compile(r"\b(the )?lead (should|needs? to|must|has to|will|can)\b.*\b(re-?queue|re-?run|restart|check|watch|"
                r"look|confirm|verify|update|set|mark|stop|start)", re.I),                 # a board action only the lead has
@@ -200,14 +203,24 @@ def _words(text: str) -> set[str]:
     return {w for w in _WORD.findall((text or "").lower()) if w not in _FILLER}
 
 
-def repeats(item: str, titles: list[str], floor: float = 0.6) -> bool:
-    """True when the item says (nearly) what an existing ticket title already says."""
+def repeats(item: str, titles: list[str], floor: float = 0.6) -> str:
+    """The existing title that already says (nearly) what the item says: 3+ shared words and at least `floor` of the
+    item's own words ("" when none)."""
     a = _words(item)
     for t in titles:
-        b = _words(t)
-        if a and b and len(a & b) / min(len(a), len(b)) >= floor and len(a & b) >= 3:
-            return True
-    return False
+        if a and len(a & (b := _words(t))) >= 3 and len(a & b) / len(a) >= floor:
+            return t
+    return ""
+
+
+def unfiled_reason(item: str, titles: list[str]) -> str:
+    """Why a handoff must not become a ticket ("" = file it): a note that is not work, or one an open ticket already
+    says. `titles` are the open tickets and the current card's title. The one place that decides what a handoff is."""
+    if is_noise_handoff(item):
+        return "a note, not work"
+    if t := repeats(item, titles):
+        return f"repeats the ticket \"{t[:80]}\""
+    return ""
 
 
 # ---- the prompt ---------------------------------------------------------------------------------------------------

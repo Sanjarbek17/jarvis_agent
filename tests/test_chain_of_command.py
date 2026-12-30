@@ -127,7 +127,6 @@ def test_a_rerun_does_not_file_the_same_handoff_twice(monkeypatch, tmp_path):
 
 
 REAL_NOISE = [
-    "Run ticket `4dc94a37` first, then file a new Tester retest after it is merged into `dev`",
     "If 4dc94a37 fails or is stopped, it needs re-running before `cb2edad0` can start.",
     "if `4dc94a37` ends failed or stopped, the lead should re-queue it",
     "If `4dc94a37` ends failed or stopped, the lead should re-queue it so `cb2edad0` can start. The lead should also check `4dc94a37`'s status again after it finishes.",
@@ -140,7 +139,7 @@ def test_conditional_and_lead_notes_from_real_reports_are_not_tickets(monkeypatc
     monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[]))
     add = AsyncMock(return_value=NS(ref="new1"))
     monkeypatch.setattr(runner.board, "add_ticket", add)
-    asyncio.run(r._file_handoffs(CARD, REAL_NOISE[1:]))
+    asyncio.run(r._file_handoffs(CARD, REAL_NOISE))
     assert add.call_count == 0
 
 
@@ -148,7 +147,7 @@ def test_a_handoff_repeating_an_existing_ticket_is_not_filed(monkeypatch, tmp_pa
     r = _runner(monkeypatch, tmp_path)
     monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
     monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[
-        NS(title="Tester: retest the Spark crash movements after ticket 4dc94a37 is merged into dev")]))
+        NS(title="Tester: retest the Spark crash movements after ticket 4dc94a37 is merged into dev", status="To do", jarvis="Queued")]))
     add = AsyncMock(return_value=NS(ref="new1"))
     monkeypatch.setattr(runner.board, "add_ticket", add)
     asyncio.run(r._file_handoffs(CARD, ["File a Tester retest of the Spark crash movements after 4dc94a37 is merged into dev"]))
@@ -163,3 +162,31 @@ def test_a_genuine_follow_up_is_still_filed(monkeypatch, tmp_path):
     monkeypatch.setattr(runner.board, "add_ticket", add)
     asyncio.run(r._file_handoffs(CARD, ["Fix the null crash in api/health.py when the DB is down: it returns 500 instead of 503."]))
     assert add.call_count == 1
+
+
+def test_a_conditional_bug_report_is_still_filed(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[]))
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    asyncio.run(r._file_handoffs(CARD, ["If the DB is down, /health returns 500 instead of 503: fix it.",
+                                        "When the cache expires the API returns stale data; fix the TTL in api/cache.py"]))
+    assert add.call_count == 2
+
+
+def test_a_done_ticket_does_not_hide_a_new_bug(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[
+        NS(title="Fix the Spark crash movements retest", status="Done", jarvis="Done")]))
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    asyncio.run(r._file_handoffs(CARD, ["Fix the Spark crash movements retest again"]))
+    assert add.call_count == 1
+
+
+def test_a_short_item_is_not_swallowed_by_a_long_title():
+    # a long item that merely contains a short title's words is new work (the old min() divisor matched it)
+    assert not employees.repeats("Rewrite the spark crash movements exporter with caching and new pagination", ["Spark crash movements"])
+    assert employees.repeats("Retest spark crash movements", ["Tester: retest spark crash movements after merge"])

@@ -2712,15 +2712,12 @@ class Runner:
         filed = json.loads(HANDOFFS_FILED.read_text()) if HANDOFFS_FILED.exists() else {}
         titles = [card.title]
         try:
-            titles += [t.title for t in await board.all_tickets(card.project)]
+            titles += [t.title for t in await board.all_tickets(card.project) if not board.finished(t)]   # Done ones don't count
         except Exception as e:
             log.warning("%s: couldn't read the board to compare handoffs: %r", card.ref, e)
         for item in items[:5]:
-            if employees.is_noise_handoff(item):     # a conditional note / status remark / lead's board action: no ticket
-                log.info("%s: handoff not filed (a note, not work): %s", card.ref, item[:80])
-                continue
-            if employees.repeats(item, titles):      # an existing or just-finished ticket already says it
-                log.info("%s: handoff not filed (repeats a ticket): %s", card.ref, item[:80])
+            if why := employees.unfiled_reason(item, titles):    # a note, not work, or an open ticket already says it
+                log.info("%s: handoff not filed (%s): %s", card.ref, why, item[:80])
                 continue
             if item in filed.get(card.ref, []):      # the lead re-queued the ticket and it reran: don't file it twice
                 continue
