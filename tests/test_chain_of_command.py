@@ -124,3 +124,42 @@ def test_a_rerun_does_not_file_the_same_handoff_twice(monkeypatch, tmp_path):
     asyncio.run(r._file_handoffs(CARD, ["Need /health."]))
     asyncio.run(r._file_handoffs(CARD, ["Need /health."]))
     assert add.call_count == 1
+
+
+REAL_NOISE = [
+    "Run ticket `4dc94a37` first, then file a new Tester retest after it is merged into `dev`",
+    "If 4dc94a37 fails or is stopped, it needs re-running before `cb2edad0` can start.",
+    "if `4dc94a37` ends failed or stopped, the lead should re-queue it",
+    "If `4dc94a37` ends failed or stopped, the lead should re-queue it so `cb2edad0` can start. The lead should also check `4dc94a37`'s status again after it finishes.",
+]
+
+
+def test_conditional_and_lead_notes_from_real_reports_are_not_tickets(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[]))
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    asyncio.run(r._file_handoffs(CARD, REAL_NOISE[1:]))
+    assert add.call_count == 0
+
+
+def test_a_handoff_repeating_an_existing_ticket_is_not_filed(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[
+        NS(title="Tester: retest the Spark crash movements after ticket 4dc94a37 is merged into dev")]))
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    asyncio.run(r._file_handoffs(CARD, ["File a Tester retest of the Spark crash movements after 4dc94a37 is merged into dev"]))
+    assert add.call_count == 0
+
+
+def test_a_genuine_follow_up_is_still_filed(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[NS(title="Tester: retest the Spark crash")]))
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    asyncio.run(r._file_handoffs(CARD, ["Fix the null crash in api/health.py when the DB is down: it returns 500 instead of 503."]))
+    assert add.call_count == 1

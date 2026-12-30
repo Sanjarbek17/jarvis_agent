@@ -153,6 +153,9 @@ CHAIN OF COMMAND (Sanjar's rule): you report ONLY to Jarvis, the lead. Only the 
 - Work the ticket needs that lies outside your part (another employee's files, another project, a missing tool, a
   follow-up) is never dropped silently and never bounced to Sanjar. Put one line per item anywhere in your final
   message: `HANDOFF: <what is needed and why>`. The lead files it as a ticket and assigns it.
+  Every HANDOFF line becomes a real ticket, so use it ONLY for concrete work someone must do (a bug to fix, a file to
+  change). Never for a "if X fails, ..." note, a status remark, a reminder that the lead re-queues or checks
+  something, or work an existing ticket already covers: say those in your summary as plain text.
 - Permissions stay Sanjar's own: push to main, deploys of projects with real users ({REAL_USER_NAMES}),
   payments, passwords, deleting real data, anything that can't be undone. Deploying a tested project still in
   development is the lead's call, not his: ask the lead, never Sanjar.
@@ -172,6 +175,39 @@ def split_handoffs(result: str) -> tuple[str, list[str]]:
         else:
             keep.append(line)
     return "\n".join(keep).strip(), items
+
+
+_NOISE = (
+    re.compile(r"^(if|when|in case|should|once|unless)\b", re.I),                       # a conditional note, not work
+    re.compile(r"^(none|nothing|n/?a|no (handoff|follow-?up)s?\b)", re.I),
+    re.compile(r"\b(the )?lead (should|needs? to|must|has to|will|can)\b.*\b(re-?queue|re-?run|restart|check|watch|"
+               r"look|confirm|verify|update|set|mark|stop|start)", re.I),                 # a board action only the lead has
+    re.compile(r"\b(re-?queue|re-?run)\b.*\b(if|when)\b|\b(if|when)\b.*\b(fails?|failed|stopped|crash\w*|ends?)\b"
+               r".*\b(re-?queue|re-?run|re-?start)", re.I),
+)
+_WORD = re.compile(r"[a-z0-9]{3,}")
+_FILLER = {"the", "and", "for", "that", "this", "with", "then", "after", "before", "can", "start", "ticket", "needs", "need"}
+
+
+def is_noise_handoff(item: str) -> bool:
+    """A HANDOFF line that is a conditional note, a status remark or a board action for the lead: not work to file
+    (ticket 8e5f6bde). Real work ("Fix the crash in X") passes."""
+    t = (item or "").strip().strip("`*_ ")
+    return not t or any(r.search(t) for r in _NOISE)
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in _WORD.findall((text or "").lower()) if w not in _FILLER}
+
+
+def repeats(item: str, titles: list[str], floor: float = 0.6) -> bool:
+    """True when the item says (nearly) what an existing ticket title already says."""
+    a = _words(item)
+    for t in titles:
+        b = _words(t)
+        if a and b and len(a & b) / min(len(a), len(b)) >= floor and len(a & b) >= 3:
+            return True
+    return False
 
 
 # ---- the prompt ---------------------------------------------------------------------------------------------------
