@@ -390,6 +390,7 @@ def project_dirs(project: str, folder: str = "") -> list[Path]:
 
 # real people depend on these: Sanjar is asked before every deploy, even if a node's projects.json lacks the flag
 REAL_USER_PROJECTS = frozenset({"Theater", "School", "Obod Mahalla"})
+REAL_USER_NAMES = ", ".join(sorted(REAL_USER_PROJECTS))   # for prompts and tool descriptions
 
 
 def project_has_real_users(project: str) -> bool:
@@ -399,7 +400,7 @@ def project_has_real_users(project: str) -> bool:
 
 def project_deploy_allowed(project: str) -> bool:
     """Going-live rule (Sanjar, 2026-12-31): projects still in development may deploy once tested, the lead decides;
-    a project marked "real_users": true in projects.json (Theater, School, Obod Mahalla) never does without his yes
+    a project in REAL_USER_PROJECTS (or marked "real_users": true in projects.json) never does without his yes
     for the ticket. An explicit "deploy_allowed" overrides either way. Unknown projects: no."""
     reload_projects()
     cfg = PROJECTS.get(project)

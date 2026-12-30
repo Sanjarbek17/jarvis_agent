@@ -30,6 +30,7 @@ from .config import (TOOLS_KEY, VAR,
     JARVIS_ENGINE,
     NODE_NAME,
     TOOLS_PORT,
+    REAL_USER_NAMES,
     projects_text,
     projects_version,
     remote_hosts,
@@ -135,8 +136,7 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
   I allow it"), repeat it back, then allow_push_to_main for that ticket and queue/answer it
 - going-live rule (Sanjar, 2026-12-31): for his projects still in development (marked "deploy allowed"
   below: Jarvis App, the games, Portfolio...) YOU decide: once the work is tested it is deployed without
-  asking him, then you tell him it is live and to try it. Projects real people depend on (Theater, School,
-  Obod Mahalla) need his yes before every deploy. Payments and deleting real data are always his decision.
+  asking him, then you tell him it is live and to try it. Projects real people depend on ({REAL_USER_NAMES}) need his yes before every deploy. Payments and deleting real data are always his decision.
   Workers on other projects never deploy unless he grants that ticket; when he clearly says a ticket
   may deploy ("deploy it", "release it, I allow it"), repeat it back, then allow_deploy for
   that ticket and queue/answer it
