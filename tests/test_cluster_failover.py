@@ -667,8 +667,8 @@ def test_startup_online_message_never_alerts_on_standby_even_with_recovered_from
     })
     assert cluster.startup_online_message("madaniyat", "satira", recovered_from="satira") is None
     assert cluster.startup_online_message("madaniyat", "satira", recovered_from="") is None
-    assert "back online on Satira" in (cluster.startup_online_message("satira", "satira", recovered_from="madaniyat") or "")
-    assert "Jarvis is online" in (cluster.startup_online_message("satira", "satira", recovered_from="") or "")
+    assert "back on Satira" in (cluster.startup_online_message("satira", "satira", recovered_from="madaniyat") or "")
+    assert "Jarvis restarted on" in (cluster.startup_online_message("satira", "satira", recovered_from="") or "")
 
 
 def test_node_agent_follow_dev_pulls_clean_checkout(tmp_path, monkeypatch):
@@ -732,12 +732,12 @@ def test_online_message_says_why_it_restarted(tmp_path):
     assert reason == "loading new code (abc12345)" and not f.exists()
     msg = cluster.startup_online_message(cluster.primary_node(), cluster.primary_node(), restart_reason=reason)
     node = cluster.primary_node().capitalize()
-    assert f"Restarted on {node}. The reason is unknown" in msg and "restart_namangan" not in msg
+    assert f"Jarvis restarted on {node}. Reason unknown" in msg and "restart_namangan" not in msg
     assert "but no new commit" not in msg
     changes = ["Workers page: split view"]
     msg = cluster.startup_online_message(cluster.primary_node(), cluster.primary_node(), restart_reason=reason,
                                          changes=changes)
-    assert f"Restarted on {node} to load: Workers page: split view." in msg and "abc12345" not in msg
+    assert f"Jarvis restarted on {node}. New: Workers page: split view." in msg and "abc12345" not in msg
     assert "crash" in cluster.startup_online_message(cluster.primary_node(), cluster.primary_node())
     assert "internet was lost" in cluster.startup_online_message(
         cluster.primary_node(), cluster.primary_node(), restart_reason="the internet was lost")
