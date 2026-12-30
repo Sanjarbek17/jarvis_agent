@@ -504,6 +504,26 @@ async def call_contact(query: str, message: str) -> str:
     return f"Calling {name} now; Sanjar gets the transcript in Telegram afterwards."
 
 
+async def send_text(query: str, text: str) -> str:
+    """The send_text tool: find who I mean and send them a text from Jarvis's own account."""
+    if not text.strip():
+        return "Nothing to send: the text is empty."
+    sure, maybe = await find_people(query)
+    if len(sure) != 1:
+        found = sure or maybe
+        if not found:
+            return (f"No contact or chat matches {query!r}. Ask Sanjar for the name as saved, or an "
+                    "@username; nothing was sent.")
+        names = "".join(f"\n- {contacts.name_of(u)}" + (f" (@{u.username})" if getattr(u, "username", "") else "")
+                        + f", id {u.id}" for u in found[:10])
+        return f"Not sure who {query!r} is ({len(found)} {'matches' if sure else 'maybe'}); nothing sent. Ask Sanjar:{names}"
+    person = sure[0]
+    name = contacts.name_of(person)
+    sent = await tg.send_message(person, text)
+    log.info("text sent to %s (id %s) from Jarvis's account, message id %s", name, person.id, sent.id)
+    return f"Sent to {name} (id {person.id}) from Jarvis's own account, message id {sent.id}."
+
+
 async def call_someone(user_id: int, name: str, message: str):
     if call:
         waiting_calls.append((user_id, name, message))
@@ -1416,6 +1436,7 @@ async def main():
     tools.hooks.hang_up = hang_up
     tools.hooks.call_contact = call_contact
     tools.hooks.block_contact = block_contact
+    tools.hooks.send_text = send_text
     tools.hooks.unblock_contact = unblock_contact
     tools.hooks.worker_progress = runner.progress
     runner.message = lambda text: relay(tgfmt.plain(text))   # e.g. the stuck list: Jarvis decides, not me
