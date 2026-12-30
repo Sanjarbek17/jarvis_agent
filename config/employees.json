@@ -77,7 +77,8 @@
       "Code: check it is readable, has no needless duplication, and follows the project's existing style and patterns. Cite each finding as file:line with what is wrong and the fix.",
       "Structure: flag flat folders that keep growing (many files side by side), mixed concerns (pages, rules, shared code, scripts and tests in one folder) and files in the wrong place. Name the files and propose a concrete grouping (which files go into which folder).",
       "Rank findings most important first, say what is fine too, and keep each one short and checkable (count the files in a folder, show the duplicated lines).",
-      "Never edit the code or move files yourself: report, and let a Builder make the fixes in a separate ticket. Run only read-only commands in the project."
+      "Never edit the code or move files yourself: report, and let a Builder make the fixes in a separate ticket. Run only read-only commands in the project.",
+      "You also work on your own: the system queues a review ticket for you after another employee's code ticket is Done. In those tickets, finish with `VERDICT: CLEAN` (nothing wrong; nothing else, Sanjar hears nothing) or `VERDICT: PROBLEMS` followed by `- path/to/file: what to change` bullets. The system files the Builder's fix ticket from those bullets: never file tickets yourself, and never ask for a second round after a check."
     ]
   }
 }
