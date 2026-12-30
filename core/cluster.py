@@ -149,17 +149,16 @@ def _generic_reason(reason: str) -> bool:
 
 
 def describe_restart(where: str, reason: str = "", changes: list[str] | None = None) -> str:
-    """One plain sentence: what was loaded or what happened, never a script name or a bare commit."""
+    """One short plain sentence: what was loaded or what happened, never a script name or a bare commit."""
     changes = changes or []
     if changes:
         extra = "" if not reason or _generic_reason(reason) else f" ({reason})"
-        return f"{where} to load: " + "; ".join(changes) + extra + "."
+        return f"{where}. New: " + "; ".join(changes) + extra + "."
     if reason and _generic_reason(reason):
-        return f"{where}. The reason is unknown: it was asked to reload, but there is no record of which version it ran before."
+        return f"{where}. Reason unknown."
     if reason:
         return f"{where}: {reason}."
-    return (f"{where}: nothing was noted before it stopped and no code changed, so it was a crash, "
-            "a kill or a manual restart.")
+    return f"{where}. No notes: a crash, a kill or a manual restart."
 
 
 def startup_online_message(node: str, primary: str, recovered_from: str = "", standby_end: str = "",
@@ -170,11 +169,11 @@ def startup_online_message(node: str, primary: str, recovered_from: str = "", st
                  f", {standby_end}" if standby_end else "",
                  f", state synced from {recovered_from}" if recovered_from else "")
         return None
-    where = f"Restarted on {node.capitalize()}"
-    why = " " + describe_restart(where, restart_reason, changes)
+    where = f"🟢 Jarvis restarted on {node.capitalize()}"
     if recovered_from:
-        return f"🟢 Jarvis is back online on {node.capitalize()} (state synced from {recovered_from.capitalize()}).{why}"
-    return f"🟢 Jarvis is online.{why} Call me, message me, or /status."
+        return f"🟢 Jarvis is back on {node.capitalize()} (state from {recovered_from.capitalize()}). " + \
+            describe_restart("Restarted", restart_reason, changes)
+    return describe_restart(where, restart_reason, changes)
 
 DEFAULT_URLS: dict[str, str] = {
     "andijon": "https://node-andijon.sanjarbek17.uz",
