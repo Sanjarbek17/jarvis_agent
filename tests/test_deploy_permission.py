@@ -148,10 +148,11 @@ def test_autoanswer_prompt_allows_deploy_only_when_permitted(tmp_path, monkeypat
         monkeypatch.setattr(autoanswer.asyncio, "create_subprocess_exec", fake_exec)
 
         asyncio.run(autoanswer.answer(NS(project="Theater", ref="t1", title="Release", url="u"), "Can I deploy?", "..."))
-        asyncio.run(autoanswer.answer(NS(project="School", ref="s1", title="Fix", url="u"), "Can I deploy?", "..."))
+        school = asyncio.run(autoanswer.answer(NS(project="School", ref="s1", title="Fix", url="u"), "Can I deploy?", "..."))
 
         assert "deploying releases for this project is allowed by Sanjar" in prompts[0]
-        assert "Never allow spending money, deploying to production, pushing to main" in prompts[1]
+        # not allowed: never answered for him (ticket 5e6b4fcc); no engine run, the lead asks him in its own words
+        assert len(prompts) == 1 and school["needs_sanjar"] and not school["answer"]
     finally:
         _restore_projects(saved)
 

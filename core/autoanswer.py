@@ -15,7 +15,7 @@ import json
 import logging
 import re
 
-from . import accounts, grants, memory
+from . import accounts, employees, grants, memory
 from .brain import BRAIN_MODEL
 from .config import (AGY_BRAIN_MODEL, AGY_CLI, DEV, JARVIS_ENGINE, PROJECTS,
                      project_deploy_allowed, reload_projects, rules_text)
@@ -23,8 +23,53 @@ from .config import (AGY_BRAIN_MODEL, AGY_CLI, DEV, JARVIS_ENGINE, PROJECTS,
 log = logging.getLogger("jarvis.autoanswer")
 TIMEOUT = 15 * 60
 MAX_PER_TICKET = 4                    # after this many answers on one ticket, Sanjar gets it after all
-# the one question that stays his (standing rule: main only with his explicit permission)
-FOR_SANJAR = re.compile(r"\bmain\b|\bmaster\b", re.I)
+# permissions stay Sanjar's own (his standing rules): main, production deploys, payments, passwords/codes, anything
+# that can't be undone. Such a question always reaches him, asked in the lead's words, and is never answered for him.
+PERMISSION = re.compile(
+    r"\bmain\b|\bmaster\b|\bpay(ment|ments|ing)?\b|\bpurchas\w*|\bbuy\b|\bmoney\b"
+    r"|\bbilling\b|\bpassword\b|\bpasscode\b|\b2fa\b|\bverification code\b|\bforce[- ]push\b|\birreversible\b"
+    r"|\bcan'?t be undone\b|\bdrop (the )?(table|database)\b|\bdelete (the )?(database|data|account|server)\b", re.I)
+
+
+# production deploys: his unless he allowed them for this project or granted this ticket
+DEPLOY = re.compile(r"\bdeploy\w*|\bproduction\b|\bprod\b", re.I)
+
+
+def is_permission(question: str, card=None) -> bool:
+    if PERMISSION.search(question or ""):
+        return True
+    if not DEPLOY.search(question or ""):
+        return False
+    return not (card and (project_deploy_allowed(card.project) or grants.allowed(card.ref, grants.DEPLOY)))
+
+
+def _who(card) -> str:
+    emp = getattr(card, "employee", "") or ""
+    return employees.get(emp)["name"] if emp and employees.get(emp) else "A worker"
+
+
+async def lead_words(card, question: str, agreed: str = "") -> str:
+    """What the lead tells Sanjar when a question truly needs him: its own message with the context, never the
+    employee's raw text (ticket 5e6b4fcc). `agreed` is what the lead already knows about it from earlier talks."""
+    if not agreed:
+        try:
+            agreed = (await memory.recall_text(f"{card.project} {card.title} {question}"))[:400]
+        except Exception as e:
+            log.warning("memory recall failed: %r", e)
+    q = " ".join((question or "").split())[:500]
+    out = (f"Sanjar, for \"{card.title}\" ({card.project}) the {_who(card)} stopped on something only you can decide: {q}")
+    if agreed:
+        out += f"\nWhat we already talked about, for context: {' '.join(agreed.split())}"
+    return out + "\nAnswer here and I'll pass it on."
+
+
+async def decisions_for(card, limit: int = 1500) -> str:
+    """What Sanjar already said that bears on this ticket (long-term memory), for an employee's prompt."""
+    try:
+        return " ".join((await memory.recall_text(f"{card.project} {card.title}")).split())[:limit]
+    except Exception as e:
+        log.warning("memory recall failed: %r", e)
+        return ""
 
 PROMPT = """You are Jarvis, Sanjar's assistant. A worker building his project "{project}" stopped and
 asked him a question. Sanjar is busy and told you to answer such questions yourself, in his place,
@@ -72,8 +117,8 @@ Reply with JSON only: {{"answer": "<your answer to the worker>", "basis": "<memo
 async def answer(card, question: str, result: str) -> dict | None:
     """{"answer", "basis", "needs_sanjar", "ask_sanjar"}, or None if Jarvis shouldn't or couldn't
     answer it (then the runner sends the worker's question to Sanjar as before)."""
-    if FOR_SANJAR.search(question):
-        return None
+    if is_permission(question, card):       # his alone: never answered for him; asked in the lead's own words
+        return {"answer": "", "basis": "permission", "needs_sanjar": True, "ask_sanjar": await lead_words(card, question)}
     reload_projects()
     folders = [str(DEV / f) for f in PROJECTS.get(card.project, {}).get("folders", []) if (DEV / f).is_dir()]
     try:
@@ -122,8 +167,8 @@ async def answer(card, question: str, result: str) -> dict | None:
             data = json.loads(m.group(0)) if m else {"answer": text.strip(), "basis": "your call"}
             out = {"answer": str(data.get("answer") or "").strip(), "basis": str(data.get("basis") or ""),
                    "needs_sanjar": bool(data.get("needs_sanjar")), "ask_sanjar": str(data.get("ask_sanjar") or "").strip()}
-            if out["needs_sanjar"] and not out["ask_sanjar"]:
-                out["ask_sanjar"] = question
+            if out["needs_sanjar"]:
+                out["ask_sanjar"] = out["ask_sanjar"] or await lead_words(card, question, memories)
             return out if (out["answer"] or out["needs_sanjar"]) else None
         except Exception as e:
             with contextlib.suppress(ProcessLookupError):
@@ -133,8 +178,10 @@ async def answer(card, question: str, result: str) -> dict | None:
     return None
 
 
-def enabled(project: str) -> bool:
+def enabled(project: str, employee: str = "") -> bool:
     """Every project's worker questions go to Jarvis first (Sanjar, 2026-11-04: "only send it to you
     not me ... then you tell me if needed"), unless a project sets "auto_answer": false."""
+    if employee:                      # an employee's question always goes to the lead first (ticket 5e6b4fcc)
+        return True
     reload_projects()
     return PROJECTS.get(project, {}).get("auto_answer", True) is not False

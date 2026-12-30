@@ -140,9 +140,47 @@ def detail(emp: str) -> dict | None:
             "memory": {"general": scrub(_read(general_file(e["id"]))), "projects": notes}}
 
 
+# ---- chain of command (ticket 5e6b4fcc) ---------------------------------------------------------------------------
+
+CHAIN_OF_COMMAND = """
+CHAIN OF COMMAND (Sanjar's rule): you report ONLY to Jarvis, the lead. Only the lead talks to Sanjar.
+- Never message, call or question Sanjar yourself (no send_file.py, no Telegram, no asking him in a note). Your final
+  `NEEDS ME:` line goes to the lead, not to him: the lead answers from what Sanjar already said, and only asks him,
+  in its own words, when it truly needs him. So write that line as a complete question with its context: you do not
+  remember his chats with the lead, the lead does.
+- "The owner" in your rules means the EMPLOYEE who owns a file in a team plan (message them through the team inbox),
+  never Sanjar.
+- Work the ticket needs that lies outside your part (another employee's files, another project, a missing tool, a
+  follow-up) is never dropped silently and never bounced to Sanjar. Put one line per item anywhere in your final
+  message: `HANDOFF: <what is needed and why>`. The lead files it as a ticket and assigns it.
+- Permissions stay Sanjar's own: push to main, production deploys, payments, passwords, anything that can't be undone.
+  Ask with `NEEDS ME:`; the lead always passes those to him and never answers them for him.
+"""
+HANDOFF = "HANDOFF:"
+
+
+def split_handoffs(result: str) -> tuple[str, list[str]]:
+    """(result without its `HANDOFF:` lines, the handoff requests): work an employee found outside its part."""
+    keep, items = [], []
+    for line in (result or "").splitlines():
+        t = line.strip().lstrip("-*• ").strip()
+        if t.upper().startswith(HANDOFF):
+            if item := t[len(HANDOFF):].strip():
+                items.append(item)
+        else:
+            keep.append(line)
+    return "\n".join(keep).strip(), items
+
+
 # ---- the prompt ---------------------------------------------------------------------------------------------------
 
-def prompt_block(emp: str, project: str, cli: str = "") -> str:
+def _decisions(text: str) -> str:
+    text = (text or "").strip()
+    return ("\nWHAT SANJAR AND THE LEAD ALREADY AGREED (from their chats; the lead passes it on because you were not "
+            f"there; treat it as settled):\n{text}\n") if text else ""
+
+
+def prompt_block(emp: str, project: str, cli: str = "", decisions: str = "") -> str:
     """The text added to a worker's prompt when its ticket is assigned to an employee ("" for none/unknown)."""
     e = get(emp)
     if not e:
@@ -166,7 +204,7 @@ Before you finish, save what a later run should know (one short line each; no se
   `{cli} remember {e['id']} --general "<a lesson that holds on every project>"`
   `{cli} remember {e['id']} --project "{project}" "<a detail only about this project>"`
 If your ticket says you work with other employees on one piece of work, follow its team plan (see the team notes in the ticket).
-"""
+{CHAIN_OF_COMMAND}{_decisions(decisions)}"""
 
 
 # ---- who works on what --------------------------------------------------------------------------------------------

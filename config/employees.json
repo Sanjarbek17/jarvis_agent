@@ -11,7 +11,7 @@
     "name": "Builder",
     "job": "Writes the code and owns the technical plan of a piece of work.",
     "rules": [
-      "Work only on the files you own in the shared plan; ask the lead or message the owner for anything else.",
+      "Work only on the files you own in the shared plan. For a file another employee owns, message that employee (the file's owner in the team plan, never Sanjar) through the team inbox. Anything else the ticket needs outside your part goes to the lead as a `HANDOFF:` line so it gets assigned, never left undone silently. You never message Sanjar: only the lead does.",
       "Keep changes small, tested and committed on your own branch.",
       "On a small fix, do it alone: no team needed."
     ]
