@@ -65,6 +65,7 @@ class Hooks:
     download_chat_file: Callable[..., Awaitable[str]] = None   # download a file from Telegram chat history to inbox
     block_contact: Callable[[str], Awaitable[str]] = None   # block spam / users on Telegram (ticket fb74bc39)
     unblock_contact: Callable[[str], Awaitable[str]] = None # unblock users on Telegram
+    send_text: Callable[[str, str], Awaitable[str]] = None  # text from Jarvis's own account (ticket 4261babc)
     runner: "Runner"                                                    # core.runner.Runner
 
 
@@ -718,6 +719,15 @@ def make_server(source: str) -> MCPServer:
         call's transcript afterwards. contact: their name as saved in contacts, or @username.
         message: what to tell them, in Sanjar's words. Returns the matches if it's not clear who."""
         return await hooks.call_contact(contact, message)
+
+    @server.tool()
+    async def send_text(contact: str, text: str) -> str:
+        """Send a text message on Telegram from YOUR OWN account (Jarvis's), not Sanjar's, to one person, when
+        Sanjar asks. contact: their name as saved in contacts, or @username. text: the message, word for word.
+        Returns the message id when sent, or the matches if it's not clear who (then ask Sanjar; never guess)."""
+        if hooks.send_text is None:
+            return "Sending texts is not available right now."
+        return await hooks.send_text(contact, text)
 
     @server.tool()
     async def block_contact(contact: str) -> str:
