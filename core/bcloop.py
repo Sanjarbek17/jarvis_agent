@@ -17,7 +17,7 @@ import re
 import time
 from pathlib import Path
 
-from . import localboard, relay, storyloop
+from . import folderlinks, localboard, relay, storyloop
 from .config import DEV, HERE, NODE_NAME, PROJECTS, STATE, reload_projects
 
 LOOPS_DIR_REL = Path(".jarvis/bc-loops")
@@ -42,6 +42,7 @@ def slugify(text: str) -> str:
 
 def default_repo(project: str) -> Path:
     reload_projects()
+    folderlinks.ensure()   # a folder kept outside ~/dev gets its link (ticket cefc5569)
     folders = PROJECTS.get(project, {}).get("folders") or []
     if not folders:
         raise ValueError(f"project {project!r} has no folders in config/projects.json")

@@ -50,7 +50,7 @@ if str(HERE) not in sys.path:
 from core.paths import ROOT  # noqa: E402  (a worktree has no .env: use the main checkout's)
 load_dotenv(ROOT / ".env")
 
-from core import accounts, appserver, cluster, codewatch, filesync, gitsync, maclink, outbox, procid, relay, workerscope  # noqa: E402
+from core import accounts, appserver, cluster, codewatch, filesync, folderlinks, gitsync, maclink, outbox, procid, relay, workerscope  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service, theater_preview  # noqa: E402
 
@@ -1599,6 +1599,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
+        await asyncio.to_thread(folderlinks.ensure)   # ticket cefc5569
         bg_task.append(asyncio.create_task(_supervisor_bg(), name="failover-supervisor"))
         bg_task.append(asyncio.create_task(codewatch.reload_when_new_code(
             _restart_would_hurt, stop=runtime.restart_node_agent or _default_restart_node_agent,

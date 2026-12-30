@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, employees, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, board, employees, folderlinks, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -1925,6 +1925,7 @@ class Runner:
         if not gitsync.auto_enabled():
             return project_dirs(card.project)
         proj_folders = list(PROJECTS.get(card.project, {}).get("folders", []))
+        await asyncio.to_thread(folderlinks.ensure)   # folders kept outside ~/dev on this node (ticket cefc5569)
         if not IS_MAC and proj_folders:
             missing = [rel for rel in proj_folders if not (DEV / rel).exists()]
             if missing and await maclink.available():
