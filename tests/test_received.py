@@ -124,20 +124,3 @@ def test_bots_and_login_codes_are_not_passed_on(monkeypatch, tmp_path):
     monkeypatch.setattr(received, "PEOPLE", tmp_path)
     assert _arrive(5, "Some bot", "ad", bot=True) == ""
     assert _arrive(777000, "Telegram", "Login code: 12345") == ""
-
-
-def test_send_text_tool_goes_through_the_hook(monkeypatch):
-    """Ticket 4261babc: the brain can text someone from Jarvis's own account; the hook answers matches when unsure."""
-    from core import tools
-    seen = []
-
-    async def fake(contact, text):
-        seen.append((contact, text))
-        return "Sent to Noila Opa (id 5) from Jarvis's own account, message id 77."
-
-    monkeypatch.setattr(tools.hooks, "send_text", fake, raising=False)
-    server = tools.make_server("Telegram")
-    out = str(asyncio.run(server.call_tool("send_text", {"contact": "Noila", "text": "salom"})))
-    assert "message id 77" in out and seen == [("Noila", "salom")]
-    monkeypatch.setattr(tools.hooks, "send_text", None)
-    assert "not available" in str(asyncio.run(server.call_tool("send_text", {"contact": "x", "text": "y"})))

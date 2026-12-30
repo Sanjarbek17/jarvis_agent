@@ -154,7 +154,7 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
          delete_key: str = "", document: bool = False, whoami: bool = False, accept_login: bytes = b"",
          wait: float = 120, app: bool = False, chat: str = "", announce: dict | None = None,
          spambot: bool = False, to: int | str = 0, project: str = "", kind: str = "",
-         flat: dict | None = None, ticket: str = "", text_to: str = "", files: list[str | Path] | tuple[str | Path, ...] = ()) -> dict:
+         flat: dict | None = None, ticket: str = "", files: list[str | Path] | tuple[str | Path, ...] = (), *, text_to: str = "") -> dict:
     """Queue a message for Jarvis to send to Sanjar (or another recipient) and wait for the result.
     to: recipient (user ID, chat ID, or username); defaults to 0 (sends to Sanjar/owner_id).
     key: name this message; a later message with the same key replaces it (old one deleted).
@@ -322,8 +322,11 @@ async def run(tg, owner_id: int, on_file=None, on_text=None) -> None:
                     result["message_id"] = await upwork_bot.send_more(note["text"])
                     f.with_suffix(".done").write_text(json.dumps(result)); f.unlink(missing_ok=True)
                     continue
-                if note.get("text_to") and on_text:      # ticket 4261babc: text a named person from Jarvis's account
-                    result = {"ok": True, "reply": await on_text(note["text_to"], note.get("text") or "")}
+                if note.get("text_to"):      # ticket 4261babc: text a named person from Jarvis's account, never to Sanjar
+                    if on_text:
+                        result = {"ok": True, "reply": await on_text(note["text_to"], note.get("text") or "")}
+                    else:
+                        result = {"ok": False, "error": "texting by name not available"}
                     f.with_suffix(".done").write_text(json.dumps(result)); f.unlink(missing_ok=True)
                     continue
                 if note.get("accept_login"):
