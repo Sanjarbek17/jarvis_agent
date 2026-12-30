@@ -1,5 +1,6 @@
 """Chain of command (ticket 5e6b4fcc): employees go only to the lead; only the lead talks to Sanjar."""
 import asyncio
+import json
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
@@ -30,7 +31,6 @@ def test_settled_question_is_answered_by_the_lead_without_messaging_sanjar(monke
 def test_unsettled_question_reaches_sanjar_once_in_the_leads_words(monkeypatch, tmp_path):
     r = _runner(monkeypatch, tmp_path)
     monkeypatch.setattr(autoanswer.memory, "recall_text", AsyncMock(return_value="He prefers short answers."))
-    monkeypatch.setattr(autoanswer, "answer", AsyncMock(return_value={"answer": "", "basis": "", "needs_sanjar": True, "ask_sanjar": ""}))
     got = AsyncMock(return_value={"answer": "", "basis": "", "needs_sanjar": True,
                                   "ask_sanjar": asyncio.run(autoanswer.lead_words(CARD, "RAW employee text?"))})
     monkeypatch.setattr(autoanswer, "answer", got)
@@ -41,6 +41,7 @@ def test_unsettled_question_reaches_sanjar_once_in_the_leads_words(monkeypatch, 
 
 
 def test_permission_questions_always_reach_him_and_are_never_answered(monkeypatch):
+    monkeypatch.setattr(autoanswer, "project_deploy_allowed", lambda p: False)
     monkeypatch.setattr(autoanswer.memory, "recall_text", AsyncMock(return_value=""))
     theater = NS(project="Theater", ref="abc", title="Do a thing", url="u", employee="builder")   # real users: deploys stay his
     for q, card in (("May I deploy to production?", theater), ("Can I push to main?", CARD),
@@ -77,7 +78,7 @@ def test_profile_rules_and_prompt_say_who_the_owner_is(monkeypatch):
     rule = employees.get("builder")["rules"][0]
     assert "never Sanjar" in rule and "HANDOFF" in rule
     block = employees.prompt_block("builder", "Jarvis", decisions="Use sqlite.")
-    assert "Only the lead talks to Sanjar" in block.replace("ONLY to Jarvis, the lead. ", "") or "Only the lead talks to Sanjar" in block
+    assert "Only the lead talks to Sanjar" in block
     assert "Use sqlite." in block and "HANDOFF:" in block
 
 
@@ -85,3 +86,41 @@ def test_employee_prompt_has_no_send_file_instruction():
     t = NS(employee="builder", ref="r")
     assert "send_file.py" not in runner._send_file_note(t)
     assert "send_file.py" in runner._send_file_note(NS(employee="", ref="r"))
+
+
+def test_answer_wraps_an_empty_ask_sanjar_through_lead_words(monkeypatch):
+    class Proc:
+        async def communicate(self):
+            return json.dumps({"result": '{"answer": "", "needs_sanjar": true, "ask_sanjar": ""}'}).encode(), b""
+
+    async def fake_exec(*a, **k):
+        return Proc()
+    monkeypatch.setattr(autoanswer.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(autoanswer, "reload_projects", lambda: None)
+    monkeypatch.setattr(autoanswer, "project_deploy_allowed", lambda p: False)
+    monkeypatch.setattr(autoanswer.memory, "recall_text", AsyncMock(return_value=""))
+    monkeypatch.setattr(autoanswer, "lead_words", AsyncMock(return_value="Sanjar, the lead asks."))
+    got = asyncio.run(autoanswer.answer(CARD, "Which colour?", "r"))
+    assert got["needs_sanjar"] and got["ask_sanjar"] == "Sanjar, the lead asks."
+
+
+def test_permission_regex_is_narrow(monkeypatch):
+    monkeypatch.setattr(autoanswer, "project_deploy_allowed", lambda p: False)
+    assert not autoanswer.is_permission("Should the main function return an int?")
+    assert not autoanswer.is_permission("Is the master branch of the fork stale?")
+    assert autoanswer.is_permission("Can I push to main?") and autoanswer.is_permission("Merge into master now?")
+
+
+def test_handoff_title_keeps_dots_inside_words():
+    assert runner._handoff_title("Fix v2.1 API. Then more.") == "Fix v2.1 API"
+    assert len(runner._handoff_title("x" * 300)) == 100
+
+
+def test_a_rerun_does_not_file_the_same_handoff_twice(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    asyncio.run(r._file_handoffs(CARD, ["Need /health."]))
+    asyncio.run(r._file_handoffs(CARD, ["Need /health."]))
+    assert add.call_count == 1
