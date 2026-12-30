@@ -2444,6 +2444,7 @@ function macLive(pic, pointer, status, view) {
 const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1);
 const workerSteps = new Map();     // ref -> the ticket's log lines, fetched when a worker is opened
 let workerOpen = "";
+let empOpen = "";                  // the employee whose card is open under the strip; the refresh keeps it
 let drawnWorker = null;
 let usageShown = false;
 
@@ -2525,9 +2526,28 @@ function drawWorkersNow() {
   const shown = workerOpen || items[0]?.ref || "";
   const note = workers.error || (workers.waiting ? `Next in line: ${workers.waiting}` : n ? "" : "No tickets are being worked on right now.");
   const staff = employees ? employees.employees : [];
-  const onRow = new Set(staff.filter(e => e.state === "busy" && e.ticket).map(e => e.ticket));
-  // Every running job is visible: those an employee row doesn't show (no employee, or a second ticket) go under "Unassigned jobs".
-  const loose = items.filter(w => !onRow.has(w.ref));
+  // Compact strip: one circle per employee, tap one for its card; every running job is listed directly under it (ticket c82b612f).
+  const busyOf = e => e.state === "busy" && e.ticket;
+  const working = staff.filter(busyOf).length;
+  if (empOpen && !staff.some(e => e.id === empOpen)) empOpen = "";
+  const stripScroll = list.querySelector(".estrip")?.scrollLeft || 0;
+  const chip = e => h("button", { class: `echip${busyOf(e) ? " work" : " idle"}${e.id === empOpen ? " on" : ""}`, type: "button",
+      "data-emp": e.id, "aria-expanded": String(e.id === empOpen), "aria-label": `${e.name || e.id}: ${busyOf(e) ? "working" : "idle"}`,
+      onclick: () => { empOpen = empOpen === e.id ? "" : e.id; drawWorkers(); } },
+    h("span", { class: "wav", style: `background:${avatarColor(e.id)}`, text: (e.name || e.id || "?")[0].toUpperCase() }),
+    h("i", { class: "edot" }), h("span", { class: "ename", text: e.name || e.id }));
+  const cardFor = e => {
+    const busy = busyOf(e);
+    const inner = [
+      h("span", { class: "wline" }, h("b", { text: e.name || e.id }),
+        h("span", { class: `tag emp-state ${busy ? "ok" : "idle"}`, text: busy ? "Working" : "Idle" })),
+      h("span", { class: "muted small", text: e.job || "" }),
+      busy ? h("span", { class: "wtitle", text: `${e.project} · ${e.title || e.ticket}` }) : null,
+      busy ? h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: e.plain_step || "Getting started" })) : null,
+      busy && (e.also || []).length ? h("span", { class: "muted small", text: `Also on ${e.also.length} more` }) : null].filter(Boolean);
+    return busy ? h("a", { class: "ecard", href: `#/workers/${encodeURIComponent(e.ticket)}`, "data-card": e.id }, ...inner)
+      : h("div", { class: "ecard", "data-card": e.id }, ...inner);
+  };
   const jobRow = w => h("a", { class: `wrow${w.ref === shown ? " on" : ""}`, href: `#/workers/${encodeURIComponent(w.ref)}`, "data-ref": w.ref },
     h("span", { class: "wav", style: `background:${avatarColor(w.project)}`, text: (w.project || "?")[0].toUpperCase() }),
     h("span", { class: "grow" },
@@ -2536,27 +2556,17 @@ function drawWorkersNow() {
       h("span", { class: "muted small", text: w.employee ? `Employee: ${w.employee}` : "Unassigned: no employee was given this job" }),
       h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: w.plain_step || "Getting started" })),
       stageDots(w)));
-  const staffRow = e => {
-    const busy = e.state === "busy" && e.ticket;
-    const inner = [
-      h("span", { class: "wav", style: `background:${avatarColor(e.id)}`, text: (e.name || e.id || "?")[0].toUpperCase() }),
-      h("span", { class: "grow" },
-        h("span", { class: "wline" }, h("b", { text: e.name || e.id }),
-          h("span", { class: `tag emp-state ${busy ? "ok" : "idle"}`, text: busy ? "Working" : "Idle" })),
-        h("span", { class: "muted small", text: e.job || "" }),
-        busy ? h("span", { class: "wtitle", text: `${e.project} · ${e.title || e.ticket}` }) : null,
-        busy ? h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: e.plain_step || "Getting started" })) : null,
-        busy && (e.also || []).length ? h("span", { class: "muted small", text: `Also on ${e.also.length} more` }) : null)];
-    const cls = `wrow emp${busy && e.ticket === shown ? " on" : ""}`;
-    return busy ? h("a", { class: cls, href: `#/workers/${encodeURIComponent(e.ticket)}`, "data-emp": e.id }, ...inner)
-      : h("div", { class: cls, "data-emp": e.id }, ...inner);
-  };
+  const openEmp = staff.find(e => e.id === empOpen);
   list.replaceChildren(...[
-    staff.length ? h("div", { class: "wsect", text: `Employees · ${staff.filter(e => e.state === "busy").length} working, ${staff.filter(e => e.state !== "busy").length} idle` }) : null,
-    ...staff.map(staffRow),
-    loose.length ? h("div", { class: "wsect", text: staff.length ? "Unassigned jobs" : "Working now" }) : null,
-    ...loose.map(jobRow),
+    staff.length ? h("div", { class: "ehead" },
+      h("div", { class: "estrip" }, ...staff.map(chip)),
+      h("span", { class: "epill", text: `${working} working · ${staff.length - working} idle` })) : null,
+    openEmp ? cardFor(openEmp) : null,
+    h("div", { class: "wsect", text: `Tasks · ${items.length} running` }),
+    ...items.map(jobRow),
     note ? h("p", { class: "muted wnote", text: note }) : null].filter(Boolean));
+  const strip = list.querySelector(".estrip");
+  if (strip && stripScroll) strip.scrollLeft = stripScroll;
   drawWorkerDetail(items.find(w => w.ref === shown));
 }
 
