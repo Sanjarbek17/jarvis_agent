@@ -34,7 +34,10 @@ def test_ticket_assigned_runs_as_employee_and_memory_is_split_per_project(fresh)
     assert "YOU ARE AN EMPLOYEE: Builder" in pa and "uses sqlite" in pa
     assert "Sanjar likes short plain answers" in pb and "uses sqlite" not in pb      # same general, not A's notes
     plain = localboard.add_ticket("A", "plain", "x")
-    assert "EMPLOYEE" not in _worker_prompt(localboard.get(plain.ref), Path("/tmp/shots"))
+    assert plain.employee == "builder"                       # never anonymous (ticket abd14ccc)
+    import dataclasses
+    anon = dataclasses.replace(localboard.get(plain.ref), employee="")
+    assert "EMPLOYEE" not in _worker_prompt(anon, Path("/tmp/shots"))
 
 
 def test_status_busy_and_idle():
@@ -163,3 +166,16 @@ def test_launch_order_build_join_test_and_from_a_server(fresh, monkeypatch):
     assert all(x.employee == e and x.host == "namangan" and x.jarvis == "Queued" for e, x in g.items())
     with pytest.raises(ValueError):
         teamwork.launch("s2", "A", str(repo), "g", {"builder": "a", "tester": "b"}, "p", integrator="builder", tester="builder")
+
+
+def test_every_filing_path_gets_an_employee(fresh):
+    t = localboard.add_ticket("A", "Moji Inn: team improvement round led by the Game Designer", "x")
+    assert t.employee == "game-designer"
+    assert localboard.add_ticket("A", "fix the login bug", "x").employee == "builder"
+    assert localboard.add_ticket("A", "x", "y", employee="tester").employee == "tester"   # explicit wins
+    assert localboard.add_ticket("A", "Research which library to use", "x").employee == "researcher"
+
+
+def test_staff_description_comes_from_config():
+    d = employees.describe_staff()
+    assert all(k in d for k in employees.staff()) and "game-designer" in d
