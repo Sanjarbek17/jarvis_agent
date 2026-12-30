@@ -92,7 +92,7 @@ RESTART_REASON = VAR / "restart_reason"
 
 
 def note_restart_reason(reason: str, path: Path | None = None) -> None:
-    """Whoever stops Jarvis on purpose leaves the why here; the next start says it in 'Jarvis is online'."""
+    """Whoever stops Jarvis on purpose leaves the why here; the next start says it in 'Jarvis restarted on X'."""
     with contextlib.suppress(OSError):
         p = path or RESTART_REASON
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -171,8 +171,8 @@ def startup_online_message(node: str, primary: str, recovered_from: str = "", st
         return None
     where = f"🟢 Jarvis restarted on {node.capitalize()}"
     if recovered_from:
-        return f"🟢 Jarvis is back on {node.capitalize()} (state from {recovered_from.capitalize()}). " + \
-            describe_restart("Restarted", restart_reason, changes)
+        head = f"🟢 Jarvis is back on {node.capitalize()} (state from {recovered_from.capitalize()}). "
+        return head + describe_restart("Restarted", restart_reason, changes)
     return describe_restart(where, restart_reason, changes)
 
 DEFAULT_URLS: dict[str, str] = {
