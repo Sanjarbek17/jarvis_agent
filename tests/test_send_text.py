@@ -36,3 +36,24 @@ def test_several_matches_are_returned_not_sent(monkeypatch):
 def test_no_match_sends_nothing(monkeypatch):
     tg, out = run(monkeypatch, ([], []), "Nobody")
     assert tg.sent == [] and "No contact" in out
+
+
+def test_outbox_text_to_goes_through_the_resolver(monkeypatch, tmp_path):
+    from core import outbox
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path)
+    seen = []
+
+    async def on_text(who, text):
+        seen.append((who, text)); return "Sent to X, message id 5."
+
+    async def go():
+        t = asyncio.create_task(outbox.run(None, 1, on_text=on_text))
+        name = outbox.drop({"text_to": "Noila", "text": "salom"})
+        for _ in range(20):
+            await asyncio.sleep(0.2)
+            if (r := outbox.result_of(name)) is not None:
+                break
+        t.cancel()
+        return r
+    r = asyncio.run(go())
+    assert seen == [("Noila", "salom")] and r == {"ok": True, "reply": "Sent to X, message id 5."}

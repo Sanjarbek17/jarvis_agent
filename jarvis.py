@@ -1506,7 +1506,7 @@ async def main():
     asyncio.create_task(appserver.serve())
     asyncio.create_task(send_format_samples())
     asyncio.create_task(upwork_bot.poll())                                # Upwork job notices + answers via @findjob17_bot
-    asyncio.create_task(outbox.run(tg, OWNER_ID, appserver.push_file))   # scripts send Sanjar things through us
+    asyncio.create_task(outbox.run(tg, OWNER_ID, appserver.push_file, on_text=send_text))   # scripts send Sanjar things through us
     asyncio.create_task(expenses.send_if_asked(tg, OWNER_ID, app_push))
     asyncio.create_task(flatmates.run(tg, OWNER_ID))                     # found apartments, into the Flatmates group
     asyncio.create_task(aptclient.ensure_asked_details(tg, OWNER_ID))    # ask @Clay0406 for family apartment details once

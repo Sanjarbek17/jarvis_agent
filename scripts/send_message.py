@@ -2,6 +2,7 @@
 
     python scripts/send_message.py <to> <message>
     python scripts/send_message.py <message>   # sends to Sanjar (OWNER_ID)
+    python scripts/send_message.py --name <name or @username> <message>   # a named person; several matches = nothing sent
 
 While Jarvis is running, the message goes through its outbox (core/outbox.py): Jarvis sends it with
 its own connection. Only when Jarvis is stopped does this connect by itself.
@@ -59,6 +60,11 @@ def main():
 
     owner_id = int(os.environ.get("OWNER_ID", "0"))
     first = sys.argv[1]
+
+    if first == "--name" and len(sys.argv) >= 4:     # a person by name: Jarvis resolves them, ambiguous = nothing sent
+        r = outbox.send(text=" ".join(sys.argv[3:]), text_to=sys.argv[2], wait=90)
+        print(r.get("reply") or r.get("error") or r)
+        sys.exit(0 if r.get("ok") else 1)
 
     # Check if first arg is an explicit recipient (numeric ID or username starting with @)
     if len(sys.argv) >= 3 and (first.lstrip("-").isdigit() or first.startswith("@")):
