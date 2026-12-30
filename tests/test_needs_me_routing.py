@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 
 from core import autoanswer, runner
 
-CARD = NS(ref="c8be3763", project="Gas Finder", title="Build the MVP", page_id="p1", url="u")
+CARD = NS(ref="c8be3763", project="Gas Finder", title="Build the MVP", page_id="p1", url="u", employee="")
 
 
 def setup(monkeypatch, tmp_path, got):

@@ -26,7 +26,8 @@ MAX_PER_TICKET = 4                    # after this many answers on one ticket, S
 # permissions stay Sanjar's own (his standing rules): main, production deploys, payments, passwords/codes, anything
 # that can't be undone. Such a question always reaches him, asked in the lead's words, and is never answered for him.
 PERMISSION = re.compile(
-    r"\bmain\b|\bmaster\b|\bpay(ment|ments|ing)?\b|\bpurchas\w*|\bbuy\b|\bmoney\b"
+    r"\b(push|pushing|merge|merging|commit|committing|deploy|deploying|release)\b[^.?!]*\b(main|master)\b"
+    r"|\b(main|master) (branch|of the repo)\b[^.?!]*\b(push|merge|deploy)|\bpay(ment|ments|ing)?\b|\bpurchas\w*|\bbuy\b|\bmoney\b"
     r"|\bbilling\b|\bpassword\b|\bpasscode\b|\b2fa\b|\bverification code\b|\bforce[- ]push\b|\birreversible\b"
     r"|\bcan'?t be undone\b|\bdrop (the )?(table|database)\b|\bdelete (the )?(database|data|account|server)\b", re.I)
 

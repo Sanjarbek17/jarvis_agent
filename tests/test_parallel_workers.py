@@ -70,7 +70,7 @@ def setup(monkeypatch, tmp_path, repo, modes):
     monkeypatch.setattr(runner, "SHOTS", tmp_path)
     monkeypatch.setattr(runner, "LOGS", tmp_path)
     monkeypatch.setattr(runner, "SESSIONS", tmp_path / "sessions.json")
-    monkeypatch.setattr(runner, "_worker_prompt", lambda t, shots: f"Ticket {t.ref} for project P")
+    monkeypatch.setattr(runner, "_worker_prompt", lambda t, shots, decisions="": f"Ticket {t.ref} for project P")
     return seen
 
 

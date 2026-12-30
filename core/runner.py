@@ -130,6 +130,7 @@ FROM_SANJAR = STATE / "from_sanjar.json"      # refs of tickets he asked for him
 HEARTBEAT = STATE / "runner_heartbeat"        # touched every runner loop; scripts/watchdog.sh watches it
 RESTART_PENDING = VAR / "restart_pending"   # restart_when_idle.sh is waiting: start no new workers
 REQUEUE_AFTER = STATE / "requeue_after.json"   # {"ref": [refs]}: queue those again once "ref" has started
+HANDOFFS_FILED = STATE / "handoffs_filed.json"   # ticket ref -> handoff lines already filed (a rerun doesn't file them twice)
 AUTO_ANSWERS = STATE / "auto_answers.json"   # ticket ref -> how many questions Jarvis answered itself
 # Sanjar's clarifications to a ticket whose worker is already running (ticket 17b03909): its prompt was built
 # before them, so the runner hands them over when the worker's turn ends, in the same session.
@@ -879,6 +880,12 @@ def _send_file_note(t: Ticket) -> str:
                 "screenshot folder and name them in your final message; the lead sends them on.\n")
     return (f"- To send Sanjar a file (an APK, a PDF...), run:\n"
             f'  {HERE / ".venv/bin/python"} {HERE / "scripts/send_file.py"} <file> "<caption>"\n')
+
+
+def _handoff_title(item: str) -> str:
+    """First sentence of a handoff, at most 100 characters (a dot inside "v2.1" doesn't end it)."""
+    first = re.split(r"[.!?](?:\s|$)", item.strip(), maxsplit=1)[0]
+    return first[:100].strip() or item[:100]
 
 
 def _worker_prompt(t: Ticket, shots: Path, decisions: str = "") -> str:
@@ -2149,8 +2156,8 @@ class Runner:
         result, is_error, last_push, pending = "", False, 0.0, []
         if not adopt:
             take_added(card.ref)        # a fresh start reads the whole ticket, his additions in its log too
-        decisions = await autoanswer.decisions_for(card) if getattr(card, "employee", "") else ""
-        prompt = _worker_prompt(card, shots, decisions) if decisions else _worker_prompt(card, shots)
+        decisions = await autoanswer.decisions_for(card) if card.employee else ""
+        prompt = _worker_prompt(card, shots, decisions)
         if is_remote and host == "mac":
             prompt += _mac_worker_note(card)
         elif host in rhosts:
@@ -2413,7 +2420,7 @@ class Runner:
                         worker_email = ""
                         self._record_worker_info(card.ref, run_engine, worker_email)
                         prompt = (
-                            (_worker_prompt(card, shots, decisions) if decisions else _worker_prompt(card, shots))
+                            _worker_prompt(card, shots, decisions)
                             + (parallel_note(card.ref, worktrees) if worktrees else "")
                             + "\n\nNote: Antigravity accounts hit their quota limit mid-work and Jarvis switched this task "
                             "to Claude. Continue where the previous attempt left off: check git status, your branch, and "
@@ -2557,7 +2564,7 @@ class Runner:
         photos = sorted(shots.glob("*.png"))
         question = ""
         handoffs: list[str] = []
-        if getattr(card, 'employee', ''):             # work outside its part goes to the lead, who files and assigns it
+        if card.employee:             # work outside its part goes to the lead, who files and assigns it
             result, handoffs = employees.split_handoffs(result)
             await self._file_handoffs(card, handoffs)
         lines = result.strip().splitlines()
@@ -2568,7 +2575,7 @@ class Runner:
         status, kind = ("Needs me", "needs_me") if question else ("Failed", "failed") if is_error else ("Done", "done")
         if question and await self._auto_answer(card, question, result):
             return
-        if question and getattr(card, 'employee', ''):     # the lead couldn't settle it: Sanjar hears the lead, not the employee's text
+        if question and card.employee:     # the lead couldn't settle it: Sanjar hears the lead, not the employee's text
             question = await autoanswer.lead_words(card, question)
         if status == "Done":
             st = restartwait.state(RESTART_TICKETS, card.ref)
@@ -2701,12 +2708,17 @@ class Runner:
         """An employee's `HANDOFF:` lines: work the ticket needs outside its part. The lead files each as a queued
         ticket with no employee (so it is assigned by who fits) and never leaves it undone or asks Sanjar (ticket 5e6b4fcc)."""
         made = []
+        filed = json.loads(HANDOFFS_FILED.read_text()) if HANDOFFS_FILED.exists() else {}
         for item in items[:5]:
+            if item in filed.get(card.ref, []):      # the lead re-queued the ticket and it reran: don't file it twice
+                continue
             text = (f"Needed by ticket {card.ref} \"{card.title}\", outside the part of the {card.employee} who found it, "
                     f"so the lead files it here to be assigned.\n\n{item}")
             try:
-                made.append(await board.add_ticket(card.project, item.split(".")[0][:100], text,
+                made.append(await board.add_ticket(card.project, _handoff_title(item), text,
                                                    f"{card.employee} via the lead", queued=True))
+                filed.setdefault(card.ref, []).append(item)
+                HANDOFFS_FILED.write_text(json.dumps(filed))
                 log.info("%s: handoff filed as %s", card.ref, made[-1].ref)
             except Exception as e:
                 log.warning("%s: couldn't file handoff %r: %r", card.ref, item[:60], e)
@@ -2716,7 +2728,7 @@ class Runner:
         """A worker's question goes to Jarvis first (core/autoanswer.py): he answers it and re-queues the
         ticket (nothing sent to Sanjar), or, if it truly needs Sanjar, tells him in plain words.
         False = Jarvis couldn't handle it: send the worker's question to Sanjar as before."""
-        if not autoanswer.enabled(card.project, getattr(card, 'employee', '')):
+        if not autoanswer.enabled(card.project, card.employee):
             return False
         counts = json.loads(AUTO_ANSWERS.read_text()) if AUTO_ANSWERS.exists() else {}
         if counts.get(card.ref, 0) >= autoanswer.MAX_PER_TICKET and not autoanswer.is_permission(question, card):
