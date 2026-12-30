@@ -1,3 +1,10 @@
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_git_config(monkeypatch):
+    monkeypatch.setattr("core.folderlinks._trust", lambda repo: None)
+
 import json
 
 from core import folderlinks

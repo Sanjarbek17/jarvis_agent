@@ -8,6 +8,7 @@ real project (and the failover code never clones a second copy over it).
 """
 import json
 import logging
+import subprocess
 from pathlib import Path
 
 from core.config import DEV, HERE, NODE_NAME
@@ -39,6 +40,20 @@ def ensure(dev: Path | None = None, node: str | None = None, links_file: Path | 
                 out[rel] = "ok"
             except OSError as e:
                 out[rel] = f"failed: {e}"
-        if out[rel] not in ("ok", "exists"):
+        if out[rel] in ("ok", "exists"):
+            _trust(target_p)
+        else:
             log.warning("folder link %s: %s", rel, out[rel])
     return out
+
+
+def _trust(repo: Path) -> None:
+    """The repo belongs to another user, so git calls it 'dubious ownership' until it is a safe.directory."""
+    try:
+        have = subprocess.run(["git", "config", "--global", "--get-all", "safe.directory"],
+                              capture_output=True, text=True, timeout=10).stdout.split("\n")
+        if str(repo) not in have:
+            subprocess.run(["git", "config", "--global", "--add", "safe.directory", str(repo)],
+                           capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("safe.directory %s: %r", repo, e)
