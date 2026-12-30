@@ -89,8 +89,8 @@ def test_project_deploy_allowed_and_projects_text(tmp_path, monkeypatch):
         assert config.project_deploy_allowed("Unknown") is False
 
         lines = config.projects_text().splitlines()
-        assert lines[0].startswith("- Portfolio [namangan, deploy allowed]:")
-        assert lines[1].startswith("- School [namangan, real users: deploy needs Sanjar]:")
+        assert lines[0].startswith("- Portfolio [namangan]:") and lines[0].endswith(", no board, deploy allowed)")
+        assert lines[1].startswith("- School [namangan]:") and lines[1].endswith(", no board, real users: deploy needs Sanjar)")
     finally:
         _restore_projects(saved)
 
