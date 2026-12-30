@@ -124,6 +124,22 @@ def memory(emp: str, project: str) -> dict:
     return {"general": _read(general_file(emp)), "project": _read(project_file(emp, project)) if project else ""}
 
 
+def detail(emp: str) -> dict | None:
+    """Read-only profile for the app (ticket 28a33d62): job, full rules, skills and the lasting memory, from the real
+    files. Employees have no skills of their own: a run's prompt (prompt_block) carries only job, rules and memory,
+    and the worker starts in the project's folder, so it uses that project's skills (GET /api/projects/<p>/guide).
+    Memory text is scrubbed of secrets; `projects` are the ones the employee has notes for."""
+    from .memory import scrub
+    e = get(emp)
+    if not e:
+        return None
+    pdir = ROOT / e["id"] / "projects"
+    notes = [{"project": f.stem, "text": scrub(_read(f))} for f in sorted(pdir.glob("*.md"))] if pdir.is_dir() else []
+    notes = [n for n in notes if n["text"]]
+    return {**e, "skills": {"own": [], "note": f"{e['name']} has no skills of their own. On a ticket they use the skills of the project they work on (see that project's guide)."},
+            "memory": {"general": scrub(_read(general_file(e["id"]))), "projects": notes}}
+
+
 # ---- the prompt ---------------------------------------------------------------------------------------------------
 
 def prompt_block(emp: str, project: str, cli: str = "") -> str:

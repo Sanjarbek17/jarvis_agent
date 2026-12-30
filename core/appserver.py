@@ -49,6 +49,7 @@ is readable by whoever has the file (ticket 31ed52a7).
     POST /api/accounts/switch {account?|engine?}  switches account / engine like the chat commands; {reply, ok}
     GET  /api/workers                        {count, workers: [{project, ref, title, url, started, step,
                                              active}], waiting}: the ticket workers running right now
+    GET  /api/employees/{id}                 {id, name, job, rules, skills: {own, note}, memory: {general, projects: [{project, text}]}}
     GET  /api/employees                      {employees: [{id, name, job, state: busy|idle, project, ticket, title, step,
                                              plain_step, started, host, also?}], busy, idle, at}: who works on what
                                              (format: docs/EMPLOYEES.md); /api/workers rows also carry `employee`
@@ -1723,6 +1724,14 @@ async def employees_status(req: Request):
                          "node": NODE_NAME, **({"error": "the ticket runner isn't up"} if worker_status is None else {})})
 
 
+async def employee_detail(req: Request):
+    """GET /api/employees/{id}: the employee's job, full rules, skills note and scrubbed memory (read-only)."""
+    if not _authorized(req):
+        return _deny(req)
+    d = await asyncio.to_thread(employees.detail, req.path_params["id"])
+    return JSONResponse(d) if d else JSONResponse({"error": "No such employee."}, status_code=404)
+
+
 async def accounts_switch(req: Request):
     """POST /api/accounts/switch {account?: email|#, engine?: claude|gemini|auto}: the same switch as the
     /account, /claude, /gemini, /engine chat commands (synced to every node); {reply} is the chat-style result."""
@@ -1883,6 +1892,7 @@ app = Starlette(routes=[
     Route("/api/tickets/{ref}", ticket_view, methods=["GET", "POST"]),
     Route("/api/workers", workers),
     Route("/api/employees", employees_status),
+    Route("/api/employees/{id}", employee_detail),
     Route("/api/accounts/switch", accounts_switch, methods=["POST"]),
     Route("/api/app/latest", app_latest),
     Route("/api/app/apk", app_apk),

@@ -2562,12 +2562,38 @@ function drawWorkersNow() {
       h("div", { class: "estrip" }, ...staff.map(chip)),
       h("span", { class: "epill", text: `${working} working · ${staff.length - working} idle` })) : null,
     openEmp ? cardFor(openEmp) : null,
+    openEmp ? h("button", { class: "btn eprofile", type: "button", "data-profile": openEmp.id, text: "Instructions, skills and memory", onclick: () => showEmpProfile(openEmp.id) }) : null,
     h("div", { class: "wsect", text: `Tasks · ${items.length} running` }),
     ...items.map(jobRow),
     note ? h("p", { class: "muted wnote", text: note }) : null].filter(Boolean));
   const strip = list.querySelector(".estrip");
   if (strip && stripScroll) strip.scrollLeft = stripScroll;
   drawWorkerDetail(items.find(w => w.ref === shown));
+}
+
+// Read-only profile of an employee in its own full-screen sheet, so long text never pushes the running tasks down (ticket 28a33d62).
+async function showEmpProfile(id) {
+  document.getElementById("eprof")?.remove();
+  const body = h("div", { class: "eprof-body" }, h("p", { class: "muted", text: "Loading…" }));
+  const close = () => sheet.remove();
+  const sheet = h("div", { id: "eprof", class: "eprof", role: "dialog", "aria-modal": "true" },
+    h("div", { class: "eprof-top" }, h("button", { class: "back", type: "button", "aria-label": "Close", text: "‹", onclick: close }), h("b", { text: "Employee" })), body);
+  document.body.append(sheet);
+  const sect = (title, ...kids) => h("section", {}, h("div", { class: "wsect", text: title }), ...kids);
+  const pre = t => h("pre", { class: "eprof-text", text: t });
+  try {
+    const d = await api(`/api/employees/${encodeURIComponent(id)}`);
+    const projects = d.memory?.projects || [];
+    body.replaceChildren(
+      h("div", { class: "wd-emp" }, empAvatar(d.id, [d], "big"), h("div", {}, h("b", { class: "wd-ename", text: d.name }), h("div", { class: "muted small", text: d.job }))),
+      sect("Instructions", d.rules?.length ? h("ul", { class: "eprof-rules" }, ...d.rules.map(r => h("li", { text: r }))) : h("p", { class: "muted", text: "No instructions of their own." })),
+      sect("Skills", h("p", { text: d.skills?.note || "No skills of their own." })),
+      sect("Memory · general", d.memory?.general ? pre(d.memory.general) : h("p", { class: "muted", text: "Nothing yet." })),
+      ...projects.map(p => sect(`Memory · ${p.project}`, h("details", {}, h("summary", { text: "Show notes" }), pre(p.text)))),
+      projects.length ? null : h("p", { class: "muted small", text: "No project notes yet." }));
+  } catch (e) {
+    body.replaceChildren(h("p", { class: "muted", text: "Couldn't load this employee. " + (e.message || "") }));
+  }
 }
 
 function drawUsage() {

@@ -613,3 +613,11 @@ a.ecard:hover { background: var(--field); }
 .wd-emp { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .wd-ename { font-size: 18px; }
 .noemp { color: var(--muted); }
+
+/* Employee profile sheet (ticket 28a33d62) */
+.eprofile { margin: 0 0 8px; width: 100%; }
+.eprof { position: fixed; inset: 0; z-index: 50; background: var(--bg); overflow-y: auto; }
+.eprof-top { display: flex; align-items: center; gap: 10px; padding: 10px 14px; position: sticky; top: 0; background: var(--bg); }
+.eprof-body { max-width: 720px; margin: 0 auto; padding: 4px 16px 40px; }
+.eprof-text { white-space: pre-wrap; word-break: break-word; font: inherit; font-size: 14px; background: var(--card); border-radius: 12px; padding: 10px 12px; margin: 6px 0; }
+.eprof-rules { padding-left: 20px; } .eprof-rules li { margin: 6px 0; }
