@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .config import AGY_CLI, AGY_WORKER_MODEL, HERE, INBOX, JARVIS_ENGINE, LOGS, MAC_NEVER_DO, SHOTS, STATE
-from . import accounts, hookset, usagewatch
+from . import accounts, hands, hookset, usagewatch
 from .runner import NEEDS_ME, progress_text
 
 log = logging.getLogger("jarvis.mac")
@@ -27,6 +27,7 @@ PY = HERE / ".venv/bin/python"
 MAC_SESSION_MAX_USES = 10
 MAC_SESSION_MAX_AGE = 6 * 3600
 MAC_STALL_SECONDS = 25 * 60
+TOUCHED = "Stopped: you used the Mac, so I let go of it at once. The task isn't finished and won't continue by itself; tell me if you want it done again."
 
 # notify(task, text, photos, question) — a job that finished after mac_task stopped waiting
 Notify = Callable[[str, str, list[Path], bool], Awaitable[None]]
@@ -55,6 +56,8 @@ How to get things done, in this order of preference:
   see: add --keep, then it stays until he closes it. Never pile up tabs (tickets 3a61de45, 81332fee).
 - Never copy his Chrome profile's cookies, Login Data or Local State into another browser or folder: Google then
   signs him out of all his accounts (ticket c09280c2). Work in his real Chrome instead.
+- The moment Sanjar touches the mouse, trackpad or keyboard, this task is stopped: every click asks first
+  (core/hands.py). Never work around a "STOPPED" or "NOT DONE" answer from a tool.
 - Save a screenshot of the end result as a PNG in {shots}/ when it's something visible.
 - Telegram on the Mac holds several accounts (Sanjar's main one, his second one, and Jarvis's own): switch with
   the account button at the bottom. To find a chat, message or file someone sent, check EVERY account and EVERY
@@ -77,6 +80,13 @@ class MacWorker:
         self.proc: asyncio.subprocess.Process | None = None
         self.current = ""          # task being done
         self.log_path: Path | None = None
+        self.hands = ""            # its core/hands.py session
+
+    async def _stop_when_touched(self) -> None:
+        """He touched the Mac: the control has already stopped (core/hands.py); the task ends with it."""
+        while not hands.stopped(self.hands):
+            await asyncio.sleep(0.2)
+        self.stop()
 
     def _load_sessions(self) -> dict:
         try:
@@ -148,14 +158,17 @@ class MacWorker:
                            "Bash(diskutil erase:*)", "Bash(csrutil:*)"]
                     if session := self._session("claude"):
                         cmd += ["--resume", session]
+                guard, self.hands = None, ""
                 mac_email = accounts.active_email() if run_engine == "antigravity" else ""
                 try:
                     with self.log_path.open("a" if attempt else "w") as logfile:
                         self.proc = await asyncio.create_subprocess_exec(
                             *cmd, cwd=WORKDIR, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                             stderr=asyncio.subprocess.STDOUT, limit=50_000_000,
-                            env={**os.environ, "JARVIS_APP_CHAT": app_chat, "JARVIS_OWNER": "mac"},
+                            env=(env := {**hands.env("mac"), "JARVIS_APP_CHAT": app_chat}),
                             start_new_session=True)
+                        self.hands = env.get("JARVIS_HANDS", "mac")
+                        guard = asyncio.create_task(self._stop_when_touched())
                         timed_out = False
                         while True:
                             try:
@@ -223,7 +236,12 @@ class MacWorker:
                     log.exception("mac worker crashed")
                     is_error, result = True, f"The Mac worker crashed: {e}"
                 finally:
+                    if guard:
+                        guard.cancel()
                     self.proc, self.current = None, ""
+                if hands.stopped(self.hands) == "touch":
+                    log.info("mac task stopped by a touch: %s", task)
+                    return TOUCHED, sorted(shots.glob("*.png")), False
                 if attempt == 0 and run_engine == "antigravity" and is_error and accounts.LIMIT_TEXT.search(result[-400:]):
                     sw = await accounts.handle_usage_limit(mac_email, reason="mac_quota")
                     if sw.switched:
@@ -257,6 +275,9 @@ class MacWorker:
 
     def stop(self) -> bool:
         if self.proc and self.proc.returncode is None:
+            pid = getattr(self.proc, "pid", 0)
+            if pid and hands.IS_MAC:             # every command it started too, detached ones as well
+                hands.stop_owner("", pid, wait=False)
             self.proc.terminate()
             return True
         return False
@@ -268,14 +289,19 @@ class MacWorker:
 
 async def run_quick(script: str, language: str = "shell", timeout: float = 30) -> str:
     """One shell or AppleScript snippet, for instant things (volume, open an app, lock the screen)."""
-    cmd = ["osascript", "-e", script] if language.lower() in ("applescript", "osascript") else ["/bin/zsh", "-c", script]
-    proc = await asyncio.create_subprocess_exec(*cmd, cwd=WORKDIR, stdin=asyncio.subprocess.DEVNULL,
+    osascript = str(hands.BIN / "osascript") if hands.IS_MAC else "osascript"
+    cmd = [osascript, "-e", script] if language.lower() in ("applescript", "osascript") else ["/bin/zsh", "-c", script]
+    env = hands.env("run")
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=WORKDIR, stdin=asyncio.subprocess.DEVNULL, env=env, start_new_session=True,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except TimeoutError:
-        proc.kill()
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)      # what the snippet started too, not only its shell
         return f"Timed out after {timeout:.0f} s (maybe a macOS permission prompt is waiting); use mac_task instead."
+    if hands.stopped(env.get("JARVIS_HANDS", "run")) == "touch":
+        return TOUCHED
     text = out.decode(errors="replace").strip()[-3000:]
     return f"exit {proc.returncode}" + (f"\n{text}" if text else "")
 

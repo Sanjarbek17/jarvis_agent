@@ -103,7 +103,7 @@ def test_drag_and_release_on_disconnect(app):
             ws.send_text(json.dumps(msg))
         ws.send_text(json.dumps({"action": "click", "x": "bad", "y": 1}))
         assert json.loads(next_text(ws))["t"] == "error"
-    ops = [(r["op"], r.get("x"), r.get("y")) for r in inputs.got]
+    ops = [(r["op"], r.get("x"), r.get("y")) for r in inputs.got if r["op"] != "resume"]
     assert ops[:3] == [("down", 10, 20), ("drag", 30, 40), ("drag", 50, 60)]
     assert ops[-1] == ("up", 50, 60)                    # the phone went away mid-drag: the button is let go
 
@@ -116,7 +116,7 @@ def test_finished_drag_is_not_released_again(app):
         ws.send_text(json.dumps({"action": "up", "x": 3, "y": 4}))
         ws.send_text(json.dumps({"action": "key", "key": "nope;rm"}))
         next_text(ws)
-    assert [r["op"] for r in inputs.got] == ["down", "up"]
+    assert [r["op"] for r in inputs.got] == ["resume", "down", "up"]     # resume: he opened the screen (1f6f9959)
 
 
 def test_input_op():
@@ -146,7 +146,7 @@ def test_piled_up_moves_jump_to_the_newest_in_order(app, monkeypatch):
     real = inputs.request
 
     async def request(req, timeout=20):
-        if slow.pop("first", False):
+        if req["op"] == "move" and slow.pop("first", False):
             await asyncio.sleep(0.3)                     # a slow first move: the rest pile up meanwhile
         return await real(req, timeout)
 
@@ -160,7 +160,7 @@ def test_piled_up_moves_jump_to_the_newest_in_order(app, monkeypatch):
         ws.send_text(json.dumps({"action": "move", "x": 30, "y": 30}))
         import time
         time.sleep(0.8)
-    ops = [(r["op"], r.get("x")) for r in inputs.got]
+    ops = [(r["op"], r.get("x")) for r in inputs.got if r["op"] != "resume"]
     assert ops[0] == ("move", 0)
     assert ("move", 20) in ops and len([o for o in ops if o[0] == "move"]) < 10    # the trail was skipped
     assert ops.index(("move", 20)) < ops.index(("click", 20.0)) < ops.index(("move", 30))   # order kept

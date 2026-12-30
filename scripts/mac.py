@@ -13,15 +13,19 @@
     mac.py key cmd+shift+t          one key or a combo: cmd ctrl alt shift + a key name
 
 Coordinates are screen points, top-left = 0,0, the same as the pixels of `shot`.
+Sanjar's own touch of the mouse, trackpad or keyboard stops it at once and for good for this job (core/hands.py):
+it then exits with 75 and says so. Never work around that.
 Needs Accessibility (mouse/keys) and Screen Recording (shot) for the app that runs Jarvis.
 """
 import ctypes
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -31,6 +35,7 @@ import Quartz as Q
 from Foundation import NSArray, NSMutableData
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from core import hands  # noqa: E402
 from core.paths import VAR  # noqa: E402
 
 SHOTS = VAR / "shots"
@@ -52,9 +57,55 @@ def _mark() -> None:
         pass
 
 
-def _post(event) -> None:
+_session = [""]                 # core/hands.py session of this process ("" = by its environment)
+_held: dict = {"mods": [], "mouse": None}     # what our own events hold down: let go of when we're stopped
+_posting = threading.RLock()
+
+
+def _send(event) -> None:
     _mark()
     Q.CGEventPost(Q.kCGHIDEventTap, event)
+
+
+def _post(event) -> None:
+    """Every event goes through here: not one more once Sanjar has touched the Mac (hands.Refused)."""
+    with _posting:
+        hands.check(_session[0])
+        _note_held(event)
+        _send(event)
+
+
+def _note_held(event) -> None:
+    kind = Q.CGEventGetType(event)
+    if kind in (Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown, Q.kCGEventLeftMouseDragged):
+        at = Q.CGEventGetLocation(event)
+        _held["mouse"] = (kind, at.x, at.y)
+    elif kind in (Q.kCGEventLeftMouseUp, Q.kCGEventRightMouseUp):
+        _held["mouse"] = None
+    elif kind in (Q.kCGEventKeyDown, Q.kCGEventKeyUp, Q.kCGEventFlagsChanged):
+        code = Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
+        if code in MOD_KEYS.values():
+            _held["mods"] = [c for c in _held["mods"] if c != code]
+            if Q.CGEventGetFlags(event) & CODE_FLAGS[code]:
+                _held["mods"].append(code)
+
+
+def let_go() -> None:
+    """Stopped half-way: release a key or button we still hold, or his next click would be a drag or a Cmd-click.
+    Only releases, at the pointer's own place; nothing when nothing is held."""
+    with _posting:
+        mouse, mods = _held["mouse"], _held["mods"]
+        _held.update(mouse=None, mods=[])
+        if mouse:
+            right = mouse[0] == Q.kCGEventRightMouseDown
+            e = Q.CGEventCreateMouseEvent(None, Q.kCGEventRightMouseUp if right else Q.kCGEventLeftMouseUp,
+                                          cursor(), Q.kCGMouseButtonRight if right else Q.kCGMouseButtonLeft)
+            Q.CGEventSetFlags(e, 0)
+            _send(e)
+        for code in reversed(mods):
+            e = Q.CGEventCreateKeyboardEvent(None, code, False)
+            Q.CGEventSetFlags(e, 0)
+            _send(e)
 
 KEYS = {
     "return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "esc": 53,
@@ -72,6 +123,7 @@ MODS = {"cmd": Q.kCGEventFlagMaskCommand, "command": Q.kCGEventFlagMaskCommand,
         "shift": Q.kCGEventFlagMaskShift, "fn": Q.kCGEventFlagMaskSecondaryFn}
 # the modifier keys themselves, pressed and let go around a combo (ticket 59c7e073)
 MOD_KEYS = {"cmd": 55, "command": 55, "shift": 56, "alt": 58, "option": 58, "ctrl": 59, "control": 59, "fn": 63}
+CODE_FLAGS = {code: MODS[name] for name, code in MOD_KEYS.items()}
 # Arrow and navigation keys natively carry NumericPad | SecondaryFn; stripping them makes Mission Control ignore ctrl+arrow.
 NAV_KEYS = {115, 116, 119, 121, 123, 124, 125, 126}
 NAV_FLAGS = Q.kCGEventFlagMaskNumericPad | Q.kCGEventFlagMaskSecondaryFn
@@ -366,6 +418,7 @@ def switch_space(space_id: int = 0, index: int = 0) -> None:
             time.sleep(0.35)
     time.sleep(0.4)
     if cg.CGSGetActiveSpace(cid) != ids[tgt_pos]:
+        hands.check(_session[0])
         disp_id = str(entry.get("Display Identifier") or "")
         if disp_id:
             cf_disp = cf.CFStringCreateWithCString(None, disp_id.encode(), 0x08000100)
@@ -389,7 +442,8 @@ end run"""
 
 def focus(pid: int, title: str = "") -> None:
     """Bring that app's window to the front (the window with that title if it has one)."""
-    done = subprocess.run(["osascript", "-e", FOCUS_SCRIPT, str(int(pid)), title], capture_output=True, text=True, timeout=10)
+    hands.check(_session[0])
+    done = subprocess.run(["/usr/bin/osascript", "-e", FOCUS_SCRIPT, str(int(pid)), title], capture_output=True, text=True, timeout=10)
     if done.returncode:
         raise RuntimeError(done.stderr.strip()[:200] or "Couldn't switch to that window.")
 
@@ -410,6 +464,10 @@ def handle(req: dict) -> tuple[dict, bytes]:
         return {"ok": True, "spaces": spaces()}, b""
     if not AS.AXIsProcessTrusted():
         raise RuntimeError("Accessibility is off for Jarvis, so it can't use the mouse or keyboard.")
+    if op == "resume":                      # Sanjar opened the Mac's screen in the app (again): a new session
+        new_remote_session()
+        return {"ok": True}, b""
+    remote_may_control()
     if op == "focus":
         focus(req["pid"], req.get("title") or "")
         return {"ok": True}, b""
@@ -442,7 +500,39 @@ def handle(req: dict) -> tuple[dict, bytes]:
     return {"ok": True}, b""
 
 
+REMOTE_BACK = 30          # seconds without a touch before his app may go on in the same view (older clients)
+
+
+def new_remote_session() -> None:
+    let_go()
+    _session[0] = f"remote.{os.getpid()}-{time.time_ns() // 1_000_000:x}"
+
+
+def remote_may_control() -> None:
+    """Sanjar's own remote control stops at a touch too, until he opens the screen again or the Mac is left alone."""
+    if not _session[0] or (hands.stopped(_session[0]) and not hands.in_use(REMOTE_BACK)):
+        new_remote_session()
+    try:
+        if not (hands.DIR / "sessions" / _session[0] / "began").exists():
+            hands.begin(_session[0], register=False)
+        hands.check(_session[0])
+    except hands.Refused:
+        let_go()
+        if hands.stopped(_session[0]):
+            raise RuntimeError("Stopped: the Mac was touched. Open its screen again to go on controlling it.")
+        raise
+
+
+def _release_when_stopped() -> None:
+    """A button held from the phone must not stay down when a touch stops the remote control."""
+    while True:
+        time.sleep(0.1)
+        if (_held["mouse"] or _held["mods"]) and _session[0] and hands.stopped(_session[0]):
+            let_go()
+
+
 def serve() -> None:
+    threading.Thread(target=_release_when_stopped, daemon=True).start()
     out = sys.stdout.buffer
     for line in sys.stdin.buffer:
         try:
@@ -468,11 +558,27 @@ def main(args: list[str]) -> None:
     if cmd != "check" and cmd != "shot" and not AS.AXIsProcessTrusted():
         sys.exit("Accessibility is not allowed for Jarvis, so it can't use the mouse or keyboard. "
                  "Run `mac.py check` and tell Sanjar.")
-    if cmd == "check":
+    if cmd in ("click", "move", "drag", "scroll", "type", "key"):
+        def ended(_sig, _frame):
+            raise hands.Refused(hands.STOPPED_TEXT)
+        signal.signal(signal.SIGTERM, ended)              # stopped by the watcher: let go of keys first
+        try:
+            hands.begin()
+            act(cmd, rest, nums)
+        except hands.Refused as e:
+            let_go()
+            print(e, file=sys.stderr)
+            sys.exit(hands.EXIT)
+    elif cmd == "check":
         check()
     elif cmd == "shot":
         shot(rest[0] if rest else "")
-    elif cmd == "click":
+    else:
+        sys.exit(__doc__)
+
+
+def act(cmd: str, rest: list[str], nums: list[float]) -> None:
+    if cmd == "click":
         click(*nums[:2], right="--right" in rest, double="--double" in rest)
     elif cmd == "move":
         _mouse(Q.kCGEventMouseMoved, *nums[:2])
@@ -484,8 +590,6 @@ def main(args: list[str]) -> None:
         type_text(sys.stdin.read() if rest == ["-"] else " ".join(rest))
     elif cmd == "key":
         key(rest[0])
-    else:
-        sys.exit(__doc__)
 
 
 if __name__ == "__main__":

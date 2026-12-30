@@ -249,6 +249,11 @@ async def spaces() -> list[dict]:
     return head.get("spaces") or []
 
 
+async def resume() -> None:
+    """Sanjar opened the Mac's screen in the app: he may control it (again) after a touch of the Mac stopped him."""
+    await inputs.request({"op": "resume"})
+
+
 async def wake() -> None:
     """Wake the display (it's asleep when nobody's at the Mac and the picture is black)."""
     _mark_remote()                                        # "-u" counts as user activity: the guard would see a touch
@@ -333,6 +338,7 @@ class Local:
     @staticmethod
     async def wake() -> None:
         await wake()
+        await resume()
 
     @staticmethod
     async def screen(width: int = 1280) -> tuple[bytes, int, int]:

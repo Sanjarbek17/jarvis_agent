@@ -206,6 +206,7 @@ def handlers(mac, guard) -> dict[str, Handler]:
 
     async def wake(a):
         await macremote.wake()
+        await macremote.resume()
         return {}
 
     async def release(a):

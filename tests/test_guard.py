@@ -258,6 +258,8 @@ def test_mac_tool_marks_every_event(tmp_path, monkeypatch):
     posted = []
     monkeypatch.setattr(mac, "AUTOMATION", tmp_path / "automation_input")
     monkeypatch.setattr(mac.Q, "CGEventPost", lambda tap, e: posted.append(e))
+    monkeypatch.setattr(mac.hands, "check", lambda key: None)
+    monkeypatch.setattr(mac, "_note_held", lambda e: None)
     mac._marked[0] = 0.0
     mac._post("event")
     assert posted == ["event"] and (tmp_path / "automation_input").exists()

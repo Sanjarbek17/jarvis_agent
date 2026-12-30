@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -379,8 +379,16 @@ class WorkerProc:
             self.terminate_at = time.monotonic()
         if procid.reused(self.entry):
             return                 # it's gone and its pid is another process's now
+        self._stop_commands()
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(self.pid, signal.SIGTERM)     # the worker leads its own group: its tools stop too
+            os.killpg(self.pid, signal.SIGTERM)
+
+    def _stop_commands(self) -> None:
+        """Each command a worker runs leads its own process group, so the worker's group doesn't hold them: on the
+        Mac they're found by parentage and session, detached ones too (ticket 1f6f9959). Servers have their scope."""
+        if not hands.IS_MAC:
+            return
+        hands.stop_owner("", self.pid, wait=False)       # looks before the worker is gone and its children orphans
 
     def force_kill(self) -> None:
         self.force_killed = True
@@ -891,6 +899,9 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   (for chrome, node, python...). This worker's own command line holds this whole text, so such a pattern
   matches and kills YOU (ticket 4738b079 died that way). Stop only the exact PIDs you started yourself,
   and tell any sub-agent you start the same.
+- Sanjar's own touch of the Mac stops everything that controls it, for good for this ticket (core/hands.py): a tool
+  then answers "STOPPED" (or "NOT DONE" while he is using it). Never work around that. Control the Mac only through
+  scripts/mac.py, real_chrome.py, or plain `osascript` / `open`; prefer ways that need no screen at all.
 - Never open pages in Sanjar's own Chrome with `open` (it's blocked: they were never closed). Use a headless
   browser; only when a page needs his logins: {HERE / ".venv/bin/python"} {HERE / "scripts/real_chrome.py"} open <url>
   [--profile "Profile 4"], then `real_chrome.py close --window <id>` when done (closed anyway when this ticket ends).
@@ -2231,8 +2242,8 @@ class Runner:
                         with path.open("ab") as out:
                             proc = await asyncio.create_subprocess_exec(
                                 *wcmd, cwd=dirs[0], stdin=asyncio.subprocess.DEVNULL,
-                                env={**os.environ, **GIT_ENV, "JARVIS_APP_CHAT": origin.get(card.ref).get("chat", ""),
-                                     "JARVIS_OWNER": card.ref, **scope_env},
+                                env={**hands.env(card.ref), **GIT_ENV, "JARVIS_APP_CHAT": origin.get(card.ref).get("chat", ""),
+                                     **scope_env},
                                 stdout=out, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
                         handle = WorkerProc(proc.pid, proc)
                         _set_worker(card.ref, {"pid": proc.pid, "born": procid.identity(proc.pid),
@@ -2485,6 +2496,7 @@ class Runner:
                         with contextlib.suppress(Exception):
                             await remote.sync_hosted_dns(host)
                     else:
+                        await asyncio.to_thread(hands.stop_owner, card.ref)   # nothing of it controls the Mac any more
                         await close_chrome_of(card.ref)          # the Chrome windows it opened for this ticket
                         kept = [why for repo, wt in worktrees
                                 if (why := await asyncio.to_thread(remove_worktree, repo, wt, card.ref))]
