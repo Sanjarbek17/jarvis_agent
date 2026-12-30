@@ -16,6 +16,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 
+from . import employees
 from .config import PROJECTS, STATE, reload_projects
 
 DB = STATE / "boards.db"
@@ -121,6 +122,7 @@ def details(ref: str) -> dict:
 def add_ticket(project: str, title: str, body: str, queued: bool = True, status: str = "", sprint: str = "",
                note: str = "", start_after: str = "", after: str = "", host: str = "", employee: str = ""):
     ref, now = secrets.token_hex(4), _now()
+    employee = employee or employees.pick(title, body)     # never anonymous (ticket abd14ccc)
     with _db() as con:
         con.execute("INSERT INTO tickets (ref, project, title, body, status, jarvis, note, sprint, created, edited, "
                     "start_after, after, host, employee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

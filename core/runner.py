@@ -1980,6 +1980,11 @@ class Runner:
 
     async def _run_ticket(self, card: Ticket, adopt: dict | None = None):
         _mark_from_sanjar(card)
+        if not adopt and not card.employee and localboard.is_local(card.project):
+            # a ticket that reached the runner with nobody on it (filed before this rule) gets one now (ticket abd14ccc)
+            card.employee = employees.pick(card.title, localboard.details(card.ref)["text"])
+            if card.employee:
+                localboard.set_fields(card.ref, employee=card.employee)
         intended_host = (adopt or {}).get("host") or board.ticket_host(card)
         if adopt:
             host = intended_host

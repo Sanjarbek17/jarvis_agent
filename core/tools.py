@@ -232,6 +232,10 @@ def make_server(source: str) -> MCPServer:
         """Delete one memory item (by the id shown in recall / memory notes), e.g. a wrong or outdated fact."""
         return "Forgotten." if memory.forget(item_id.strip()) else f"No memory item {item_id}."
 
+    def _staffed(fn):
+        fn.__doc__ = fn.__doc__.replace("{STAFF}", employees.describe_staff())   # current staff, from config/employees.json
+        return fn
+
     def _parse_host_arg(host: str, on_mac: bool) -> tuple[bool, str]:
         raw = (host or "").strip()
         if raw:
@@ -241,6 +245,7 @@ def make_server(source: str) -> MCPServer:
         return False, ""
 
     @server.tool()
+    @_staffed
     async def add_task(project: str, task: str, request: str, done_when: str, limits: str = "", assumptions: str = "",
                        original_message: str = "", on_mac: bool = False, host: str = "", employee: str = "",
                        ctx: Context = None) -> str:
@@ -256,8 +261,8 @@ def make_server(source: str) -> MCPServer:
         never add wishes of your own. Empty if none.
         original_message: his message exactly as he typed or said it (all of them if it took several), kept as a
         small reference at the bottom. Leave passwords, keys and tokens out of every field.
-        employee: the employee (id from employees.staff(): designer, builder, builder-2, tester, researcher) who
-        does it, by job; you are the lead and assign by job. Empty = an anonymous worker. Boards on the Mac only.
+        employee: the employee who does it, by job; you are the lead and assign by job. Staff: {STAFF}.
+        Empty = the lead picks by the ticket's words (never an anonymous worker). Boards on the Mac only.
         Leave host empty and on_mac=False normally: projects route
         automatically to their configured server, and when a server is offline,
         unpinned server-project tickets automatically fall back to any other available server
@@ -290,6 +295,7 @@ def make_server(source: str) -> MCPServer:
                 + f": {task}" + _followed(o, project))
 
     @server.tool()
+    @_staffed
     async def queue_ticket(project: str, ticket: str, on_mac: bool = False, host: str = "", employee: str = "",
                            ctx: Context = None) -> str:
         """Hand an EXISTING ticket on the project's board to Jarvis (sets its Jarvis column to Queued).
@@ -298,8 +304,8 @@ def make_server(source: str) -> MCPServer:
         any available server, or the Mac if no server is up — never set on_mac=True
         for a server project just because a server is offline). Set host="<server>" / "mac" (or host="project" to clear a
         pin back to the project's default) only when Sanjar explicitly wants a specific machine.
-        employee: assign it to an employee by job (designer, builder, builder-2, tester, researcher), or "none" to
-        clear; empty leaves it as it is. Boards on the Mac only."""
+        employee: assign it to an employee by job. Staff: {STAFF}. Empty keeps the current one (a ticket with none
+        gets one picked by its words); "none" is not allowed. Boards on the Mac only."""
         if project not in board.boards():
             return f"Unknown project {project!r}. Known: {', '.join(board.boards())}"
         found = await board.find_open(project, ticket)
@@ -314,6 +320,10 @@ def make_server(source: str) -> MCPServer:
             emp = employees.resolve(employee) if employee else None
         except ValueError as e:
             return str(e)
+        if emp == "":
+            return "Every ticket needs an employee: name one, or leave employee empty to keep the current one."
+        if emp is None and not getattr(t, "employee", "") and t.jarvis != "Working" and localboard.is_local(project):
+            emp = employees.pick(t.title, localboard.details(t.ref)["text"])     # never run anonymous (ticket abd14ccc)
         if emp is not None:
             if not localboard.is_local(project):
                 return f"{project}'s board isn't on the Mac, so its tickets can't be assigned to an employee."

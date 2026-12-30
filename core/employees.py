@@ -7,8 +7,8 @@ rules and the memory. Employees work across ALL projects, so the memory is split
     <var>/employees/<id>/general.md            lessons that hold everywhere (Sanjar's taste, how he likes things)
     <var>/employees/<id>/projects/<project>.md that project's details; only loaded for a run on that project
 
-The staff list is config/employees.json (easy to edit; add an entry to hire someone). Tickets with no employee run
-exactly as before. Several employees on one piece of work: core/teamwork.py. Live status: `status()`.
+The staff list is config/employees.json (easy to edit; add an entry to hire someone). A ticket filed with no employee gets one
+from `pick()` (localboard.add_ticket). Several employees on one piece of work: core/teamwork.py. Live status: `status()`.
 """
 import json
 import re
@@ -51,6 +51,37 @@ def resolve(name: str) -> str:
     if n not in staff():
         raise ValueError(f"no employee {name!r}. Staff: {', '.join(staff()) or 'none'}")
     return n
+
+
+KEYWORDS = {                      # job -> words in a ticket that point to it (checked after "led by <employee>")
+    "tester": ("test the", "verify", "qa ", "reproduce", "check that it works", "try it like"),
+    "researcher": ("research", "find out", "compare", "investigate", "options for", "which library"),
+    "designer": ("mockup", "redesign", "ui design", "layout", "look of", "screen design"),
+    "game-designer": ("game design", "puzzle", "pacing", "kanji order", "gameplay"),
+    "artist-3d": ("3d ", "animation", "lighting", "render"),
+}
+DEFAULT = "builder"
+
+
+def pick(title: str, text: str = "") -> str:
+    """The employee a ticket with no explicit one goes to (the lead assigns by job): the one it says leads it
+    ("led by the Game Designer"), else the best keyword match, else the Builder. "" only if the staff list is empty."""
+    st = staff()
+    if not st:
+        return ""
+    low = f"{title}\n{text}".lower()
+    for emp, e in st.items():
+        for name in {e["name"].lower(), emp}:
+            if re.search(r"\b(led|lead|owned|run) by (the )?" + re.escape(name) + r"\b", low):
+                return emp
+    head = f"{title}\n{text[:1500]}".lower()
+    best = max(((sum(k in head for k in kw), emp) for emp, kw in KEYWORDS.items() if emp in st), default=(0, ""))
+    return best[1] if best[0] else (DEFAULT if DEFAULT in st else next(iter(st)))
+
+
+def describe_staff() -> str:
+    """The current staff for a tool description: "id (Name: job)" per employee, from config/employees.json."""
+    return "; ".join(f"{k} ({v['name']}: {v['job']})" for k, v in staff().items()) or "none"
 
 
 # ---- memory -------------------------------------------------------------------------------------------------------
