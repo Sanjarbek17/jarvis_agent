@@ -4,7 +4,7 @@ Jarvis is the lead. It assigns tickets to **employees**, each with a fixed job, 
 instead of anonymous workers. Employees work across ALL projects.
 
 ## Staff
-`config/employees.json`: `{id: {name, job, rules: [..]}}`. Edit it to hire, fire or retune. Starting staff: `designer`,
+`config/employees.json`: `{id: {name, job, rules: [..]}}`. Edit it to hire, fire or retune. Starting staff: `designer`, `game-designer`, `artist-3d`, `japanese-teacher` (game work: Game Designer owns play, puzzles, kanji order and pacing; the Designer keeps menus, journal and other screens),
 `builder`, `builder-2`, `tester`, `researcher`. List: `scripts/employee.py list`.
 
 ## Assigning
