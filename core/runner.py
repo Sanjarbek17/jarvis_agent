@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, board, employees, folderlinks, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -878,6 +878,7 @@ def _worker_prompt(t: Ticket, shots: Path) -> str:
 Sanjar is away from the computer and won't approve anything, so work on your own until it's done.
 {rules_block}
 {GIT_FLOW}
+- Put `{t.ref}` in your branch name and in every commit message (e.g. "... (ticket {t.ref})"): the automatic code review finds your work by it.
 - The Mac has only 8 GB of RAM and other workers may be running. Wrap heavy commands (Gradle /
   Flutter / Xcode builds, emulators, Docker builds, video renders, big local models) in
   {HERE / "scripts/heavy.py"} <command> so only one runs at a time, and stop what you started
@@ -2577,7 +2578,16 @@ class Runner:
             if counts.pop(card.ref, None) is not None:   # it finished: earlier restarts / retries don't count any more
                 path.write_text(json.dumps(counts))
         log.info("%s %s", card.ref, status)
-        await self.notify(card, kind, question or result, photos)
+        if status == "Done" and autoreview.silent(card, result):
+            log.info("%s: clean automatic review, Sanjar is told nothing", card.ref)
+        else:
+            await self.notify(card, kind, question or result, photos)
+        if status == "Done":
+            # after Sanjar has the result: the Code Reviewer's background review must never delay it (ticket c015af84)
+            try:
+                await autoreview.after_done(card, result)
+            except Exception:
+                log.exception("%s: queueing its automatic review failed", card.ref)
 
     async def _handed_over(self, card: Ticket, ran_on: str, result: str) -> bool:
         """If a ticket was reassigned to another host, put it back in the queue for that machine (not Done/Needs me).
