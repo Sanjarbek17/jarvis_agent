@@ -415,6 +415,17 @@ async def find_people(query: str) -> tuple[list, list]:
     return sure, maybe
 
 
+def _ambiguous_reply(query: str, sure: list, maybe: list, no_match: str, tail: str = "; ask Sanjar:",
+                     with_id: bool = False) -> str:
+    """The tools' reply when `query` doesn't resolve to exactly one person: no match, or a list to ask Sanjar about."""
+    found = sure or maybe
+    if not found:
+        return f"No contact or chat matches {query!r}. {no_match}"
+    names = "".join(f"\n- {contacts.name_of(u)}" + (f" (@{u.username})" if getattr(u, "username", "") else "")
+                    + (f", id {u.id}" if with_id else "") for u in found[:10])
+    return f"Not sure who {query!r} is ({len(found)} {'matches' if sure else 'maybe'}){tail}{names}"
+
+
 async def block_contact(query: str) -> str:
     """The block_contact tool: find who Sanjar means and block them on Telegram."""
     q = query.strip()
@@ -434,12 +445,8 @@ async def block_contact(query: str) -> str:
 
     sure, maybe = await find_people(query)
     if len(sure) != 1:
-        found = sure or maybe
-        if not found:
-            return (f"No contact or chat matches {query!r}. Ask Sanjar for the name as saved, an "
-                    "@username, or their Telegram user ID.")
-        names = "".join(f"\n- {contacts.name_of(u)}" + (f" (@{u.username})" if getattr(u, 'username', '') else "") for u in found[:10])
-        return f"Not sure who {query!r} is ({len(found)} {'matches' if sure else 'maybe'}); ask Sanjar:{names}"
+        return _ambiguous_reply(query, sure, maybe, "Ask Sanjar for the name as saved, an "
+                                "@username, or their Telegram user ID.")
     person = sure[0]
     if person.id == OWNER_ID:
         return "Cannot block Sanjar."
@@ -487,12 +494,8 @@ async def call_contact(query: str, message: str) -> str:
     """The call_contact tool: find who I mean and call them now, or right after my call ends."""
     sure, maybe = await find_people(query)
     if len(sure) != 1:
-        found = sure or maybe
-        if not found:
-            return (f"No contact or chat matches {query!r}. Ask Sanjar for the name as saved, or an "
-                    "@username; the person must be in the Jarvis account's contacts or chats.")
-        names = "".join(f"\n- {contacts.name_of(u)}" + (f" (@{u.username})" if u.username else "") for u in found[:10])
-        return f"Not sure who {query!r} is ({len(found)} {'matches' if sure else 'maybe'}); ask Sanjar:{names}"
+        return _ambiguous_reply(query, sure, maybe, "Ask Sanjar for the name as saved, or an @username; "
+                                "the person must be in the Jarvis account's contacts or chats.")
     person = sure[0]
     if person.id == OWNER_ID and not CALL_SANJAR:
         return "Sanjar asked never to be phoned; tell him in text instead."
@@ -502,6 +505,21 @@ async def call_contact(query: str, message: str) -> str:
         return f"Will call {name} as soon as this call ends."
     asyncio.create_task(call_someone(person.id, name, message))
     return f"Calling {name} now; Sanjar gets the transcript in Telegram afterwards."
+
+
+async def send_text(query: str, text: str) -> str:
+    """The send_text tool: find who I mean and send them a text from Jarvis's own account."""
+    if not text.strip():
+        return "Nothing to send: the text is empty."
+    sure, maybe = await find_people(query)
+    if len(sure) != 1:
+        return _ambiguous_reply(query, sure, maybe, "Ask Sanjar for the name as saved, or an @username; "
+                                "nothing was sent.", tail="; nothing sent. Ask Sanjar:", with_id=True)
+    person = sure[0]
+    name = contacts.name_of(person)
+    sent = await tg.send_message(person, text)
+    log.info("text sent to %s (id %s) from Jarvis's account, message id %s", name, person.id, sent.id)
+    return f"Sent to {name} (id {person.id}) from Jarvis's own account, message id {sent.id}."
 
 
 async def call_someone(user_id: int, name: str, message: str):
@@ -1416,6 +1434,7 @@ async def main():
     tools.hooks.hang_up = hang_up
     tools.hooks.call_contact = call_contact
     tools.hooks.block_contact = block_contact
+    tools.hooks.send_text = send_text
     tools.hooks.unblock_contact = unblock_contact
     tools.hooks.worker_progress = runner.progress
     runner.message = lambda text: relay(tgfmt.plain(text))   # e.g. the stuck list: Jarvis decides, not me
@@ -1485,7 +1504,7 @@ async def main():
     asyncio.create_task(appserver.serve())
     asyncio.create_task(send_format_samples())
     asyncio.create_task(upwork_bot.poll())                                # Upwork job notices + answers via @findjob17_bot
-    asyncio.create_task(outbox.run(tg, OWNER_ID, appserver.push_file))   # scripts send Sanjar things through us
+    asyncio.create_task(outbox.run(tg, OWNER_ID, appserver.push_file, on_text=send_text))   # scripts send Sanjar things through us
     asyncio.create_task(expenses.send_if_asked(tg, OWNER_ID, app_push))
     asyncio.create_task(flatmates.run(tg, OWNER_ID))                     # found apartments, into the Flatmates group
     asyncio.create_task(aptclient.ensure_asked_details(tg, OWNER_ID))    # ask @Clay0406 for family apartment details once
