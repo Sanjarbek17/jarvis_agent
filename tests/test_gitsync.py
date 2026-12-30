@@ -473,3 +473,20 @@ def test_sync_dev_local_updates_every_worktree_on_dev(tmp_path):
     assert (a / "skill.md").exists()
     assert _git(a, "status", "--porcelain").stdout == ""
     assert _git(live, "status", "--porcelain").stdout == ""
+
+
+def test_auto_sync_project_also_syncs_the_jarvis_repo(monkeypatch):
+    """A finished Jarvis App ticket's web/ change lives in the Jarvis repo: it must be synced to the serving checkouts."""
+    synced, told = [], []
+    monkeypatch.setattr(gitsync, "auto_enabled", lambda: True)
+    monkeypatch.setattr(gitsync, "sync_project", lambda p, *a, **k: synced.append(p) or [{"ok": True}])
+
+    async def fake_tell(p, folders=None):
+        told.append(p)
+
+    monkeypatch.setattr(gitsync, "tell_mac_to_follow", fake_tell)
+    asyncio.run(gitsync.auto_sync_project("Jarvis App"))
+    assert synced == ["Jarvis App", "Jarvis"] and told == ["Jarvis App", "Jarvis"]
+    synced.clear()
+    asyncio.run(gitsync.auto_sync_project("Jarvis"))
+    assert synced == ["Jarvis"]

@@ -992,23 +992,36 @@ async def auto_ensure_project(project: str) -> list[dict]:
         return []
 
 
+# The project whose repo is this assistant itself: its web/ and core/ are served live from the checkouts that
+# sync_project("Jarvis") updates. Any ticket (e.g. a "Jarvis App" one) can change that repo through its extra
+# worktrees, so every finished ticket syncs it too (ticket cd2704df).
+SELF_PROJECT = "Jarvis"
+
+
+def projects_to_sync(project: str) -> list[str]:
+    return [project] if project == SELF_PROJECT else [project, SELF_PROJECT]
+
+
 async def auto_sync_project(project: str) -> list[dict]:
     """Non-fatal hook called after a ticket finishes: push dev & sync dev + secrets to remote nodes, and on a server
-    have the linked Mac follow dev too."""
+    have the linked Mac follow dev too. Also does so for the Jarvis repo itself, whichever project the ticket was
+    in, because tickets of other projects can merge changes to the live website into it."""
     if not auto_enabled():
         return []
-    try:
-        results = await asyncio.wait_for(asyncio.to_thread(sync_project, project), timeout=240)
-        for r in results:
-            if r.get("action") in ("created", "linked"):
-                log.info("gitsync: %s private repo %s for %s", r["action"], r.get("slug"), project)
-        # the Mac isn't one of the SSH target nodes, so a server tells it over the Mac link (ticket 3e3f28dd)
-        if any(r.get("ok") for r in results):
-            await tell_mac_to_follow(project)
-        return results
-    except Exception as e:
-        log.warning("gitsync: auto_sync_project(%s) failed: %s", project, e)
-        return []
+    all_results: list[dict] = []
+    for proj in projects_to_sync(project):
+        try:
+            results = await asyncio.wait_for(asyncio.to_thread(sync_project, proj), timeout=240)
+            for r in results:
+                if r.get("action") in ("created", "linked"):
+                    log.info("gitsync: %s private repo %s for %s", r["action"], r.get("slug"), proj)
+            # the Mac isn't one of the SSH target nodes, so a server tells it over the Mac link (ticket 3e3f28dd)
+            if any(r.get("ok") for r in results):
+                await tell_mac_to_follow(proj)
+            all_results += results
+        except Exception as e:
+            log.warning("gitsync: auto_sync_project(%s) failed: %s", proj, e)
+    return all_results
 
 
 async def sync_all_local_async() -> list[dict]:
