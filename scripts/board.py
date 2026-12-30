@@ -99,8 +99,9 @@ def main() -> int:
         print(f"Cannot add {a.project} ticket with --host mac from a worker: {a.project} runs on "
               f"{board.project_host(a.project)}, not the Mac.", file=sys.stderr)
         return 1
-    if url := relay.target():
+    if url := relay.target_retrying():
         return relayed(sys.argv[1:], url)
+    stale = relay.configured() and not relay.runs_jarvis_here()   # no node answered: this copy may be old (ticket 5908d9fc)
 
     if a.cmd == "list":
         if not localboard.is_local(a.project):
@@ -125,7 +126,9 @@ def main() -> int:
         return 0
     t = localboard.get(a.ref)
     if not t:
-        print(f"No ticket {a.ref} on the boards on the Mac", file=sys.stderr)
+        print(f"No ticket {a.ref} on the boards on the Mac"
+              + (" (the node running Jarvis didn't answer, and this node's copy of the boards can be out of date: "
+                 "try again in a minute)" if stale else ""), file=sys.stderr)
         return 1
     if a.cmd == "show":
         d = localboard.details(t.ref)

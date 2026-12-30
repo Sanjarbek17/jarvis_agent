@@ -174,4 +174,4 @@ def test_a_reload_saves_the_version_it_ran_as_the_next_start_baseline(tmp_path, 
     monkeypatch.setattr(codewatch.asyncio, "sleep", fast)
     asyncio.run(codewatch.reload_when_new_code(lambda: False, repo, loaded, stop=lambda: None))
     assert cluster.LAST_START.read_text() == loaded[0]
-    assert cluster.changes_since_last_start(repo, cluster.LAST_START) == ["change core/macjobs.py"]
+    assert cluster.changes_since_last_start(repo, cluster.LAST_START) == ([], 1)   # a commit with no Restart-note is counted, never quoted

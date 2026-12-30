@@ -92,7 +92,7 @@ RESTART_REASON = VAR / "restart_reason"
 
 
 def note_restart_reason(reason: str, path: Path | None = None) -> None:
-    """Whoever stops Jarvis on purpose leaves the why here; the next start says it in 'Jarvis restarted on X'."""
+    """Whoever stops Jarvis on purpose leaves the why here; the next start says it in 'Jarvis is back on X'."""
     with contextlib.suppress(OSError):
         p = path or RESTART_REASON
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -113,10 +113,13 @@ def take_restart_reason(path: Path | None = None) -> str:
 LAST_START = VAR / "last_started_commit"
 
 
-def changes_since_last_start(repo: Path | None = None, path: Path | None = None, limit: int = 3) -> list[str]:
-    """Plain titles of the work committed since the previous start (merges skipped, '(ticket xxxx)' cut), and
-    remember this start's commit. [] when unknown or nothing new."""
-    import re
+NOTE_TRAILER = "Restart-note:"
+
+
+def changes_since_last_start(repo: Path | None = None, path: Path | None = None) -> tuple[list[str], int]:
+    """What was committed since the previous start, as (plain notes, commits without a note), and remember this
+    start's commit. A plain note is the `Restart-note: <what is different for Sanjar>` line the worker writes in the
+    commit message when it finishes a change; a commit titled for engineers is never quoted. ([], 0) when unknown."""
     import subprocess
     from .config import HERE
     repo, p = repo or HERE, path or LAST_START
@@ -128,52 +131,61 @@ def changes_since_last_start(repo: Path | None = None, path: Path | None = None,
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(head)
         if not head or not old or old == head:
-            return []
-        out = subprocess.run(["git", "-C", str(repo), "log", "--no-merges", "--format=%s", f"{old}..{head}"],
+            return [], 0
+        out = subprocess.run(["git", "-C", str(repo), "log", "--no-merges", "--format=%B%x00", f"{old}..{head}"],
                              capture_output=True, text=True, timeout=15).stdout
     except (OSError, subprocess.SubprocessError):
-        return []
-    titles: list[str] = []
-    for line in out.splitlines():
-        t = re.sub(r"\s*\((?:ticket|tickets)\s+[0-9a-f, -]+\)\s*$", "", line.strip(), flags=re.I).strip()
-        if t and t not in titles:
-            titles.append(t)
-    if len(titles) > limit:
-        titles = titles[:limit] + [f"and {len(titles) - limit} more changes"]
-    return titles
+        return [], 0
+    notes: list[str] = []
+    unnoted = 0
+    for msg in out.split("\0"):
+        if not msg.strip():
+            continue
+        lines = [ln.strip()[len(NOTE_TRAILER):].strip() for ln in msg.splitlines()
+                 if ln.strip().lower().startswith(NOTE_TRAILER.lower())]
+        note = (lines[0] if lines else "").rstrip(". ")[:140]
+        if not note:
+            unnoted += 1
+        elif note not in notes:
+            notes.append(note)
+    return notes, unnoted
 
 
-def _generic_reason(reason: str) -> bool:
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def restart_sentence(reason: str = "", changes: tuple[list[str], int] | list[str] | None = None) -> str:
+    """One plain sentence saying why Jarvis restarted. Never quotes a commit or ticket title, a file or a script
+    name: only a written Restart-note, or something general and true."""
+    notes, unnoted = ([], 0) if not changes else (changes, 0) if isinstance(changes, list) else changes
+    if notes:
+        shown = notes[:2] + ([f"{len(notes) - 2} more"] if len(notes) > 2 else [])
+        extra = " and some internal fixes" if unnoted else ""
+        what = "a change" if len(notes) == 1 else f"{len(notes)} changes"
+        return f"I restarted to load {what}: {_join(shown)}{extra}."
+    if unnoted:
+        return "I restarted to load a few internal fixes."
     r = reason.lower()
-    return "new code" in r and ("load" in r)
-
-
-def describe_restart(where: str, reason: str = "", changes: list[str] | None = None) -> str:
-    """One short plain sentence: what was loaded or what happened, never a script name or a bare commit."""
-    changes = changes or []
-    if changes:
-        extra = "" if not reason or _generic_reason(reason) else f" ({reason})"
-        return f"{where}. New: " + "; ".join(changes) + extra + "."
-    if reason and _generic_reason(reason):
-        return f"{where}. Reason unknown."
-    if reason:
-        return f"{where}: {reason}."
-    return f"{where}. No notes: a crash, a kill or a manual restart."
+    if "internet" in r or "connection" in r:
+        return "I restarted because the internet connection was lost."
+    if "new code" in r and "load" in r:
+        return "I restarted to load updated code."
+    return "I restarted on my own and I don't know why: nothing was recorded, so it may have crashed."
 
 
 def startup_online_message(node: str, primary: str, recovered_from: str = "", standby_end: str = "",
-                           restart_reason: str = "", changes: list[str] | None = None) -> str | None:
+                           restart_reason: str = "", changes: tuple[list[str], int] | list[str] | None = None) -> str | None:
     """Message for Sanjar when Jarvis comes up; routine standby failovers only log (ticket 62a81522)."""
     if not is_primary(node):
         log.info("failed over to %s (%s is offline%s%s)", node, primary,
                  f", {standby_end}" if standby_end else "",
                  f", state synced from {recovered_from}" if recovered_from else "")
         return None
-    where = f"🟢 Jarvis restarted on {node.capitalize()}"
+    head = f"🟢 Jarvis is back on {node.capitalize()}"
     if recovered_from:
-        head = f"🟢 Jarvis is back on {node.capitalize()} (state from {recovered_from.capitalize()}). "
-        return head + describe_restart("Restarted", restart_reason, changes)
-    return describe_restart(where, restart_reason, changes)
+        head += f", with everything carried over from {recovered_from.capitalize()}"
+    return f"{head}. {restart_sentence(restart_reason, changes)}"
 
 DEFAULT_URLS: dict[str, str] = {
     "andijon": "https://node-andijon.sanjarbek17.uz",

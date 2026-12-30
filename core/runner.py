@@ -902,6 +902,7 @@ Sanjar is away from the computer and won't approve anything, so work on your own
 {rules_block}
 {GIT_FLOW}
 - Put `{t.ref}` in your branch name and in every commit message (e.g. "... (ticket {t.ref})"): the automatic code review finds your work by it.
+- In the commit message of the change that Jarvis itself will run (code in core/, scripts/, jarvis.py...), add one last line `Restart-note: <one plain sentence saying what is different for Sanjar now, no file, ticket or technical names>` (e.g. `Restart-note: project lists are laid out more clearly`). The "Jarvis is back" Telegram message quotes only this line; a commit without it reads as "a few internal fixes".
 - The Mac has only 8 GB of RAM and other workers may be running. Wrap heavy commands (Gradle /
   Flutter / Xcode builds, emulators, Docker builds, video renders, big local models) in
   {HERE / "scripts/heavy.py"} <command> so only one runs at a time, and stop what you started
