@@ -40,8 +40,7 @@ def plan(name: str, args: list[str]) -> list[str]:
         if text is None or hands.script_controls(text):
             hands.begin(key)
         return args
-    if why := hands.stopped(key):
-        raise hands.Refused(hands.STOPPED_TEXT if why == "touch" else hands.ENDED_TEXT)
+    hands.refuse_if_stopped(key)
     if hands.owner_of(key) == "mac":
         hands.begin(key)                       # a Mac task's whole job is his screen
     elif hands.in_use(hands.quiet_needed(key)) and "-g" not in args and "--background" not in args:

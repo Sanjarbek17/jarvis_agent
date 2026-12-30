@@ -14,7 +14,7 @@ import pytest
 from core import hands
 from core.hands import Proc
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 REAL_SNAPSHOT = hands.snapshot              # conftest hides the real processes from every test
 mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS")
@@ -22,8 +22,8 @@ mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS")
 
 @pytest.fixture(autouse=True)
 def place(tmp_path, monkeypatch):
-    monkeypatch.setattr(hands, "DIR", tmp_path / "hands")
-    monkeypatch.setattr(hands, "IS_MAC", True)
+    monkeypatch.setattr(hands.sessions, "DIR", tmp_path / "hands")
+    monkeypatch.setattr(hands.sessions, "IS_MAC", True)
     monkeypatch.delenv("JARVIS_OWNER", raising=False)
     monkeypatch.setenv("JARVIS_HANDS", "abc12345.1")
     hands.watcher_says(True)                 # this process plays the watcher
@@ -31,7 +31,7 @@ def place(tmp_path, monkeypatch):
 
 
 def away(seconds: float) -> None:
-    hands._write(hands.DIR / "last_touch", "")
+    hands.write_atomic(hands.DIR / "last_touch", "")
     at = time.time() - seconds
     os.utime(hands.DIR / "last_touch", (at, at))
 
@@ -124,20 +124,20 @@ def test_a_command_that_only_mentions_a_session_isnt_in_it(real_processes, child
 
 def test_control_dies_and_background_work_lives():
     p = procs()
-    hands._register("abc12345.1", 111, 1.0)
+    hands.register("abc12345.1", 111, 1.0)
     assert set(hands.control_pids("abc12345.1", p)) == {111, 112, 131, 130}
-    hands._register("abc12345.1", 121, 999.0)           # an old pid that is another process now
+    hands.register("abc12345.1", 121, 999.0)           # an old pid that is another process now
     assert 121 not in hands.control_pids("abc12345.1", p)
 
 
 def test_a_program_posting_its_own_events_is_adopted_and_stopped(monkeypatch):
     killed = []
-    monkeypatch.setattr(hands, "kill_control", killed.append)
+    monkeypatch.setattr(hands.procs, "kill_control", killed.append)
     away(1)
     hands.Watch().adopt(121, procs())                    # its own CGEventPost while he's working
     assert hands.stopped("abc12345.1") == "touch" and killed == ["abc12345.1"]
     hands.Watch().adopt(202, procs())                    # not Jarvis's: his own tool
-    assert hands.sessions() == ["abc12345.1"]
+    assert hands.all_sessions() == ["abc12345.1"]
 
 
 def test_visible_automated_browser_yes_his_chrome_and_headless_no():
@@ -181,7 +181,7 @@ def start_loop(tmp_path, key="abc12345.1", detached=False):
 
 @pytest.fixture
 def real_processes(monkeypatch):
-    monkeypatch.setattr(hands, "snapshot", REAL_SNAPSHOT)
+    monkeypatch.setattr(hands.procs, "snapshot", REAL_SNAPSHOT)
 
 
 @pytest.fixture
@@ -318,7 +318,7 @@ def test_plain_osascript_and_open_ask_first():
 
 @mac_only
 def test_the_wrapper_is_what_a_worker_runs(monkeypatch):
-    monkeypatch.setattr(hands, "_start_watcher", lambda: None)
+    monkeypatch.setattr(hands.watch, "_start_watcher", lambda: None)
     e = hands.env("abc12345", {**os.environ})
     assert e["PATH"].split(":")[0] == str(hands.BIN) and e["JARVIS_HANDS"].startswith("abc12345.")
     assert hands.env("x", e)["PATH"].count(str(hands.BIN)) == 1
@@ -371,10 +371,10 @@ def test_hook_blocks_the_way_around_and_tells_a_stopped_worker_once():
 
 
 def test_watcher_leaves_when_nobody_needs_it(monkeypatch):
-    monkeypatch.setattr(hands, "snapshot", lambda: {1: Proc(0, 1, "/sbin/launchd")})
+    monkeypatch.setattr(hands.procs, "snapshot", lambda: {1: Proc(0, 1, "/sbin/launchd")})
     w = hands.Watch()
     assert w.tidy()
     w.needed_at -= 2 * w.ACTIVE_FOR
     assert not w.tidy()
-    monkeypatch.setattr(hands, "snapshot", procs)            # a worker lives
+    monkeypatch.setattr(hands.procs, "snapshot", procs)            # a worker lives
     assert w.tidy()

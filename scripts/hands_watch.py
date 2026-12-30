@@ -49,9 +49,7 @@ def main() -> None:
             return event
 
         first = hands.last_touch()                         # before anything else: is he here now?
-        hands._write(hands.DIR / "last_touch", "")
-        import os
-        os.utime(hands.DIR / "last_touch", (first, first))
+        hands.reset_last_touch(first)
         tap = Q.CGEventTapCreate(Q.kCGSessionEventTap, Q.kCGHeadInsertEventTap, Q.kCGEventTapOptionListenOnly,
                                  Q.kCGEventMaskForAllEvents, seen, None)
         if not tap:

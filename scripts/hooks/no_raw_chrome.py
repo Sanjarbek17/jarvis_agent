@@ -49,8 +49,8 @@ def stopped_note() -> str:
         from core import hands
         if hands.stopped() == "touch" and not hands.told():
             return hands.STOPPED_TEXT + " (This command was not run; run it again if it doesn't control the Mac.)"
-    except Exception:
-        pass
+    except ImportError as e:                 # a broken import must be seen, not turn the notice off silently
+        print(f"no_raw_chrome: cannot import core.hands: {e}", file=sys.stderr)
     return ""
 
 
