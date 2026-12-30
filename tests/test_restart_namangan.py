@@ -471,7 +471,7 @@ def test_forwarded_restart_that_cannot_update_reports_log_and_ticket(tmp_path, m
     assert f"WARNING: code NOT updated (dirty_skipped), restarting on old code head={old_head}" in log_text
     reason = (satira / "var" / "restart_reason").read_text()
     assert f"satira stayed on old code (dirty_skipped, head={old_head})" in reason
-    assert "stayed on old code" in cluster.describe_restart("Restarted on Satira", reason)
+    assert "stayed on old code" not in cluster.restart_sentence(reason)   # internal wording is never quoted
     tickets = satira / "var" / "state" / "restart_tickets.json"
     assert restartwait.state(tickets, "66278e59") == "done"
     assert "satira stayed on old code" in restartwait.detail(tickets, "66278e59")

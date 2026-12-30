@@ -668,7 +668,7 @@ def test_startup_online_message_never_alerts_on_standby_even_with_recovered_from
     assert cluster.startup_online_message("madaniyat", "satira", recovered_from="satira") is None
     assert cluster.startup_online_message("madaniyat", "satira", recovered_from="") is None
     assert "back on Satira" in (cluster.startup_online_message("satira", "satira", recovered_from="madaniyat") or "")
-    assert "Jarvis restarted on" in (cluster.startup_online_message("satira", "satira", recovered_from="") or "")
+    assert "Jarvis is back on Satira. " in (cluster.startup_online_message("satira", "satira", recovered_from="") or "")
 
 
 def test_node_agent_follow_dev_pulls_clean_checkout(tmp_path, monkeypatch):
@@ -724,32 +724,51 @@ def test_node_agent_follow_dev_pulls_clean_checkout(tmp_path, monkeypatch):
         assert (local_repo / "core" / "cluster.py").read_text() == "v = 2\n"
 
 
+def _msg(**kw):
+    n = cluster.primary_node()
+    return cluster.startup_online_message(n, n, **kw)
+
+
 def test_online_message_says_why_it_restarted(tmp_path):
     f = tmp_path / "reason"
     assert cluster.take_restart_reason(f) == ""
     cluster.note_restart_reason("loading new code (abc12345)", f)
     reason = cluster.take_restart_reason(f)
     assert reason == "loading new code (abc12345)" and not f.exists()
-    msg = cluster.startup_online_message(cluster.primary_node(), cluster.primary_node(), restart_reason=reason)
     node = cluster.primary_node().capitalize()
-    assert f"Jarvis restarted on {node}. Reason unknown" in msg and "restart_namangan" not in msg
-    assert "but no new commit" not in msg
-    changes = ["Workers page: split view"]
-    msg = cluster.startup_online_message(cluster.primary_node(), cluster.primary_node(), restart_reason=reason,
-                                         changes=changes)
-    assert f"Jarvis restarted on {node}. New: Workers page: split view." in msg and "abc12345" not in msg
-    assert "crash" in cluster.startup_online_message(cluster.primary_node(), cluster.primary_node())
-    assert "internet was lost" in cluster.startup_online_message(
-        cluster.primary_node(), cluster.primary_node(), restart_reason="the internet was lost")
+    # new code, no plain note written
+    m = _msg(restart_reason=reason, changes=([], 2))
+    assert m == f"🟢 Jarvis is back on {node}. I restarted to load a few internal fixes."
+    # one change with a plain note
+    m = _msg(restart_reason=reason, changes=(["project lists are laid out more clearly"], 0))
+    assert m.endswith("I restarted to load a change: project lists are laid out more clearly.")
+    # several changes
+    m = _msg(restart_reason=reason, changes=(["project lists are laid out more clearly", "my restarts are safer"], 1))
+    assert m.endswith("I restarted to load 2 changes: project lists are laid out more clearly and my restarts "
+                      "are safer and some internal fixes.")
+    m = _msg(changes=(["a", "b", "c", "d"], 0))
+    assert "4 changes: a, b and 2 more." in m
+    # new code but git said nothing
+    assert _msg(restart_reason=reason).endswith("I restarted to load updated code.")
+    # lost internet, crash/unknown, server move
+    assert _msg(restart_reason="the internet was lost").endswith("because the internet connection was lost.")
+    assert "don't know why" in _msg() and "crashed" in _msg()
+    assert "script" not in _msg(restart_reason="restart_namangan.py failed on x")
+    m = _msg(recovered_from="madaniyat", changes=(["my restarts are safer"], 0))
+    assert f"back on {node}, with everything carried over from Madaniyat. I restarted to load a change" in m
+    for text in (m, _msg(restart_reason=reason, changes=([], 2)), _msg()):
+        assert "abc12345" not in text and "(ticket" not in text and ".py" not in text
 
 
-def test_changes_since_last_start_lists_plain_titles(tmp_path):
+def test_changes_since_last_start_uses_only_written_notes(tmp_path):
     import subprocess
     def g(*a): return subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, text=True).stdout
     g("init", "-q", "-b", "dev"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
     (tmp_path / "a").write_text("1"); g("add", "-A"); g("commit", "-qm", "first")
     mark = tmp_path / "mark"
-    assert cluster.changes_since_last_start(tmp_path, mark) == []
-    (tmp_path / "a").write_text("2"); g("commit", "-qam", "Workers page: list left, details right (ticket c70a5f70)")
-    assert cluster.changes_since_last_start(tmp_path, mark) == ["Workers page: list left, details right"]
-    assert cluster.changes_since_last_start(tmp_path, mark) == []
+    assert cluster.changes_since_last_start(tmp_path, mark) == ([], 0)
+    (tmp_path / "a").write_text("2")
+    g("commit", "-qam", "Keep the host bracket in project list lines (ticket c70a5f70)\n\nRestart-note: project lists are laid out more clearly.")
+    (tmp_path / "a").write_text("3"); g("commit", "-qam", "Safe restart: trust the node agent's own name")
+    assert cluster.changes_since_last_start(tmp_path, mark) == (["project lists are laid out more clearly"], 1)
+    assert cluster.changes_since_last_start(tmp_path, mark) == ([], 0)
