@@ -187,3 +187,15 @@ def test_code_reviewer_is_on_the_staff_and_assignable():
     assert employees.resolve("Code Reviewer") == "code-reviewer"
     assert employees.pick("Code review of the web folder structure") == "code-reviewer"
     assert "code-reviewer" in employees.describe_staff()
+
+
+def test_detail_has_full_rules_scrubbed_memory_and_no_invented_skills(fresh, monkeypatch):
+    monkeypatch.setattr("core.memory._secret_values", lambda: ("hunter2secret",))
+    employees.remember("builder", "key is hunter2secret ok")
+    employees.remember("builder", "uses sqlite", project="Jarvis App")
+    d = employees.detail("builder")
+    assert d["rules"] == employees.get("builder")["rules"]
+    assert "hunter2secret" not in d["memory"]["general"] and "[secret]" in d["memory"]["general"]
+    assert d["memory"]["projects"][0]["project"] == "jarvis-app" and d["skills"]["own"] == []
+    assert employees.detail("tester")["memory"] == {"general": "", "projects": []}
+    assert employees.detail("nobody") is None
