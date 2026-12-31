@@ -289,7 +289,8 @@ def make_server(source: str) -> MCPServer:
         o = origin.from_ctx(ctx)
         label = origin.label(o, source)
         text = tickettext.new_ticket(request, label, limits, done_when, assumptions, original_message)
-        t = await board.add_ticket(project, task, text, label, host=target_host, **({"employee": emp} if emp else {}))
+        t = await board.add_ticket(project, task, text, label, host=target_host, by_sanjar=True,
+                                   **({"employee": emp} if emp else {}))
         origin.set(t.ref, o)              # its result goes back where he asked (the app chat or Telegram)
         host_note = (f" for {board.host_label(target_host)}" if target_host else "") + (f" as {emp}" if emp else "")
         return (f"Added ticket {t.ref} to the {project} board and queued it{host_note}"
@@ -680,7 +681,7 @@ def make_server(source: str) -> MCPServer:
 
     @server.tool()
     async def sanjar_replied_to_result(ticket_ref: str) -> str:
-        """Call this when Sanjar has answered a result he asked to see first ("show me the report before building").
+        """Call this when Sanjar has answered a result he asked to see first ("show me the report before building"); the ticket waits in Needs me until then.
         Until then no follow-up ticket of it starts and nobody answers for him; this frees them. Only for his own reply."""
         t = await board.find(ticket_ref)
         if not t:

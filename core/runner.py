@@ -2566,8 +2566,8 @@ class Runner:
         photos = sorted(shots.glob("*.png"))
         question = ""
         handoffs: list[str] = []
-        held = showfirst.is_held(card.ref)      # Sanjar asked to see the result first: nothing follows it until he replies
-        if card.employee and not held:             # work outside its part goes to the lead, who files and assigns it
+        held = showfirst.is_held(card.ref)      # Sanjar asked to see the result first: handoffs are filed but parked until he replies
+        if card.employee:             # work outside its part goes to the lead, who files and assigns it
             result, handoffs = employees.split_handoffs(result)
             await self._file_handoffs(card, handoffs)
         lines = result.strip().splitlines()
@@ -2758,7 +2758,7 @@ class Runner:
                 text = f"{card.title}\n{localboard.details(card.ref)['text']}"
             else:
                 text = f"{card.title}\n" + "\n".join(await board.body_lines(card.page_id))
-            if showfirst.mark(card.ref, text):
+            if showfirst.mark(card.ref, text, card.project):
                 log.info("%s: Sanjar wants to see the result first; no automatic go-ahead or follow-up until he replies", card.ref)
         except Exception as e:
             log.warning("%s: couldn't check whether he wants to see it first: %r", card.ref, e)
