@@ -1406,6 +1406,13 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         res = await asyncio.to_thread(safe_restart, ticket)
         return JSONResponse(res, status_code=200 if res["ok"] else 500)
 
+    async def cluster_claude_update(request: Request) -> JSONResponse:
+        """Update this node's Claude CLI now (forced) and say what happened (ticket 00b07e81)."""
+        if not _auth_ok(request):
+            return _unauthorized()
+        res = await asyncio.to_thread(claudecli.update, True)
+        return JSONResponse({"ok": True, "node": runtime.node_name, **res})
+
     async def workers_prepare(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
@@ -1647,6 +1654,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/cluster/files/pull", cluster_files_pull, methods=["POST"]),
             Route("/cluster/follow_dev", cluster_follow_dev, methods=["POST"]),
             Route("/cluster/safe_restart", cluster_safe_restart, methods=["POST"]),
+            Route("/cluster/claude_update", cluster_claude_update, methods=["POST"]),
             Route("/workers/prepare", workers_prepare, methods=["POST"]),
             Route("/workers/can_parallel", workers_can_parallel, methods=["POST"]),
             Route("/workers/files/put", workers_files_put, methods=["POST"]),
