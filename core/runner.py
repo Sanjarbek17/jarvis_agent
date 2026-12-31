@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, logmask, maclink, origin, parkwork, procid, ramguard, remote, reports, restartwait, reviewlog, serverdocs, showfirst, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, claudecli, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, logmask, maclink, origin, parkwork, procid, ramguard, remote, reports, restartwait, reviewlog, serverdocs, showfirst, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -2225,8 +2225,7 @@ class Runner:
                    "--setting-sources", "", "--strict-mcp-config",
                    "--output-format", "stream-json",
                    "--verbose", "--permission-mode", "bypassPermissions",
-                   "--disallowedTools", "Bash(sudo:*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
-                   "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)"]
+                   "--disallowedTools", *claudecli.DISALLOWED_TOOLS]
             for extra in dirs[1:]:
                 cmd += ["--add-dir", str(extra)]
             session = _load_sessions().get(engine_session_key("claude"))
@@ -2302,6 +2301,7 @@ class Runner:
                                 "add_dirs": remote_dirs[1:],
                                 "prompt": prompt,
                                 "engine": run_engine,
+                                "claude_model": BRAIN_MODEL,
                                 "session_id": _load_sessions().get(engine_session_key(run_engine), ""),
                                 "attempt": attempt,
                                 "app_chat": origin.get(card.ref).get("chat", ""),
@@ -2420,6 +2420,10 @@ class Runner:
                             elif block.get("type") == "text" and block.get("text", "").strip():
                                 handle.set_step("writing: " + " ".join(block["text"].split())[:80])
                                 pending.append(workerview.SAID + workerview.say_text(block["text"]))
+                    elif kind == "system" and event.get("subtype") == "init" and run_engine != "antigravity":
+                        if (warn := claudecli.init_warning(BRAIN_MODEL, event, host)) and not replayed:
+                            log.warning("worker %s: %s", card.ref, warn)
+                            pending.append(warn)
                     elif kind == "system" and event.get("subtype") == "task_started":
                         bg[event.get("task_id", "")] = event.get("description", "")
                     elif kind == "system" and event.get("subtype") == "task_notification":

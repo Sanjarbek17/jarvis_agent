@@ -50,7 +50,7 @@ if str(HERE) not in sys.path:
 from core.paths import ROOT  # noqa: E402  (a worktree has no .env: use the main checkout's)
 load_dotenv(ROOT / ".env")
 
-from core import accounts, appserver, cluster, codewatch, filesync, folderlinks, gitsync, hands, logmask, maclink, outbox, parkwork, procid, relay, workerscope  # noqa: E402
+from core import accounts, appserver, claudecli, cluster, codewatch, filesync, folderlinks, gitsync, hands, logmask, maclink, outbox, parkwork, procid, relay, workerscope  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service, theater_preview  # noqa: E402
 
@@ -798,6 +798,7 @@ def worker_start(data: dict) -> dict:
     add_dirs = [str(d) for d in (data.get("add_dirs") or [])]
     prompt = str(data.get("prompt") or "")
     model = str(data.get("model") or AGY_WORKER_MODEL)
+    claude_model = str(data.get("claude_model") or "").strip()
     session_id = str(data.get("session_id") or "").strip()
     attempt = int(data.get("attempt") or 0)
     app_chat = str(data.get("app_chat") or "")
@@ -825,10 +826,13 @@ def worker_start(data: dict) -> dict:
             cmd += ["--conversation", session_id]
     else:
         from core import hookset
-        cmd = [binary, "-p", prompt, "--settings", hookset.SETTINGS,
+        # --model: without it the CLI picks its own default (Sonnet), not the model the lead asked for (00b07e81)
+        cmd = [binary, "-p", prompt, *(["--model", claude_model] if claude_model else []),
+               "--settings", hookset.SETTINGS,
                "--setting-sources", "", "--strict-mcp-config",
                "--output-format", "stream-json", "--verbose",
-               "--permission-mode", "bypassPermissions"]
+               "--permission-mode", "bypassPermissions",
+               "--disallowedTools", *claudecli.DISALLOWED_TOOLS]
         for extra in add_dirs:
             cmd += ["--add-dir", extra]
         if session_id:
@@ -1130,6 +1134,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             "jarvis_running": runtime.is_jarvis_running(),
             "session_ready": runtime.has_session(),
             "active_holder": lease.get("active_holder", ""),
+            "claude_version": await asyncio.to_thread(claudecli.version),
         })
 
     async def status(request: Request) -> JSONResponse:
@@ -1772,6 +1777,7 @@ def main() -> None:
         res = asyncio.run(rpc_cli(method, path, raw))
         print(json.dumps(res))
         return
+    claudecli.keep_current()
     log.info("starting node_agent on %s:%s (node=%s, tier=%s)", HOST, PORT, NODE_NAME, cluster.tier_of())
     app = build_app()
     uvicorn.run(
