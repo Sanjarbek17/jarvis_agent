@@ -466,8 +466,10 @@ function drawChats(project) {
     h("button", { class: "row-del", type: "button", title: `Delete ${c.title}`, "aria-label": `Delete ${c.title}`, onclick: () => deleteSheet({ id: c.id, project, title: c.title }) }, icon("trash"))));
   const boardRow = project === GENERAL ? null : h("a", { class: `row ${location.hash.startsWith(boardLink(project)) ? "on" : ""}`, href: boardLink(project) },
     h("span", { class: "grow" }, h("div", { class: "name", text: "Board" }), h("div", { class: "about", text: "Tickets for this project" })));
+  const was = document.querySelector("#chats nav.list")?.scrollTop || 0;   // a redraw keeps the list where it was
   document.getElementById("chats").replaceChildren(chatsTop(project), h("nav", { class: "list", "aria-label": `Chats in ${project}` }, boardRow,
     ...(rows.length ? rows : [h("div", { class: "empty", text: "No chats here yet." })])));
+  document.querySelector("#chats nav.list").scrollTop = was;
 }
 
 async function newChat(project) {
