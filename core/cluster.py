@@ -2,9 +2,13 @@
 
 Priority order (tier_order()): the enabled servers of config/nodes.json in file order (JARVIS_CLUSTER_NODES can
 override the list; without either: namangan, andijon), with JARVIS_PRIMARY (same in every node's .env) moved to
-the front and the Mac always last. A node with "failover": false in nodes.json stays a normal server but is left out of the order
-(it never takes over Jarvis). Since ticket 3064ef92 the Madaniyat theatre servers are nodes too, e.g.
-JARVIS_PRIMARY=satira: satira -> madaniyat -> milliy -> gardtuz -> yoshlar -> operetta -> namangan -> andijon -> mac.
+the front and the Mac always last. A node with "failover": false in nodes.json stays a normal server but is left
+out of the order (it never takes over Jarvis). The git-tracked config/failover.json (reaches every node, unlike
+nodes.json) has "skip": [servers left out, same effect] and "second": server placed right after the primary.
+"second" applies to every list; "skip" only to the nodes.json list (JARVIS_CLUSTER_NODES is an explicit override
+and is used as written). Since ticket 3064ef92 the Madaniyat theatre
+servers are nodes too. With the current failover.json (skip madaniyat, second operetta), JARVIS_PRIMARY=satira:
+satira -> operetta -> milliy -> gardtuz -> yoshlar -> namangan -> andijon -> mac.
 JARVIS_PRIMARY=mac puts the Mac first.
 
 Split-brain prevention:
@@ -66,14 +70,15 @@ def _failover_rules() -> tuple[tuple[str, ...], str]:
         return (), ""
 
 
-def _configured_servers() -> tuple[str, ...]:
+def _configured_servers(skip: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Server list: JARVIS_CLUSTER_NODES as written, else nodes.json without the `skip` names, else the default."""
     if raw := os.environ.get("JARVIS_CLUSTER_NODES", "").strip():
         items = tuple(x.strip().lower() for x in raw.split(",") if x.strip() and x.strip().lower() != "mac")
         if items:
             return items
     config.reload_nodes()
     if config.NODES:
-        enabled = tuple(k for k, v in config.NODES.items() if v.get("enabled", True) and v.get("failover", True) and k != "mac" and k not in _failover_rules()[0])
+        enabled = tuple(k for k, v in config.NODES.items() if v.get("enabled", True) and v.get("failover", True) and k != "mac" and k not in skip)
         if enabled:
             return enabled
     return ("namangan", "andijon")
@@ -84,7 +89,8 @@ def tier_order() -> tuple[str, ...]:
     JARVIS_PRIMARY (same value in every node's .env) picks the node that normally runs Jarvis;
     a server primary keeps the Mac last (it sleeps and has the least RAM), while JARVIS_PRIMARY=mac
     restores Mac-first."""
-    servers = _configured_servers()
+    skip, second = _failover_rules()
+    servers = _configured_servers(skip)
     primary = os.environ.get("JARVIS_PRIMARY", "").strip().lower()
     if primary == "mac":
         if servers == ("namangan", "andijon"):
@@ -93,7 +99,7 @@ def tier_order() -> tuple[str, ...]:
     if primary not in servers:
         return (*servers, "mac")
     rest = [n for n in servers if n != primary]
-    if (second := _failover_rules()[1]) in rest:
+    if second in rest:
         rest.remove(second)
         rest.insert(0, second)
     return (primary, *rest, "mac")
@@ -287,7 +293,7 @@ def node_urls() -> dict[str, str]:
             urls.pop(name, None)
         elif u := str(info.get("url") or "").strip():
             urls[name] = u.rstrip("/")
-    for name in list(urls) + list(_configured_servers()):
+    for name in list(urls) + list(_configured_servers(_failover_rules()[0])):
         if u := os.environ.get(f"JARVIS_{name.upper()}_URL", "").strip():
             urls[name] = u.rstrip("/")
     if raw := os.environ.get("JARVIS_NODE_URLS", "").strip():

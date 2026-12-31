@@ -3,10 +3,10 @@ import asyncio
 import json
 from unittest.mock import AsyncMock
 
+import pytest
+
 from core import board, cluster, config, gitsync, localboard, relay, remote, runner, serverdocs
 from scripts import node_agent
-
-import pytest
 
 
 @pytest.fixture(autouse=True)
@@ -197,6 +197,7 @@ def test_failover_false_node_is_out_of_the_order_and_never_promotes(tmp_path, mo
 
 
 def test_failover_json_puts_second_after_primary_and_skips(tmp_path, monkeypatch):
+    """Ticket a71cbfbf: failover.json "second" goes right after the primary and "skip" drops a server."""
     _write_nodes(tmp_path, monkeypatch, {k: {"url": f"http://{k}.test"} for k in
                  ("satira", "madaniyat", "milliy", "gardtuz", "yoshlar", "operetta", "namangan", "andijon")})
     f = tmp_path / "failover.json"
@@ -207,3 +208,13 @@ def test_failover_json_puts_second_after_primary_and_skips(tmp_path, monkeypatch
     assert cluster.tier_order() == ("satira", "operetta", "milliy", "gardtuz", "yoshlar", "namangan", "andijon", "mac")
     f.write_text("not json")
     assert cluster.tier_order()[1] == "madaniyat"
+
+
+def test_failover_json_second_applies_to_env_node_list(tmp_path, monkeypatch):
+    """Ticket 93127c78: "second" also applies when JARVIS_CLUSTER_NODES sets the list; the env list is used as written."""
+    f = tmp_path / "failover.json"
+    f.write_text('{"skip": ["madaniyat"], "second": "operetta"}')
+    monkeypatch.setattr(cluster, "FAILOVER_FILE", f)
+    monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+    monkeypatch.setenv("JARVIS_CLUSTER_NODES", "satira,madaniyat,milliy,operetta")
+    assert cluster.tier_order() == ("satira", "operetta", "madaniyat", "milliy", "mac")
