@@ -46,10 +46,14 @@ def setup(monkeypatch, tmp_path, steps=6):
     script = tmp_path / "fake_claude.py"          # "claude" in the command line: it passes the reused-pid check
     script.write_text(WORKER)
     real_exec = asyncio.create_subprocess_exec
-    log = {"update": [], "append": [], "told": []}
+    log = {"update": [], "append": [], "told": [], "procs": []}
 
     async def exec_(*cmd, **kw):
-        return await real_exec(sys.executable, str(script), str(steps), **{k: v for k, v in kw.items() if k != "env"})
+        proc = await real_exec(sys.executable, str(script), str(steps), **{k: v for k, v in kw.items() if k != "env"})
+        # Kept until the test ends: asyncio kills the child of a process object that is garbage collected, which a real
+        # restart (the whole process is gone) never does (ticket 75d52384)
+        log["procs"].append(proc)
+        return proc
 
     async def update(t, **kw):
         log["update"].append(kw)
