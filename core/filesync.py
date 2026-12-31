@@ -87,6 +87,14 @@ def _extract(b64: str, dest: Path) -> None:
         tar.extractall(dest, filter="data")   # refuses absolute paths, `..` and links leading outside dest
 
 
+def _write_600(src: Path, dst: Path) -> None:
+    """Copy `src` to `dst` through a temp file in the same folder, mode 600, replacing `dst` in one step."""
+    tmp_dst = dst.with_name(f".{dst.name}.filesync.tmp")
+    shutil.copyfile(src, tmp_dst)
+    tmp_dst.chmod(0o600)
+    tmp_dst.replace(dst)
+
+
 def unpack_env(root: Path, b64: str) -> list[str]:
     """Write the packed .env* files into `root` (mode 600). Returns their names."""
     root.mkdir(parents=True, exist_ok=True)
@@ -96,17 +104,14 @@ def unpack_env(root: Path, b64: str) -> list[str]:
         for p in sorted(Path(tmp).iterdir()):
             if not p.is_file() or p.is_symlink() or not p.name.startswith(".env") or p.name == ".env.example":
                 continue
-            dst = root / p.name
-            tmp_dst = root / f".{p.name}.filesync.tmp"
-            shutil.copyfile(p, tmp_dst)
-            tmp_dst.chmod(0o600)
-            tmp_dst.replace(dst)
+            _write_600(p, root / p.name)
             written.append(p.name)
     return written
 
 
 def unpack_secrets(root: Path, b64: str) -> list[str]:
-    """Write packed secret files (any depth: .env*, keys, credentials) into `root`, mode 600, nothing under .git.
+    """Write packed secret files (any depth: .env*, keys, credentials) into `root`, mode 600, nothing under a .git folder
+    (.gitignore, .github/ and similar files are kept).
     Returns their relative paths. The same files gitsync's SSH copy sends (ticket c866354b)."""
     root.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
@@ -115,14 +120,11 @@ def unpack_secrets(root: Path, b64: str) -> list[str]:
         _extract(b64, src)
         for p in sorted(src.rglob("*")):
             rel = p.relative_to(src)
-            if not p.is_file() or p.is_symlink() or any(part.startswith(".git") for part in rel.parts):
+            if not p.is_file() or p.is_symlink() or any(part == ".git" for part in rel.parts):
                 continue
             dst = root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            tmp_dst = dst.with_name(f".{dst.name}.filesync.tmp")
-            shutil.copyfile(p, tmp_dst)
-            tmp_dst.chmod(0o600)
-            tmp_dst.replace(dst)
+            _write_600(p, dst)
             written.append(rel.as_posix())
     return written
 

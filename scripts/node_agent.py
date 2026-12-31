@@ -530,20 +530,21 @@ def _safe_dev_path(rel: str) -> Path:
 
 
 def worker_files_put(data: dict) -> dict:
-    """Receive a ticket's .env files (mode "env") or a non-git folder (mode "tree", mirrored) from the active node
+    """Receive a ticket's .env files (mode "env"), secret files of any depth (mode "secrets") or a non-git folder (mode "tree", mirrored) from the active node
     (core/filesync.py; replaced ssh/rsync, which the fleet's SSH policy blocks between most servers)."""
     try:
+        mode = data.get("mode") or "env"
         target = _safe_dev_path(str(data.get("rel") or ""))
         if target == DEV.resolve():
             raise ValueError("refusing to write ~/dev itself")
         if filesync.is_same_repo(target, HERE):
             # Jarvis's own .env holds host-specific JARVIS_NODE_NAME / JARVIS_SESSION_NAME.
-            if (data.get("mode") or "env") == "tree":
+            if mode == "tree":
                 raise ValueError("refusing to overwrite Jarvis's own repo")
             return {"ok": True, "written": [], "skipped": "jarvis"}
-        if (data.get("mode") or "env") == "secrets":
+        if mode == "secrets":
             return {"ok": True, "written": filesync.unpack_secrets(target, str(data.get("tar_b64") or ""))}
-        if (data.get("mode") or "env") == "tree":
+        if mode == "tree":
             if filesync.is_git_checkout(target):
                 # Mirroring deletes whatever the sender lacks: it wiped ~9k tracked files of a checkout (ticket 163d8705).
                 return {"ok": True, "files": 0, "skipped": "git checkout"}
