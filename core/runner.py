@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, reviewlog, serverdocs, showfirst, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, logmask, maclink, origin, procid, ramguard, remote, reports, restartwait, reviewlog, serverdocs, showfirst, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -2325,7 +2325,7 @@ class Runner:
                             path.unlink(missing_ok=True)
                         offset, replay_until = path.stat().st_size if attempt and path.exists() else 0, -1
                         # own systemd scope, so restarting jarvis.service doesn't kill it (ticket 7b8178cf)
-                        wcmd, scope_env = workerscope.scoped_cmd(make_cmd(prompt, run_engine), card.ref)
+                        wcmd, scope_env = workerscope.scoped_cmd(logmask.wrap(make_cmd(prompt, run_engine)), card.ref)
                         scope_unit = workerscope.unit_of(wcmd)
                         with path.open("ab") as out:
                             proc = await asyncio.create_subprocess_exec(

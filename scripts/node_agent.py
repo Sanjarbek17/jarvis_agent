@@ -50,7 +50,7 @@ if str(HERE) not in sys.path:
 from core.paths import ROOT  # noqa: E402  (a worktree has no .env: use the main checkout's)
 load_dotenv(ROOT / ".env")
 
-from core import accounts, appserver, cluster, codewatch, filesync, folderlinks, gitsync, hands, maclink, outbox, procid, relay, workerscope  # noqa: E402
+from core import accounts, appserver, cluster, codewatch, filesync, folderlinks, gitsync, hands, logmask, maclink, outbox, procid, relay, workerscope  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service, theater_preview  # noqa: E402
 
@@ -853,7 +853,7 @@ def worker_start(data: dict) -> dict:
         "JARVIS_APP_CHAT": app_chat,
         "JARVIS_NODE_NAME": NODE_NAME,
     })
-    cmd, scope_env = _scoped_cmd(cmd, ref)
+    cmd, scope_env = _scoped_cmd(logmask.wrap(cmd), ref)
     env.update(scope_env)
     if hands.IS_MAC:
         env = hands.env(ref, env)

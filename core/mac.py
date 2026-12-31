@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .config import AGY_CLI, AGY_WORKER_MODEL, HERE, INBOX, JARVIS_ENGINE, LOGS, MAC_NEVER_DO, SHOTS, STATE
-from . import accounts, hands, hookset, usagewatch
+from . import accounts, hands, hookset, logmask, usagewatch
 from .runner import NEEDS_ME, progress_text
 
 log = logging.getLogger("jarvis.mac")
@@ -196,6 +196,7 @@ class MacWorker:
                             if not line:
                                 break
                             text = line.decode(errors="replace")
+                            text = logmask.mask(text)
                             logfile.write(text)
                             logfile.flush()
                             cleaned = text.replace("\x00", "").lstrip("\ufeff").strip()
