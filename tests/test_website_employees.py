@@ -26,3 +26,11 @@ def test_ticket_opens_inside_the_project_board():
     assert "#/b/${encodeURIComponent(project)}/${encodeURIComponent(ref)}" in APP
     assert 'where.ticket) showTicket' not in APP and "showTicket(" not in APP
     assert 'kind === "t"' in APP        # old #/t/ links still open the ticket, in the board
+
+
+def test_running_count_and_list_agree_when_one_employee_runs_several_tickets():
+    """Ticket 346fc350: the sidebar counts running tickets (workers.count), so the page header says the same
+    number and the lists show every running ticket, not one per employee."""
+    assert "`${n} running · ${idle} idle`" in APP and "working · " not in APP.split("function drawWorkersNow")[1].split("function drawRoster")[0]
+    assert "const runsOf = " in APP and "alsoCard(sel, items)" in APP
+    assert "const runs = items.map(w => ({ w, e: sorted.find(e => e.id === w.employee) }))" in APP   # by project: one row per ticket
