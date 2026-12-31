@@ -29,6 +29,8 @@ import time
 
 from .config import STATE
 
+DONE_STAGES = {"done", "shipped", "complete", "completed"}
+GONE_STAGES = {"dropped", "cancelled", "canceled", "won't do", "archived"}
 HELD = STATE / "show_first.json"      # ref -> {"since": ts, "released": ts or 0, "parked": [{"ref", "project"}]}
 
 WANTS = re.compile(
@@ -89,6 +91,12 @@ def is_held(ref: str) -> bool:
     return bool(e) and not e["released"]
 
 
+def is_parked(ref: str) -> bool:
+    """Is this ticket filed but kept off the queue until Sanjar replies?"""
+    ref = (ref or "").lower()
+    return any(p["ref"] == ref for e in _load().values() if not e["released"] for p in e["parked"])
+
+
 def held_refs() -> list[str]:
     return [r for r, e in _load().items() if not e["released"]]
 
@@ -110,12 +118,6 @@ def gate(project: str, title: str, text: str, queued: bool = True, by_sanjar: bo
     """The one hold check for every board: the held ticket this new ticket waits for, or ''. Work Sanjar asked for
     himself (by_sanjar) is never held."""
     return "" if by_sanjar or not queued else blocking(f"{title}\n{text}", project)
-
-
-def is_parked(ref: str) -> bool:
-    """Is this ticket filed but kept off the queue until Sanjar replies?"""
-    ref = (ref or "").lower()
-    return any(p["ref"] == ref for e in _load().values() if not e["released"] for p in e["parked"])
 
 
 def park(held_ref: str, new_ref: str, project: str) -> None:
@@ -150,10 +152,6 @@ async def replied(ref: str) -> list[str]:
             await board.update(t, jarvis="Queued", note=f"Sanjar replied to ticket {ref}: it can start")
             queued.append(t.ref)
     return queued
-
-
-DONE_STAGES = {"done", "shipped", "complete", "completed"}
-GONE_STAGES = {"dropped", "cancelled", "canceled", "won't do", "archived"}
 
 
 def transfer(old_ref: str, new_ref: str, project: str) -> bool:

@@ -219,6 +219,8 @@ def _add_board_ticket(project: str, title: str, body: str, *, after: str = "", h
             argv += ["--after", after.strip().lower()]
         if clean_h:
             argv += ["--host", clean_h]
+        if by_sanjar:
+            argv += ["--by-sanjar"]
         ref = storyloop._run_board_cli(argv, stdin=body).splitlines()[-1].strip()
     if app_chat := os.environ.get("JARVIS_APP_CHAT", "").strip():
         origin.set(ref, {"channel": "app", "chat": app_chat})
