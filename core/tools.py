@@ -374,7 +374,7 @@ def make_server(source: str) -> MCPServer:
             if not localboard.is_local(project):
                 return f"{project}'s board isn't on the Mac, so its tickets can't be pinned to a machine one by one."
             localboard.set_fields(t.ref, host=target_host)
-        if cover := await covered.open_cover(t):
+        if cover := await covered.open_cover(t, project):
             return (f"{t.ref} NOT queued: open ticket {cover} already names it (a follow-up for the same work). "
                     f"Check that ticket instead of redoing the step: {t.title}")
         if held := await _park_if_held(t):
@@ -424,7 +424,7 @@ def make_server(source: str) -> MCPServer:
         if t.jarvis in ("Needs me", "Done", "Failed"):
             if why := project_stopped(t.project):
                 return f"Added to {t.ref}, but {t.project} is stopped ({why}), so it isn't queued again."
-            if cover := await covered.open_cover(t):
+            if cover := await covered.open_cover(t, project):
                 return (f"Added to {t.ref} ({t.title}), but it isn't queued again: open ticket {cover} already "
                         "names it (a follow-up for the same work).")
             if held := await _park_if_held(t):

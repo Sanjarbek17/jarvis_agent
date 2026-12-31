@@ -25,8 +25,8 @@ def covering(ref: str, tickets, text_of) -> str:
     return ""
 
 
-async def open_cover(t) -> str:
+async def open_cover(t, project: str) -> str:
     """The same for a real ticket: looks at every ticket on its board."""
-    local = localboard.is_local(t.project)
+    local = localboard.is_local(project)
     text_of = (lambda x: localboard.details(x.ref)["text"]) if local else (lambda x: "")
-    return covering(t.ref, await board.all_tickets(t.project), text_of)
+    return covering(t.ref, await board.all_tickets(project), text_of)
