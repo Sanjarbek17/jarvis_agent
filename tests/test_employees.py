@@ -265,6 +265,9 @@ def test_pick_sends_crash_video_analysis_to_the_investigator_and_scenes_to_the_3
     assert employees.pick("Dashcam footage of the junction crash: order of events and speeds") == "investigator"
     assert employees.pick("3D crash scene of the K5 and Lacetti collision") == "artist-3d"
     assert employees.pick("3D scene built from the crash video report") == "artist-3d"
+    assert employees.pick("Review the footage upload page") == "builder"
+    assert employees.pick("Fix the scene transition on the landing page") == "builder"
+    assert employees.pick("Investigate the crash video upload failures") == "researcher"
     rules = " ".join(employees.get("investigator")["rules"])
     assert "crash-video-report" in rules and "UNRELIABLE" in rules
 
