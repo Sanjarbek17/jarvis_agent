@@ -1548,6 +1548,7 @@ class Runner:
         self.finished = {ref: ts for ref, ts in self.finished.items() if ts > cutoff}
         self._track_workers()
         await self._requeue_after()
+        await self._settle_holds()
         await self._flush_pending()
         await self._settle_restarts()
         if (time.monotonic() - self._paid_at > FORGET_EVERY and (self._pay_task is None or self._pay_task.done())
@@ -1753,6 +1754,33 @@ class Runner:
             self._write_runner_status()
         else:
             self.wait_reason = reason
+
+    async def _settle_holds(self):
+        """A show-first hold ends when its ticket is Done on his word, dropped, deleted or taken off the queue (ticket
+        b3e5a60b). Parked tickets of a ticket that was finished are queued by showfirst; those of one that was dropped,
+        deleted or taken off stay UNQUEUED and the lead hears about them, because nothing starts without his reply."""
+        if not showfirst.held_refs():
+            return
+        try:
+            events = await showfirst.settle()
+        except Exception:
+            log.exception("settling show-first holds failed")
+            return
+        for ev in events:
+            log.info("show-first hold of %s ended (%s): %s", ev["held"], ev["how"], ev["parked"])
+            if ev["how"] != "dropped":
+                continue
+            try:
+                card = await board.find_any(ev["parked"][0])
+                if not card:
+                    continue
+                refs = ", ".join(ev["parked"])
+                await self.notify(card, "held", (
+                    f"Sanjar asked to see ticket {ev['held']}'s result first, but that ticket was dropped, deleted or taken "
+                    f"off the queue, so the hold ended. These {ev['project']} tickets were waiting for his reply and are "
+                    f"filed but NOT queued: {refs}. Decide: queue_ticket each one he wants, or leave them."), [])
+            except Exception:
+                log.exception("telling the lead about the ended hold of %s failed", ev["held"])
 
     async def _requeue_after(self):
         """Tickets set aside so an urgent one could go first go back in the queue once it has started."""
