@@ -149,6 +149,11 @@ def isolated_runner_state(tmp_path, monkeypatch):
         return real_write(path, data)
 
     monkeypatch.setattr(accounts, "_write_json_0600", _guarded_write)
+    # Never the real agy binary from brain.py: an unstubbed ensure_agy_mcp ran `agy mcp add jarvis` and put a throwaway
+    # key in ~/.gemini/config/mcp_config.json, cutting the live brain off from its tools (ticket 80c77866). A missing
+    # binary makes subprocess raise OSError, which ensure_agy_mcp already handles (tests that fake subprocess.run still work).
+    from core import brain
+    monkeypatch.setattr(brain, "AGY_CLI", str(tmp_path / "no-agy-in-tests"))
     monkeypatch.setattr(accounts, "read_os_credential", lambda: None)
     monkeypatch.setattr(accounts, "write_os_credential", lambda payload: True)
 
