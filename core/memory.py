@@ -492,8 +492,13 @@ async def recall_text(query: str, min_score: float = 0.60) -> str:
 def _own_chat(it: dict, origin: str) -> bool:
     """An exchange belongs to one conversation (its `source`: "app:<chat id>"). A brain bound to one app chat
     (origin) must not be handed another chat's exchanges as "earlier notes": "is it done?" would then be
-    answered about work from there (ticket 33f95b67). Facts, calls and untagged old items have no owner."""
-    return not origin or it.get("kind") != "chat" or it.get("source", "") in ("", origin)
+    answered about work from there (ticket 33f95b67). Chat exchanges stored before they were tagged
+    (source "") can't be told apart, so they are left out too. Known gap: facts and calls have no owner
+    and still come in when linked into a thread."""
+    return not origin or it.get("kind") != "chat" or it.get("source", "") == origin
+
+
+_OVERFETCH = 6     # an app chat drops other chats' hits after the search, so fetch more to still fill k
 
 
 async def context_for(
@@ -507,7 +512,7 @@ async def context_for(
     origin: the app chat ("app:<id>") this is for; other chats' exchanges are left out."""
     if _should_skip_auto_context(text):
         return ""
-    hits = _strong(await search(text, k * 6 if origin else k), min_score)
+    hits = _strong(await search(text, k * _OVERFETCH if origin else k), min_score)
     hits = [h for h in hits if _own_chat(h[1], origin)][:k]
     if not hits:
         return ""

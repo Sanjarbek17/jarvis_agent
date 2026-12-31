@@ -694,10 +694,7 @@ class Brain:
             self.injected_memory_ids.clear()
         if remembers:
             with contextlib.suppress(Exception):
-                try:
-                    text = await memory.context_for(said, seen_ids=self.injected_memory_ids, origin=self.origin) + text
-                except TypeError:
-                    text = await memory.context_for(said) + text
+                text = await memory.context_for(said, seen_ids=self.injected_memory_ids, origin=self.origin) + text
         self.turn_actions = []
         async for chunk in self._ask(text, on_step=on_step, by_sanjar=by_sanjar):
             out.append(chunk)

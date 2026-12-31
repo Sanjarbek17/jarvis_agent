@@ -39,3 +39,14 @@ def test_log_exchange_tags_source(monkeypatch):
     monkeypatch.setattr(memory, "add", fake_add)
     asyncio.run(memory.log_exchange("chat", "hi", "yo", source=A))
     assert got == {"kind": "chat", "source": A}
+
+
+def test_untagged_old_chat_items_left_out_of_app_chat(monkeypatch):
+    old = {"id": "o1", "ts": 0.5, "kind": "chat", "source": "", "thread": "to", "text": "Sanjar: old\nJarvis: old work"}
+    async def fake_search(q, k=4):
+        return [(0.95, old)]
+    monkeypatch.setattr(memory, "search", fake_search)
+    monkeypatch.setattr(memory, "_load", lambda: [old])
+    monkeypatch.setattr(memory, "_threads", lambda: {"to": {"label": "O", "related": []}})
+    assert asyncio.run(memory.context_for("is it done?", origin=A)) == ""
+    assert "old work" in asyncio.run(memory.context_for("is it done?"))
