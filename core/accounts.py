@@ -1196,7 +1196,9 @@ def unsynced_nodes(synced: list[str]) -> list[str]:
     from . import cluster
     if not cluster.cluster_token():
         return []
-    return [n for n in cluster.tier_order() if n not in synced]
+    # servers skipped for failover (madaniyat) still receive syncs, so they can be missed too
+    names = dict.fromkeys([*cluster.tier_order(), *(n for n, _ in cluster.other_peers(cluster.NODE_NAME))])
+    return [n for n in names if n not in synced]
 
 
 def _reset_usagewatch(email: str, quota: dict | None) -> None:
