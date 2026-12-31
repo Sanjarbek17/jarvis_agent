@@ -1818,7 +1818,7 @@ async def board_view(req: Request):
         if project not in board.boards() or not title:
             return JSONResponse({"error": "needs a known project and a title"}, status_code=400)
         t = await board.add_ticket(project, title, tickettext.typed_by_him(data.get("text") or "", "the app"), "the app",
-                                   queued=bool(data.get("queue")))
+                                   queued=bool(data.get("queue")), by_sanjar=True)
         return JSONResponse({"ticket": _ticket_json(t)})
     project = req.query_params.get("project", "")
     if project not in board.boards():
