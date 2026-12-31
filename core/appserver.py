@@ -985,9 +985,9 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
             if not getattr(brain, "was_stopped", False) and (now := load_chat(chat["id"])) is not None and \
                     (found := _pushes_after(now, asked_at)):
                 # reports pushed while it was answering: it checks its answer against them, and only that final reply is saved
-                asked_at = max(m["ts"] for m in found)     # exactly the ones it is shown now, not a later clock reading
                 try:
                     reply = await _ask_brain(brain, _recheck_prompt([m["text"] for m in found]), _on_step)
+                    asked_at = max(m["ts"] for m in found)     # seen only once the recheck worked: exactly the ones it was shown (b59f1a09)
                 except Exception:
                     log.exception("app chat %s: recheck failed, keeping the first answer", chat["id"])
     except Exception:
