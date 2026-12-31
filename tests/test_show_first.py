@@ -69,3 +69,9 @@ def test_reply_is_not_undone_by_a_later_start():
     asyncio.run(showfirst.replied("aaaa1111"))
     assert showfirst.mark("aaaa1111", "show me the report first") is False
     assert not showfirst.is_held("aaaa1111")
+
+
+def test_lead_instructions_name_the_release_tool():
+    from core import brain
+    text = open(brain.__file__).read()
+    assert "sanjar_replied_to_result" in text and "never on your own judgement" in text and "add_to_ticket instead" in text
