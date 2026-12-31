@@ -84,5 +84,6 @@ async def file(short_title: str, mistake: str, noticed: str, already_did: str, a
         return f"Nothing filed: ticket {dup} already covers this mistake."
     text = tickettext.new_ticket(request(mistake, noticed, already_did), origin.label(o, source),
                                  done_when="The cause is stated in one plain sentence and fixed at its source, with a test.")
-    t = await board.add_ticket(PROJECT, name, text, origin.label(o, source), by_sanjar=False)
+    t = await board.add_ticket(PROJECT, name, text, origin.label(o, source), by_sanjar=False,
+                               employee="builder")      # a cause ticket always ends in a code change and a test
     return f"Filed cause ticket {t.ref}: {name}. Mention it to Sanjar in one short line only if he should know."
