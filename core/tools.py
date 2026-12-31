@@ -18,7 +18,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, employees, grants, localboard, macjobs, maclink, memory, origin, remote, tickettext, websearch
+from . import board, cluster, coremem, employees, grants, localboard, macjobs, maclink, memory, origin, remote, showfirst, tickettext, websearch
 from . import runner as runner_mod
 from .config import (REAL_USER_NAMES, TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
@@ -665,13 +665,30 @@ def make_server(source: str) -> MCPServer:
             return f"No ticket {ticket_ref}"
         if why := tickettext.problem(answer, original_message):
             return why
+        if by_jarvis and showfirst.is_held(t.ref):
+            return (f"Not done: Sanjar asked to see ticket {t.ref}'s result first, so only his own reply can send it on. "
+                    "Show him the result and ask.")
         o = origin.from_ctx(ctx)
         who = "Jarvis, on his behalf" if by_jarvis else origin.label(o, source)
         text = tickettext.follow_up("answered", answer, who, original_message=original_message)
         await board.append_log(t.page_id, [text])
         await board.update(t, jarvis="Queued", note=f"{'Jarvis' if by_jarvis else 'Sanjar'}'s answer: {answer}")
         origin.set(t.ref, o)
-        return f"{t.ref} is queued again with the answer: {t.title}"
+        freed = [] if by_jarvis else await showfirst.replied(t.ref)
+        return (f"{t.ref} is queued again with the answer: {t.title}"
+                + (f" Follow-ups queued now: {', '.join(freed)}." if freed else ""))
+
+    @server.tool()
+    async def sanjar_replied_to_result(ticket_ref: str) -> str:
+        """Call this when Sanjar has answered a result he asked to see first ("show me the report before building").
+        Until then no follow-up ticket of it starts and nobody answers for him; this frees them. Only for his own reply."""
+        t = await board.find(ticket_ref)
+        if not t:
+            return f"No ticket {ticket_ref}"
+        if not showfirst.is_held(t.ref):
+            return f"{t.ref} isn't waiting for his reply."
+        freed = await showfirst.replied(t.ref)
+        return f"{t.ref} released." + (f" Follow-ups queued now: {', '.join(freed)}." if freed else " No follow-up was waiting.")
 
     @server.tool()
     async def live_stats(project: str) -> str:

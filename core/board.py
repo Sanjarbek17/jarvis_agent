@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from . import ghboard, localboard
+from . import ghboard, localboard, showfirst
 from .config import NOTION_TOKEN, PROJECTS, REMOTE_HOSTS, project_host, reload_projects, remote_hosts
 
 API = "https://api.notion.com/v1"
@@ -350,6 +350,17 @@ async def with_jarvis(state: str) -> list[Ticket]:
 
 async def add_ticket(project: str, title: str, text: str, source: str, queued: bool = True,
                      host: str = "", employee: str = "") -> Ticket:
+    """See _add_ticket. A Notion/GitHub ticket that follows a ticket Sanjar wants to see first is filed but not
+    queued (local boards do the same in localboard.add_ticket; ticket ec9db1d8)."""
+    held = showfirst.blocking(f"{title}\n{text}") if queued and not localboard.is_local(project) else ""
+    t = await _add_ticket(project, title, text, source, queued=queued and not held, host=host, employee=employee)
+    if held:
+        showfirst.park(held, t.ref, project)
+    return t
+
+
+async def _add_ticket(project: str, title: str, text: str, source: str, queued: bool = True,
+                      host: str = "", employee: str = "") -> Ticket:
     """A new ticket on the project's board, queued for Jarvis unless queued=False. text: the whole ticket text
     (core/tickettext.py writes it for a request from Sanjar). source: where he asked. host: the machine this one
     ticket must run on (boards on the Mac only; others take their project's host). employee: the one it is for;
