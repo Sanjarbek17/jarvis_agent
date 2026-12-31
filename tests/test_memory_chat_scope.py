@@ -64,3 +64,34 @@ def test_linked_fact_and_call_from_other_chat_thread(monkeypatch):
     assert "Crash work" not in ctx and "skill is ready" not in ctx and "skill is built" not in ctx
     full = asyncio.run(memory.context_for("is it done?"))      # no origin: unchanged
     assert "Crash work" in full and "skill is ready" in full
+
+
+def test_thread_mixing_own_and_foreign_keeps_own_exchange_and_fact(monkeypatch):
+    items = [
+        {"id": "m1", "ts": 1.0, "kind": "chat", "source": A, "thread": "tm", "text": "Sanjar: Kia lane\nJarvis: Kia noted"},
+        {"id": "m2", "ts": 2.0, "kind": "chat", "source": B, "thread": "tm", "text": "Sanjar: crash skill\nJarvis: crash built"},
+        {"id": "m3", "ts": 3.0, "kind": "fact", "source": "brain", "thread": "tm", "text": "Fact: lives in skills/crash"},
+        {"id": "m4", "ts": 4.0, "kind": "call", "source": "c.txt", "thread": "tm", "text": "(call) crash ready"},
+    ]
+    async def fake_search(q, k=4):
+        return [(0.95, items[0])]
+    monkeypatch.setattr(memory, "search", fake_search)
+    monkeypatch.setattr(memory, "_load", lambda: items)
+    monkeypatch.setattr(memory, "_threads", lambda: {"tm": {"label": "Mixed work", "related": []}})
+    ctx = asyncio.run(memory.context_for("Kia?", origin=A))
+    assert "Kia noted" in ctx and "skills/crash" in ctx
+    assert "crash built" not in ctx and "crash ready" not in ctx and "Mixed work" not in ctx
+
+
+def test_long_thread_trimmed_foreign_exchange_still_hides_label_and_calls(monkeypatch):
+    items = [{"id": "x0", "ts": 0.0, "kind": "chat", "source": B, "thread": "tl", "text": "Sanjar: crash skill\nJarvis: crash built"}]
+    items += [{"id": f"x{i}", "ts": float(i), "kind": "call", "source": "c.txt", "thread": "tl", "text": f"(call) step {i}"} for i in range(1, 9)]
+    items.append({"id": "xf", "ts": 20.0, "kind": "fact", "source": "brain", "thread": "tl", "text": "Fact: lasting thing"})
+    async def fake_search(q, k=4):
+        return [(0.95, items[-1])]       # the hit is the newest; the foreign exchange is trimmed out
+    monkeypatch.setattr(memory, "search", fake_search)
+    monkeypatch.setattr(memory, "_load", lambda: items)
+    monkeypatch.setattr(memory, "_threads", lambda: {"tl": {"label": "Long crash", "related": []}})
+    ctx = asyncio.run(memory.context_for("lasting?", origin=A))
+    assert "lasting thing" in ctx
+    assert "Long crash" not in ctx and "step" not in ctx and "crash built" not in ctx
