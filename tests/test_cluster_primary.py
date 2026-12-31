@@ -602,3 +602,17 @@ def test_other_peers_include_servers_skipped_from_failover(monkeypatch):
     assert "madaniyat" in [n for n, _ in cluster.other_peers("namangan")]
     assert "madaniyat" not in [n for n, _ in cluster.lower_peers("namangan")]
     assert "off" not in [n for n, _ in cluster.other_peers("namangan")]
+
+
+def test_unsynced_note_counts_a_server_skipped_from_failover(monkeypatch):
+    from core import accounts, config
+    monkeypatch.delenv("JARVIS_PRIMARY", raising=False)
+    monkeypatch.delenv("JARVIS_CLUSTER_NODES", raising=False)
+    monkeypatch.setattr(config, "reload_nodes", lambda: None)
+    monkeypatch.setattr(config, "NODES", {"namangan": {}, "andijon": {}, "madaniyat": {}})
+    monkeypatch.setattr(cluster, "_failover_rules", lambda: (("madaniyat",), ""))
+    monkeypatch.setattr(cluster, "node_urls", lambda: {**URLS, "madaniyat": "http://mad.test"})
+    monkeypatch.setattr(cluster, "cluster_token", lambda: "t")
+    monkeypatch.setattr(cluster, "NODE_NAME", "namangan")
+    assert accounts.unsynced_nodes(["namangan", "andijon", "mac"]) == ["madaniyat"]
+    assert accounts.unsynced_nodes(["namangan", "andijon", "mac", "madaniyat"]) == []
