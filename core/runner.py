@@ -2541,6 +2541,7 @@ class Runner:
             if self.in_main.get(card.project) == card.ref:
                 self.in_main.pop(card.project, None)
             stopped = self.stop_reasons.pop(card.ref, None)
+            requeued = False
             quiet_stop = card.ref in self.quiet_stops
             was_paused = card.ref in self.paused_refs
             self.paused_refs.discard(card.ref)
@@ -2585,7 +2586,13 @@ class Runner:
                     with contextlib.suppress(OSError):
                         STALL_RECOVERIES.write_text(json.dumps(counts))
                 try:
-                    await board.unqueue(card, f"stopped: {stopped}")
+                    # Queue pressed while the cleanup above was still running: the app allowed it (the worker had
+                    # left the running list), and unqueueing now would erase it (ticket ddbe72aa)
+                    live = await board.find(card.ref)
+                    if live and (live.jarvis or "").lower() == "queued":
+                        requeued = True
+                    else:
+                        await board.unqueue(card, f"stopped: {stopped}")
                 except Exception:
                     pass          # the board may still read Queued: the "just finished" mark keeps holding it
                 else:
@@ -2593,7 +2600,9 @@ class Runner:
                     # after the 120 s "just finished" guard (ticket 49e69825)
                     self.finished.pop(card.ref, None)
         if stopped is not None:
-            log.info("%s stopped: %s", card.ref, stopped)
+            log.info("%s stopped: %s%s", card.ref, stopped, " (queued again meanwhile: kept)" if requeued else "")
+            if requeued:
+                return                    # Sanjar's own Queue press stands; it starts at once (finished mark cleared)
             if quiet_stop:      # the tool result already tells the brain, and its reply is Sanjar's one answer
                 return
             if was_paused:
