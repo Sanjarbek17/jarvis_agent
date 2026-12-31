@@ -84,9 +84,12 @@ _MAKER_JOBS = ("designer", "artist-3d", "game-designer")
 
 
 def _kw(k: str, start: bool = False) -> str:
-    """A keyword as a pattern: whole word, but the last word may take s/es/ing/ed ("mockups", "rendering")."""
-    k = re.escape(k.strip())
-    return ("" if start else r"\b") + k + (r"(?:s|es|ing|ed)?\b" if k[-1:].isalpha() else r"\b")
+    """A keyword as a pattern: whole word. A single word may take s/es/ing ("mockups", "rendering"); a phrase and a
+    word ending in a space or digit match exactly ("crash video" is not "crash videos", a file chore; "redesigned" is
+    not "redesign": a code change that says so, ticket a16d3335)."""
+    k = k.strip()
+    ending = r"(?:s|es|ing)?" if k[-1:].isalpha() and " " not in k else ""
+    return ("" if start else r"\b") + re.escape(k) + ending + r"\b"
 _CHANGE_OPENING = re.compile(r"\A\W*(?:please )?(?:fix|make|add|move|change|rename|remove|replace|stop|let|show|use|build|implement|"
                              r"update|refactor|write|create|set|turn|wire|handle|keep|split|merge|drop)\b(?! sure\b)")
 
@@ -117,7 +120,7 @@ def mixes_video_and_scene(title: str, text: str = "", after: str = "") -> str:
     return ""
 
 
-_CRASH_VIDEO = re.compile(r"\b(?:crash|collision|accident|dashcam|footage|video)\b", re.I)
+_CRASH_VIDEO = re.compile(r"\b(?:crash(?:es|ed)?|collisions?|accidents?|dashcam)\b", re.I)
 
 
 def is_crash_scene_ticket(title: str, text: str = "") -> bool:
@@ -126,14 +129,17 @@ def is_crash_scene_ticket(title: str, text: str = "") -> bool:
     return bool(_BUILD_SCENE.search(body) and _CRASH_VIDEO.search(body))
 
 
+def _resolve_or_empty(name: str) -> str:
+    try:
+        return resolve(name or "")
+    except ValueError:
+        return ""
+
+
 def scene_needs_analysis(project: str, title: str, text: str, emp: str, after: str, tickets: list) -> str:
     """A refusal when a 3D Artist ticket about a crash video has no finished Investigator ticket behind it: none Done on
     the same project and none named in `after` (ticket 46e15613). Empty when fine. `tickets`: the project's tickets."""
-    def who(name):
-        try:
-            return resolve(name or "")
-        except ValueError:
-            return ""
+    who = _resolve_or_empty
     if who(emp) != "artist-3d" or not is_crash_scene_ticket(title, text):
         return ""
     inv = [t for t in tickets if who(getattr(t, "employee", "")) == "investigator"]
@@ -184,7 +190,7 @@ def pick(title: str, text: str = "", exclude: str = "") -> str:
         if m:   # "Create a mockup of ...": a specialist wins when its keyword is the thing being made
             lead = t[m.end():]
             for emp in _MAKER_JOBS:
-                if emp in st and emp != exclude and any(re.match(r"(?:\w+ ){0,3}?" + _kw(k, True), lead) for k in KEYWORDS[emp]):
+                if emp in st and emp != exclude and any(re.match(r"(?:\w+ ){0,3}?" + _kw(k, True), lead) for k in KEYWORDS[emp] if k != "layout"):
                     return emp
         return builder
     best = max(((sum(bool(re.search(_kw(k), t)) for k in kw), emp)

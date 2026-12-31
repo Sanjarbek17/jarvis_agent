@@ -210,3 +210,11 @@ def test_the_probe_reads_the_rate_limit_event(monkeypatch):
     monkeypatch.setattr(usagewatch.asyncio, "create_subprocess_exec", exec_)
     assert asyncio.run(REAL_PROBE()) is True and "haiku" in seen["cmd"]
     assert usagewatch.allowed_since(time.time() - 5) and usagewatch.status_line().startswith("Claude 5-hour usage: 2%")
+
+
+def test_the_first_live_read_happens_even_just_after_boot(monkeypatch):
+    # time.monotonic() counts from boot: a freshly booted machine must still read the usage once (ticket 59a4fd09)
+    real = time.monotonic
+    monkeypatch.setattr(runner.time, "monotonic", lambda: real() * 0 + 30.0)
+    r, started, probes = hold_run(monkeypatch, time.time() - 60, None)
+    assert started == [] and probes == [1]
