@@ -242,6 +242,22 @@ def test_pick_sends_code_work_to_the_builder_and_named_doers_to_theirs(monkeypat
     assert employees.pick("Fix the layout", "layout redesign mockup") == "builder"
 
 
+def test_pick_doer_only_when_it_opens_and_specialists_win_what_they_make():
+    from core import employees
+    p = employees.pick
+    assert p("Build our own crash-video analysis skill", _real("builder", "Write a report the 3d artist can build the scene from.")) == "builder"
+    assert p("Design the Employees page: mockup", "Design it; the builder will build from your mockup afterwards.") == "designer"
+    assert p("Fix the login form so the tester can check it") == "builder"
+    assert p("Create a mockup of the new Employees page") == "designer"
+    assert p("Make a 3D animation of the junction crash") == "artist-3d"
+    assert p("Write a game design for the kanji puzzle") == "game-designer"
+    assert p("Fix the layout") == "builder" and p("Add a pause action for a running ticket") == "builder"
+    assert p("Tester: compare the Kia crossing with the reel") == "tester"
+    assert p("Tester: find every mistake in the Spark crash scene") == "tester"
+    assert p("Tester retest of the Spark movements") == "tester"
+    assert p("Mockups for the new page") == "designer" and p("Rendering of the crash") == "artist-3d"
+
+
 def test_pick_sends_crash_video_analysis_to_the_investigator_and_scenes_to_the_3d_artist():
     from core import employees
     assert "investigator" in employees.staff()
