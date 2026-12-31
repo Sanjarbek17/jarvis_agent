@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from . import ghboard, localboard, showfirst
-from .config import NOTION_TOKEN, PROJECTS, REMOTE_HOSTS, project_host, reload_projects, remote_hosts
+from .config import NODE_NAME, NOTION_TOKEN, PROJECTS, REMOTE_HOSTS, project_host, reload_projects, remote_hosts
 
 API = "https://api.notion.com/v1"
 HEADERS = {"Authorization": f"Bearer {NOTION_TOKEN}", "Notion-Version": "2022-06-28"}
@@ -110,7 +110,19 @@ def ticket_host(t) -> str:
     project's host. Root cause of ticket 14b8850d: only projects had a host, so every Jarvis App ticket went to
     andijon, the Mac-only release build too, twice, and nothing could send that one ticket to the Mac."""
     h = (getattr(t, "host", "") or "").strip().lower()
-    return h if h in valid_hosts() else project_host(t.project)
+    if h in valid_hosts():
+        return h
+    if is_restart_ticket(t):
+        return NODE_NAME
+    return project_host(t.project)
+
+
+def is_restart_ticket(t) -> bool:
+    """A Jarvis ticket whose whole job is restarting Jarvis ("Restart Jarvis ..."). It must run on the node that runs
+    the live Jarvis, which is the node whose runner picks tickets up: the project's own server (namangan) can't
+    restart it. Root cause of ticket 7ea39955: restart tickets filed without a host followed the project's server."""
+    title = (getattr(t, "title", "") or "").strip().lower()
+    return (getattr(t, "project", "") or "").strip().lower() == "jarvis" and title.startswith("restart jarvis")
 
 
 def pinned_to(t) -> str:
