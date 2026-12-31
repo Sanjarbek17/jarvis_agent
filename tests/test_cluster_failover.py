@@ -805,3 +805,27 @@ def test_changes_since_last_start_uses_only_written_notes(tmp_path):
     (tmp_path / "a").write_text("3"); g("commit", "-qam", "Safe restart: trust the node agent's own name")
     assert cluster.changes_since_last_start(tmp_path, mark) == (["project lists are laid out more clearly"], 1)
     assert cluster.changes_since_last_start(tmp_path, mark) == ([], 0)
+
+
+def test_handled_report_removed_on_peer_after_sync(tmp_path, monkeypatch):
+    """Ticket 57a19179: the holder clears a saved report once it was handled; the peer's synced copy must go too, or
+    the peer sends it again when it becomes the holder. A report still saved on the holder stays on the peer."""
+    _, state_s, _ = _patch_cluster_dirs(monkeypatch, tmp_path / "src", "mac")
+    pend = state_s / "pending_reports"
+    pend.mkdir()
+    (state_s / "memory.md").write_text("x")
+    (pend / "handled.json").write_text('{"report": "a"}')
+    (pend / "open.json").write_text('{"report": "b"}')
+    blob1, _ = cluster.pack_state(seq=1, state_ts=1.0)
+    (pend / "handled.json").unlink()                      # delivered on the holder: its file is cleared
+    blob2, _ = cluster.pack_state(seq=2, state_ts=2.0)
+    (pend / "open.json").unlink()
+    blob3, _ = cluster.pack_state(seq=3, state_ts=3.0)    # nothing pending on the holder at all
+
+    _, dst_state, _ = _patch_cluster_dirs(monkeypatch, tmp_path / "dst", "andijon")
+    cluster.unpack_state(blob1)
+    assert sorted(p.name for p in (dst_state / "pending_reports").glob("*.json")) == ["handled.json", "open.json"]
+    cluster.unpack_state(blob2)
+    assert sorted(p.name for p in (dst_state / "pending_reports").glob("*.json")) == ["open.json"]
+    cluster.unpack_state(blob3)
+    assert not list((dst_state / "pending_reports").glob("*.json"))
