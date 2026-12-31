@@ -195,8 +195,7 @@ class MacWorker:
                                 break
                             if not line:
                                 break
-                            text = line.decode(errors="replace")
-                            text = logmask.mask(text)
+                            text = logmask.mask(line.decode(errors="replace"))
                             logfile.write(text)
                             logfile.flush()
                             cleaned = text.replace("\x00", "").lstrip("\ufeff").strip()

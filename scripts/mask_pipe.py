@@ -6,7 +6,10 @@ Used in front of every worker so the secret values of the .env files never reach
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
+
+DRAIN_SECONDS = 2.0
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import logmask  # noqa: E402
@@ -26,11 +29,18 @@ def main() -> int:
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda s, _f: child.send_signal(s))
     out = sys.stdout.buffer
-    for raw in iter(child.stdout.readline, b""):
-        text = raw.decode("utf-8", errors="surrogateescape")
-        out.write(logmask.mask(text).encode("utf-8", errors="surrogateescape"))
-        out.flush()
+
+    def pump():
+        for raw in iter(child.stdout.readline, b""):
+            text = raw.decode("utf-8", errors="surrogateescape")
+            out.write(logmask.mask(text).encode("utf-8", errors="surrogateescape"))
+            out.flush()
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
     rc = child.wait()
+    # A background process that inherited the pipe keeps it open after the worker exits: drain briefly, then leave.
+    reader.join(DRAIN_SECONDS)
     return rc if rc >= 0 else 128 - rc
 
 
