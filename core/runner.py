@@ -2584,8 +2584,14 @@ class Runner:
                 if counts.pop(card.ref, None) is not None:
                     with contextlib.suppress(OSError):
                         STALL_RECOVERIES.write_text(json.dumps(counts))
-                with contextlib.suppress(Exception):
+                try:
                     await board.unqueue(card, f"stopped: {stopped}")
+                except Exception:
+                    pass          # the board may still read Queued: the "just finished" mark keeps holding it
+                else:
+                    # it is off the queue for real, so queueing it again is Sanjar's choice: start at once, not
+                    # after the 120 s "just finished" guard (ticket 49e69825)
+                    self.finished.pop(card.ref, None)
         if stopped is not None:
             log.info("%s stopped: %s", card.ref, stopped)
             if quiet_stop:      # the tool result already tells the brain, and its reply is Sanjar's one answer
