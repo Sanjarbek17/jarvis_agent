@@ -18,7 +18,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, employees, grants, localboard, macjobs, maclink, memory, origin, remote, showfirst, tickettext, websearch
+from . import board, cluster, coremem, selfmistake, employees, grants, localboard, macjobs, maclink, memory, origin, remote, showfirst, tickettext, websearch
 from . import runner as runner_mod
 from .config import (REAL_USER_NAMES, TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
@@ -310,6 +310,40 @@ def make_server(source: str) -> MCPServer:
         return (f"Added ticket {t.ref} to the {project} board and "
                 + ("filed it WITHOUT queueing: Sanjar has a report to see first, so it starts when he replies" if waits
                    else "queued it") + f"{host_note}: {task}" + _followed(o, project))
+
+    @server.tool()
+    async def file_own_mistake(short_title: str, mistake: str, noticed: str = "", already_did: str = "",
+                               about_ticket: str = "", ctx: Context = None) -> str:
+        """Jarvis's OWN mistake (a wrong server, wrong project, wrong answer, a step you got wrong): call this IN THE
+        SAME TURN you notice it, before or together with redoing the step, even when nobody told you and even in a
+        worker report or [UPDATE] turn. Sanjar's rule: never wait for him to ask. It files the cause ticket on the
+        Jarvis board. It refuses a passing failure (network, usage limit, restart: not your mistake) and a duplicate
+        of a cause ticket still open (it then names that ticket: say nothing more about it).
+        short_title: the mistake in a few plain words. mistake: what went wrong, concretely. noticed: how it showed.
+        already_did: what you did about it so far. about_ticket: the ref of the ticket it happened on, if any."""
+        if why := selfmistake.passing(mistake, noticed):
+            return f"Nothing filed: that is a passing failure ({why}), not a mistake of yours."
+        if not short_title.strip() or not mistake.strip():
+            return "Nothing filed: give a short title and say what went wrong."
+        if selfmistake.PROJECT not in board.boards():
+            return "Nothing filed: the Jarvis board is not available."
+        name = selfmistake.title(short_title)
+        open_ = []
+        for t in await board.all_tickets(selfmistake.PROJECT):
+            if board.finished(t):
+                continue
+            try:
+                text = localboard.details(t.ref)["text"] if localboard.is_local(selfmistake.PROJECT) else ""
+            except Exception:
+                text = ""
+            open_.append(selfmistake.Open(t.ref, t.title, text))
+        if dup := selfmistake.duplicate(name, about_ticket, open_):
+            return f"Nothing filed: ticket {dup} already covers this mistake."
+        o = origin.from_ctx(ctx)
+        text = tickettext.new_ticket(selfmistake.request(mistake, noticed, already_did), origin.label(o, source),
+                                     done_when="The cause is stated in one plain sentence and fixed at its source, with a test.")
+        t = await board.add_ticket(selfmistake.PROJECT, name, text, origin.label(o, source), by_sanjar=False)
+        return f"Filed cause ticket {t.ref}: {name}. Mention it to Sanjar in one short line only if he should know."
 
     @server.tool()
     @_staffed
