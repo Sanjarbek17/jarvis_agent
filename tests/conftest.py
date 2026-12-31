@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 os.environ["JARVIS_VAR"] = tempfile.mkdtemp(prefix="jarvis-test-var-")
 os.environ.setdefault("HEAVY_LOCK", os.path.join(os.environ["JARVIS_VAR"], "heavy.lock"))
@@ -44,18 +45,11 @@ def _real_login_path(path) -> bool:
     return any(p == r or r in p.parents for r in _REAL_LOGINS)
 
 
-def fail_if_reached() -> None:
-    if netguard.reached:
-        seen = "; ".join(dict.fromkeys(netguard.reached))
-        netguard.reached.clear()
-        pytest.fail(f"test reached for a real outside address or the real Jarvis, stub what calls it: {seen}", pytrace=False)
-
-
 @pytest.fixture(autouse=True)
 def no_outside_addresses():
     """Any lookup of or connection to a real outside address fails the test (tests/netguard.py, ticket 75d52384)."""
     yield
-    fail_if_reached()
+    netguard.fail_if_reached()
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +74,18 @@ def sign_in(monkeypatch):
         monkeypatch.setattr(appserver, "load_sessions", lambda *a, **k: real(*a, **k) | mine)
 
     return add
+
+
+@pytest.fixture
+def no_supervisor(monkeypatch):
+    """no_supervisor() stops the node agent's failover loop, which asks the real nodes. A call, because some tests need
+    the real supervisor_tick first (ticket ddfd65a1)."""
+    from scripts import node_agent
+
+    def stub() -> None:
+        monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))
+
+    return stub
 
 
 @pytest.fixture(autouse=True)

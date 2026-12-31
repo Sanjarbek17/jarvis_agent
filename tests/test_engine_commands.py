@@ -334,9 +334,9 @@ def test_appserver_preserves_separate_engine_sessions_per_chat(tmp_path, monkeyp
     assert b1.session_id == ""
 
 
-def test_cluster_sync_propagates_manual_engine_even_with_no_accounts_and_node_agent_respects_it(tmp_path, monkeypatch):
+def test_cluster_sync_propagates_manual_engine_even_with_no_accounts_and_node_agent_respects_it(tmp_path, monkeypatch, no_supervisor):
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
-    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))   # never asks the real nodes
+    no_supervisor()
     and_state = tmp_path / "andijon" / "state"
     and_state.mkdir(parents=True)
     and_tok = tmp_path / "andijon" / "antigravity-oauth-token"

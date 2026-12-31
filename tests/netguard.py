@@ -8,7 +8,10 @@ import socket
 import subprocess
 import traceback
 
+import pytest
+
 reached: list[str] = []
+_installed = False
 
 
 def _here(host) -> bool:
@@ -28,17 +31,29 @@ def _note(host, port=None) -> None:
     reached.append(f"{host}{f':{port}' if port else ''}" + (f" (from {' > '.join(frames[-3:])})" if frames else ""))
 
 
+def fail_if_reached() -> None:
+    if reached:
+        seen = "; ".join(dict.fromkeys(reached))
+        reached.clear()
+        pytest.fail(f"test reached for a real outside address or the real Jarvis, stub what calls it: {seen}", pytrace=False)
+
+
 def _touches_jarvis(cmd) -> bool:
-    """A `systemctl start/stop/restart/kill` of a jarvis*.service, but not of the throwaway units tests make themselves."""
+    """A `systemctl start/stop/restart/enable/...` of a real Jarvis service, not of the throwaway units tests make."""
     if isinstance(cmd, (str, bytes, os.PathLike)):
         return False
     words = [os.fsdecode(w) for w in cmd]
     return bool(words) and os.path.basename(words[0]) == "systemctl" \
-        and any(w in ("start", "stop", "restart", "try-restart", "kill") for w in words) \
-        and any(w.removesuffix(".service") in ("jarvis", "jarvis-node", "jarvis-app-tunnel") for w in words)
+        and any(w in ("start", "stop", "restart", "try-restart", "reload", "reload-or-restart", "enable", "disable", "kill")
+                for w in words) \
+        and any(w.removesuffix(".service") in ("jarvis", "jarvis-node", "jarvis-app-tunnel", "jarvis-proxy") for w in words)
 
 
 def install() -> None:
+    global _installed
+    if _installed:                           # a second call would wrap the wrappers
+        return
+    _installed = True
     real_popen = subprocess.Popen.__init__
 
     def popen(self, args, *a, **kw):
