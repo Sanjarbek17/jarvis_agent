@@ -147,6 +147,7 @@ def test_remote_project_starts_without_local_repo(env, monkeypatch, tmp_path):
     missing = tmp_path / "not-here"
     added = {}
     monkeypatch.setattr(bcloop, "_add_ticket", lambda state, title, body, after="", **k: added.update(state=state, body=body) or "abc123")
+    monkeypatch.setattr(bcloop, "NODE_NAME", "satira")   # a node that is not the project's host, wherever the suite runs
     monkeypatch.setitem(bcloop.PROJECTS, "Far", {"host": "andijon", "folders": ["x"]})
     res = bcloop.start_loop(missing, project="Far", goal="Remote game", slug="r")
     assert res["remote"] and res["ticket_ref"] == "abc123" and not missing.exists()
