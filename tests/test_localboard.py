@@ -118,6 +118,33 @@ def test_the_app_leaves_a_running_ticket_alone(monkeypatch):
     assert r.status_code == 409 and localboard.get("busybusy").jarvis == "Working"
 
 
+def test_the_app_can_pause_a_running_ticket(monkeypatch):
+    _local(monkeypatch)
+    localboard.copy_ticket({"ref": "busybusy", "project": "Local", "title": "Busy", "jarvis": "Working",
+                            "created": "2026-01-01", "edited": "2026-01-01"})
+    c = _client(monkeypatch)
+    paused = []
+    monkeypatch.setattr(appserver, "runner_pause", lambda ref: paused.append(ref) or True)
+    assert c.post("/api/tickets/busybusy", json={"action": "pause"}).json() == {"paused": "busybusy"}
+    assert paused == ["busybusy"]
+    monkeypatch.setattr(appserver, "runner_pause", lambda ref: False)      # no worker on it
+    assert c.post("/api/tickets/busybusy", json={"action": "pause"}).status_code == 409
+    monkeypatch.setattr(appserver, "runner_pause", None)
+    assert c.post("/api/tickets/busybusy", json={"action": "pause"}).status_code == 409
+
+
+def test_runner_pause_keeps_the_session():
+    from core import runner
+    r = runner.Runner(lambda *a, **k: None)
+    assert r.pause_ticket("nothing") is False and not r.paused_refs
+    class P:
+        returncode = None
+        def terminate(self): self.stopped = True
+    r.current["abc"] = object(); r.procs["abc"] = P()
+    assert r.pause_ticket("ABC") is True
+    assert r.paused_refs == {"abc"} and r.stop_reasons["abc"] == "paused in the app" and r.procs["abc"].stopped
+
+
 def test_the_board_routes_need_a_login(monkeypatch):
     monkeypatch.setattr(appserver, "_authorized", lambda req: False)
     c = TestClient(appserver.app)

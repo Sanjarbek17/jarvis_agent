@@ -1176,6 +1176,7 @@ class Runner:
         self.hosts: dict[str, str] = {}                 # ref -> execution host ('mac', 'andijon', 'namangan')
         self.worker_info: dict[str, dict[str, str]] = {}  # ref -> {engine, model, model_label, account}
         self.stop_reasons: dict[str, str] = {}          # ref -> why its worker was stopped on purpose
+        self.paused_refs: set[str] = set()              # refs paused from the app: off the queue, session kept (ticket fb299d1d)
         self.quiet_stops: set[str] = set()              # refs stopped by Jarvis's own tool while answering Sanjar: no separate [UPDATE]
         self.limit_stops: dict[str, tuple[float, str]] = {}  # ref -> (until, "pause"|"gemini"): stopped at Claude's 80% (b9f896e7)
         self.in_main: dict[str, str] = {}               # project -> ref of the worker in its main checkout
@@ -1889,6 +1890,19 @@ class Runner:
                 hit = True
         return hit
 
+    def pause_ticket(self, ref: str, reason: str = "paused in the app") -> bool:
+        """Pause one running ticket (ticket fb299d1d): its worker is stopped and the ticket goes off the queue like a
+        stop, but its session is kept, so queueing it again continues the same conversation instead of starting over.
+        False if no worker is running for it."""
+        ref = ref.strip().lower()
+        if ref not in self.current:
+            return False
+        self.paused_refs.add(ref)
+        if not self.stop_project(ref, reason, quiet=False):
+            self.paused_refs.discard(ref)
+            return False
+        return True
+
     async def stop_and_wait(self, target: str, reason: str, timeout: float = 30, quiet: bool = False) -> list[Ticket]:
         """stop_project, then wait until those workers have wrapped up; returns the tickets they were on."""
         refs = self.targets(target)
@@ -2487,6 +2501,8 @@ class Runner:
                 self.in_main.pop(card.project, None)
             stopped = self.stop_reasons.pop(card.ref, None)
             quiet_stop = card.ref in self.quiet_stops
+            was_paused = card.ref in self.paused_refs
+            self.paused_refs.discard(card.ref)
             self.quiet_stops.discard(card.ref)
             self.limit_stops.pop(card.ref, None)
             self.current.pop(card.ref, None)
@@ -2522,7 +2538,8 @@ class Runner:
                     log.warning("%s: %s", card.ref, "; ".join(kept))
                     result += "\n\nNote: " + "; ".join(kept)
             if stopped is not None:
-                _drop_ticket_sessions(card.ref)
+                if not was_paused:               # a paused ticket keeps its session to continue from
+                    _drop_ticket_sessions(card.ref)
                 counts = _load_json(STALL_RECOVERIES)
                 if counts.pop(card.ref, None) is not None:
                     with contextlib.suppress(OSError):
@@ -2532,6 +2549,10 @@ class Runner:
         if stopped is not None:
             log.info("%s stopped: %s", card.ref, stopped)
             if quiet_stop:      # the tool result already tells the brain, and its reply is Sanjar's one answer
+                return
+            if was_paused:
+                await self.notify(card, "stopped", f"Paused the worker ({stopped}). It's off the queue; "
+                                                   "queue it again to continue where it stopped.", [])
                 return
             await self.notify(card, "stopped", f"Stopped the worker ({stopped}). It's off the queue; "
                                                "queue it again to start over.", [])

@@ -1520,6 +1520,7 @@ async def main():
     asyncio.create_task(watch_group_calls())
     appserver.start_call = app_call
     appserver.worker_status = runner.snapshot
+    appserver.runner_pause = runner.pause_ticket
     appserver.send_code = lambda text: tg.send_message(OWNER_ID, text)   # app login codes (ticket 31ed52a7)
     appserver.main_brain = chat                                          # the website's Telegram chat
     flatmates.sanjar_order = flatmates_order                             # his own orders in the Flatmates group
