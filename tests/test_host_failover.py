@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 
-from core import board, cluster, config, localboard, macjobs, maclink, origin, ramguard, remote, runner, tools
+from core import board, cluster, config, localboard, logmask, macjobs, maclink, origin, ramguard, remote, runner, tools
 
 
 def _setup_andijon_runner(monkeypatch, tmp_path, *, namangan_online: bool):
@@ -138,8 +138,7 @@ def test_tick_and_work_run_namangan_project_on_andijon_when_namangan_offline(mon
 
         assert seen_cmds, "local Andijon worker should have started"
         cmd, cwd, _ = seen_cmds[0]
-        if "--" in cmd[:3]:             # the worker runs through the log-masking pipe: python mask_pipe.py -- <cmd>
-            cmd = cmd[cmd.index("--") + 1:]
+        cmd = logmask.unwrap(cmd)       # the worker runs through the log-masking pipe
         assert Path(cwd) == theater_dir
         prompt = cmd[2]
         assert "REMOTE SERVER ENVIRONMENT (ANDIJON)" in prompt

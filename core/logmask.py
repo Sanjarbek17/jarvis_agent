@@ -40,3 +40,9 @@ def mask(text: str, tab: list[tuple[str, str]] | None = None) -> str:
 def wrap(cmd: list[str]) -> list[str]:
     """`cmd` run through the masking pipe; its output (stdout+stderr) comes out masked."""
     return [sys.executable, str(HERE / "scripts" / "mask_pipe.py"), "--", *cmd]
+
+
+def unwrap(cmd) -> tuple:
+    """The command inside a `wrap()`ped one; a command that is not wrapped comes back unchanged."""
+    cmd = tuple(cmd)
+    return cmd[cmd.index("--") + 1:] if "--" in cmd[:3] else cmd
