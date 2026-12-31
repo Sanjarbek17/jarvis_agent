@@ -47,7 +47,7 @@ from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 from core.paths import VAR
 from core import localboard, reports, accounts, answering, appserver, aptclient, blocked, board, chatcmd, chatfiles, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools, upwork_bot
 from core.board import Ticket
-from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
+from core.brain import SUMMARY_PROMPT, Brain, ToolBreak, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
                          PROJECTS, PROJECTS_URL, QUIET_HOURS, SESSION, SOFT_SKILLS_REMINDER_AT, TG_API_HASH,
                          TG_API_ID)
@@ -170,20 +170,30 @@ class Call:
         while True:
             text = await self.turns.get()
             turn, buffer, said = self.turn_id, "", []
+            # a runner [UPDATE] is nobody's question: only the text after the brain's last tool call is the
+            # answer, what it wrote between tool calls are working notes and are never spoken, so a note
+            # followed by NO_REPLY stays silent (ticket eb28f7eb, same rule as Brain.final_reply)
+            held = text.startswith("[UPDATE]")
+
+            def speak(piece: str):
+                if piece and not is_silent(piece):
+                    said.append(piece)
+                    if turn == self.turn_id:   # not interrupted since
+                        self.mouth.say(piece)
             try:
                 async for chunk in self.brain.ask(text):
+                    if held:
+                        buffer = "" if isinstance(chunk, ToolBreak) else buffer + chunk
+                        continue
                     buffer += chunk
                     sentences, buffer = split_sentences(buffer)
                     for s in sentences:
-                        if is_silent(s):
-                            continue           # "NO_REPLY" / "(no reply)": say nothing
-                        said.append(s)
-                        if turn == self.turn_id:   # not interrupted since
-                            self.mouth.say(s)
-                if buffer.strip() and not is_silent(buffer):
-                    said.append(buffer.strip())
-                    if turn == self.turn_id:
-                        self.mouth.say(buffer.strip())
+                        speak(s)           # "NO_REPLY" / "(no reply)": say nothing
+                if held:
+                    sentences, buffer = split_sentences(buffer)
+                    for s in sentences:
+                        speak(s)
+                speak(buffer.strip())
             except Exception:
                 log.exception("brain turn failed")
                 self.mouth.say("Sorry, something went wrong on my side.")
@@ -365,7 +375,7 @@ async def daily_at(hhmm, job):
 
 
 async def daily_summary_text():
-    reply = await chat.reply("[DAILY SUMMARY] Write Sanjar a short summary of today for Telegram: use "
+    reply = await chat.final_reply("[DAILY SUMMARY] Write Sanjar a short summary of today for Telegram: use "
                              "get_status for all projects; what got done, what's still running, and "
                              "anything that needs him. A few lines.")
     if reply.strip():
@@ -730,6 +740,10 @@ He IS waiting on this one (he asked for it himself, or only he can unblock it), 
 now: 1-2 plain lines with what happened, why, and the fix or what you are doing about it (or the one
 thing he has to do). NO_REPLY is not allowed here."""
 
+MUST_TELL_DONE = """
+(This is a finished ticket: tell him what it found or did: the result he asked for, first. A side result
+the worker mentions, like a test clip for a later ticket, is not the answer.)"""
+
 
 async def relay(report: str, photos: list[Path] = (), label: str = "", must: bool = False, app_chat: str = "",
                 project_chat: str = "", prompt: str = ""):
@@ -743,7 +757,7 @@ async def relay(report: str, photos: list[Path] = (), label: str = "", must: boo
         app_chat = ""                          # that chat is gone: Telegram as before
     fallback = report.splitlines()[0][:200] + "\n" + "\n".join(report.splitlines()[1:3])[:300]
     try:
-        reply = (await chat.reply(prompt or (REPORT_PROMPT.format(report=report[:4000]) + (MUST_TELL if must else "")))).strip()
+        reply = (await chat.final_reply(prompt or (REPORT_PROMPT.format(report=report[:4000]) + (MUST_TELL if must else "")))).strip()
     except Exception:
         log.exception("relaying a worker report failed")
         reply = fallback if must else ""
@@ -769,6 +783,11 @@ async def relay(report: str, photos: list[Path] = (), label: str = "", must: boo
         log.info("worker report kept from Sanjar: %s", report.splitlines()[0][:120])
 
 
+def asked_by_him(ref: str) -> bool:
+    """Did Sanjar ask for this ticket himself (in an app chat, on Telegram or a call)?"""
+    return bool(origin.get(ref)) or Runner.from_sanjar(ref)
+
+
 async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
     """Runner result: to Jarvis on the call if I'm on one, otherwise to Jarvis's chat brain, which tells
     me only what matters (Sanjar, 2026-11-04: workers never message me directly)."""
@@ -787,6 +806,10 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
         except Exception:
             log.exception("checking whether %s ended a loop failed", card.ref)
             must = bool(reports.loop_tag(card.title))
+    if kind == "done" and not must and asked_by_him(card.ref):
+        # a ticket he asked for himself is something he waits on: its result is never left to the brain's NO_REPLY
+        # (ticket b0c796c4: 64ab55a1, asked in an app chat, finished and he heard nothing for 39 minutes)
+        must = True
     # it goes to that project's chat in the app, even if he asked in General (ticket f4f11c38); asked on
     # Telegram, it still goes to Telegram too
     asked = origin.get(card.ref).get("chat", "")
@@ -797,13 +820,15 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
         log.exception("finding %s's chat failed", card.project)
         where = asked
     text = text.strip()
-    if kind == "done" and not must and reports.files_sent(card.ref):
+    if kind == "done" and reports.files_sent(card.ref):
         # his files from this ticket already reached him (ticket 6a72603f): one result, one announcement
-        if reports.files_answered(card.ref):
+        if not must and reports.files_answered(card.ref):
             log.info("%s: finish report kept back, he already got its files and answered", card.ref)
             return
         text += ("\n(NOTE: this ticket's worker already sent him its files with their question: do NOT describe "
-                 "them or ask again; reply NO_REPLY unless this adds something new that matters.)")
+                 "them or ask again" + ("." if must else "; reply NO_REPLY unless this adds something new that matters.") + ")")
+    if kind == "done" and must:
+        text += MUST_TELL_DONE
     args = dict(report=f"Ticket {card.ref} [{card.project}] \"{card.title}\" is {kind.replace('_', ' ')}.\n{text}",
                 label=f"{card.title[:60]}", must=must, app_chat=where if asked else "", project_chat="" if asked else where)
     asyncio.create_task(relay_durably(card.ref, args, photos))
@@ -1476,7 +1501,7 @@ async def main():
                   asyncio.create_task(daily_at((3, 0), coremem.consolidate)),   # nightly core-memory pass
                   asyncio.create_task(google.serve_callback()),      # Google sign-ins done on this Mac
                   asyncio.create_task(selfcheck.run_forever(
-                      runner, lambda: not runner_task["t"].done(), restart_runner, chat.reply,
+                      runner, lambda: not runner_task["t"].done(), restart_runner, chat.final_reply,
                       lambda text: tgfmt.send(tg, OWNER_ID, "🔎 " + tgfmt.md(text), silent=True)))]
     if IS_MAC and tools.hooks.guard is not None:
         background.append(asyncio.create_task(tools.hooks.guard.run_forever()))

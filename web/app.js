@@ -2946,7 +2946,8 @@ function histRow(t) {
 function historyTab(hist, sel) {
   const rows = hist.data?.tickets || [];
   if (!hist.data) return [h("p", { class: "muted", text: hist.err ? `Couldn't load the history. ${hist.err}` : "Loading…" })];
-  return [h("section", { class: "card-block" }, h("div", { class: "slab", text: `Latest tickets of ${sel.name || sel.id}` }),
+  return [sel.id === "code-reviewer" ? h("button", { class: "btn eprofile", type: "button", "data-reviews": "1", text: "Finished reviews", onclick: showReviews }) : null,
+    h("section", { class: "card-block" }, h("div", { class: "slab", text: `Latest tickets of ${sel.name || sel.id}` }),
     ...(rows.length ? rows.map(histRow) : [h("p", { class: "muted", text: "No tickets yet." })]))];
 }
 
@@ -2973,6 +2974,40 @@ document.addEventListener("keydown", ev => {
   if (next) { ev.preventDefault(); location.hash = next.getAttribute("href"); }
 });
 
+
+
+// The Code Reviewer's history of finished reviews; tap one to read its full report (ticket 14a4ca39).
+async function showReviews() {
+  document.getElementById("eprof")?.remove();
+  const body = h("div", { class: "eprof-body" }, h("p", { class: "muted", text: "Loading…" }));
+  const sheet = h("div", { id: "eprof", class: "eprof", role: "dialog", "aria-modal": "true" },
+    h("div", { class: "eprof-top" }, h("button", { class: "eprof-close", type: "button", "aria-label": "Close", text: "‹ Back", onclick: () => sheet.remove() }), h("b", { text: "Code Reviewer · finished reviews" })), body);
+  document.body.append(sheet);
+  const when = at => new Date(at * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const verdict = r => r.result === "clean" ? "✅ Clean" : r.result === "problems" ? `⚠️ ${r.findings} finding${r.findings === 1 ? "" : "s"}` : "Result not recorded";
+  const kindOf = r => r.kind === "check" ? "fix check" : "review";
+  const backRow = () => h("div", { class: "eprof-back" }, h("button", { class: "eprof-close", type: "button", text: "‹ All reviews", onclick: list }));
+  const list = async () => {
+    try {
+      const d = await api("/api/reviews");
+      body.replaceChildren(...(d.reviews.length ? d.reviews.map(r => h("button", { class: "btn eprofile", type: "button", "data-review": r.ref, onclick: () => open(r.ref) },
+        h("b", { text: r.title }), h("div", { class: "muted small", text: `${r.project} · ${when(r.at)} · ${verdict(r)} · ${kindOf(r)}` })))
+        : [h("p", { class: "muted", text: "No finished reviews yet." })]));
+    } catch (e) { body.replaceChildren(h("p", { class: "muted", text: "Couldn't load the reviews. " + (e.message || "") })); }
+  };
+  const open = async ref => {
+    body.replaceChildren(h("p", { class: "muted", text: "Loading…" }));
+    try {
+      const d = await api(`/api/reviews/${encodeURIComponent(ref)}`);
+      // replaceChildren turns a null child into the text "null": only real nodes go in (ticket ae661148).
+      body.replaceChildren(...[backRow(),
+        h("b", { text: d.title }), h("div", { class: "muted small", text: `${d.project} · ${when(d.at)} · ${verdict(d)} · ${kindOf(d)}` }),
+        d.partial ? h("p", { class: "muted small", text: "Older review: only the end of the report was kept." }) : null,
+        h("pre", { class: "eprof-text", text: d.report })].filter(Boolean));
+    } catch (e) { body.replaceChildren(backRow(), h("p", { class: "muted", text: "Couldn't load this review. " + (e.message || "") })); }
+  };
+  list();
+}
 
 function drawUsage() {
   const chips = document.getElementById("usage-chips");

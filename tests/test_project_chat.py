@@ -70,7 +70,7 @@ def test_tool_says_the_chat_moved(chats):
 def _jarvis(names, **g):
     src = open("jarvis.py").read()
     keep = [n for n in ast.parse(src).body if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names)
-            or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("REPORT_PROMPT", "MUST_TELL"))]
+            or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("REPORT_PROMPT", "MUST_TELL", "MUST_TELL_DONE"))]
     exec(compile(ast.Module(keep, []), "jarvis.py", "exec"), g)
     return g
 
@@ -87,8 +87,8 @@ def run_notify(monkeypatch, asked: str, record: bool = True):
     async def no_photos(*a):
         pass
 
-    g = _jarvis({"relay", "notify", "relay_durably"}, reports=reports, localboard=localboard, chat=NS(reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
-                appserver=appserver, origin=origin, call=None, runner=NS(from_sanjar=lambda r: False),
+    g = _jarvis({"relay", "notify", "relay_durably", "asked_by_him"}, reports=reports, localboard=localboard, chat=NS(final_reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
+                appserver=appserver, origin=origin, call=None, Runner=NS(from_sanjar=lambda r: False),
                 tgfmt=NS(send=send, md=lambda t: t), app_push=lambda t, c="", ph=(): app.append(c),
                 send_photos=no_photos, log=logging.getLogger(), asyncio=asyncio, Path=__import__("pathlib").Path, Ticket=object)
     if record:
@@ -179,7 +179,7 @@ def run_report(report: str):
     async def no_photos(*a):
         pass
 
-    g = _jarvis({"relay"}, reports=reports, chat=NS(reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
+    g = _jarvis({"relay"}, reports=reports, chat=NS(final_reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
                 appserver=appserver, tgfmt=NS(send=send, md=lambda t: t), app_push=lambda t, c="", ph=(): app.append(c),
                 send_photos=no_photos, log=logging.getLogger(), asyncio=asyncio, Path=__import__("pathlib").Path)
     asyncio.run(g["relay"](report))

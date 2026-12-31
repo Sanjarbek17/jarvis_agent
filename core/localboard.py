@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from . import employees
+from . import employees, showfirst
 from .config import PROJECTS, STATE, reload_projects
 
 DB = STATE / "boards.db"
@@ -126,11 +126,16 @@ def add_ticket(project: str, title: str, body: str, queued: bool = True, status:
                note: str = "", start_after: str = "", after: str = "", host: str = "", employee: str = "", prev: str = ""):
     ref, now = secrets.token_hex(4), _now()
     employee = employee or employees.pick(title, body)     # never anonymous (ticket abd14ccc)
+    held = showfirst.blocking(f"{title}\n{body}") if queued else ""
+    if held:                 # follow-up of a ticket Sanjar wants to see first: filed, not started (ticket ec9db1d8)
+        queued, note = False, f"waits for Sanjar's reply to ticket {held}"
     with _db() as con:
         con.execute("INSERT INTO tickets (ref, project, title, body, status, jarvis, note, sprint, created, edited, "
                     "start_after, after, host, employee, prev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (ref, project, title[:200], body, status or STAGES["todo"], "Queued" if queued else "",
                      note, sprint, now, now, start_after, after, host, employee, prev.strip().lower()))
+    if held:
+        showfirst.park(held, ref, project)
     return get(ref)
 
 

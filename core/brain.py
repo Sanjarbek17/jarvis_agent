@@ -117,6 +117,10 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - "how is X going / why is it taking so long / what is the worker doing" -> worker_progress
   (read the log yourself; never tell him you can't see a worker's progress)
 - a ticket in "Needs me" and he answers its question -> answer_task
+- he replies to a result he asked to see first ("show me the report before building") and that ticket is
+  already Done -> sanjar_replied_to_result with its ref: only on his own reply, never on your own judgement
+  (it frees the follow-ups that waited). If his reply asks for changes to that work, use add_to_ticket instead:
+  the hold stays on until he has seen the new result
 - he says more about something you already filed a ticket for (clarifies, corrects, "no, I mean...",
   adds a detail) -> add_to_ticket on that ticket, whatever its state. add_task is only for different work
 - get_status's "Waiting on Sanjar right now" lines are live requests from the programs that need them
@@ -305,6 +309,13 @@ Everything you get is what {name} says on the call. Everything you write is spok
 NO_REPLY = "NO_REPLY"   # what the group brain answers when it should stay silent
 _SILENT = {"", "no_reply", "no reply", "noreply", "nothing", "none", "silence", "silent", "n/a",
            "no response", "empty", "skip", "-", "..."}
+
+
+class ToolBreak(str):
+    """The "\n" a brain turn yields when it calls a tool: text before it is a working note, not the answer."""
+
+
+TOOL_BREAK = ToolBreak("\n")
 
 
 def is_silent(text: str) -> bool:
@@ -793,7 +804,7 @@ class Brain:
                                     got_output = True
                                     if act := _action_text(step):
                                         self.turn_actions.append(act)
-                                    yield "\n"
+                                    yield TOOL_BREAK
                                     if on_step:
                                         txt = _step_text(step)
                                         if txt:
@@ -843,7 +854,7 @@ class Brain:
                             if tools:
                                 got_output = True
                                 self.turn_actions.extend(a for b in tools if (a := _action_text(b)))
-                                yield "\n"
+                                yield TOOL_BREAK
                                 if on_step:
                                     for b in tools:
                                         txt = _step_text(b)
@@ -917,6 +928,15 @@ class Brain:
 
     async def reply(self, text: str, on_step: Callable[[str], None] | None = None) -> str:
         return "".join([chunk async for chunk in self.ask(text, on_step=on_step)]).strip()
+
+    async def final_reply(self, text: str, on_step: Callable[[str], None] | None = None) -> str:
+        """For turns nobody asked a question in (worker/runner reports, summaries, the self-check): only the text
+        after the last tool call is the answer. What the brain wrote between tool calls is its working notes and
+        never goes out; a final NO_REPLY after them therefore stays silent (ticket 9d6d3c0b)."""
+        last = ""
+        async for chunk in self.ask(text, on_step=on_step):
+            last = "" if isinstance(chunk, ToolBreak) else last + chunk
+        return last.strip()
 
     async def clear(self):
         """Forget the conversation so far: stop the process and drop the resume session, so the

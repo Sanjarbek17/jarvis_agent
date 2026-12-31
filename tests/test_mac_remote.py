@@ -31,12 +31,16 @@ def app(tmp_path, monkeypatch):
     async def wake():
         done.append({"action": "wake"})
 
+    async def resume():                               # wake also lifts his "touched the Mac" stop (1f6f9959): never the real helper
+        pass
+
     async def to_telegram(text):
         told.append(text)
 
     monkeypatch.setattr(macremote, "do_input", do_input)
     monkeypatch.setattr(macremote, "screen", screen)
     monkeypatch.setattr(macremote, "wake", wake)
+    monkeypatch.setattr(macremote, "resume", resume)
     monkeypatch.setattr(appserver, "_to_telegram", to_telegram)
     return TestClient(appserver.app), done, told
 

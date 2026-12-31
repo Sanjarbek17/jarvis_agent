@@ -52,6 +52,9 @@ is readable by whoever has the file (ticket 31ed52a7).
     GET  /api/employees/{id}/history         {tickets: [{ref, project, title, jarvis, status, edited}]} newest first
     GET  /api/story/{ref}                    {story: {steps: [{ref, employee, jarvis, summary, pictures, decisions...}]} | null}
     GET  /api/shots/{ref}/{name}             a picture saved in var/shots/<ref>/
+    GET  /api/reviews                        {reviews: [{ref, project, title, kind: review|check, at, result: clean|problems|unknown,
+                                             findings, partial}]} newest first: the Code Reviewer's finished reviews
+    GET  /api/reviews/{ref}                  one review with its full `report` text
     GET  /api/employees/{id}                 {id, name, job, rules, skills: {own, note}, memory: {general, projects: [{project, text}]}}
     GET  /api/employees                      {employees: [{id, name, job, state: busy|idle, project, ticket, title, step,
                                              plain_step, started, host, also?}], busy, idle, at}: who works on what
@@ -98,7 +101,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import accounts, answering, employees, projectguide, board, chatcmd, cluster, livestats, localboard, macremote, origin, story, tickettext, usagewatch, workerview
+from . import accounts, answering, employees, projectguide, reviewlog, board, chatcmd, cluster, livestats, localboard, macremote, origin, story, tickettext, usagewatch, workerview
 from .brain import Brain, is_silent
 from .config import IS_MAC, NODE_NAME, PROJECTS, SHOTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
@@ -1767,6 +1770,21 @@ async def ticket_shot(req: Request):
     return FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
 
 
+async def reviews_list(req: Request):
+    """GET /api/reviews: the Code Reviewer's finished automatic reviews, newest first (ticket 14a4ca39)."""
+    if not _authorized(req):
+        return _deny(req)
+    return JSONResponse({"reviews": await asyncio.to_thread(reviewlog.history)})
+
+
+async def review_detail(req: Request):
+    """GET /api/reviews/{ref}: one finished review with its full report."""
+    if not _authorized(req):
+        return _deny(req)
+    d = await asyncio.to_thread(reviewlog.one, req.path_params["ref"])
+    return JSONResponse(d) if d else JSONResponse({"error": "No such review."}, status_code=404)
+
+
 async def accounts_switch(req: Request):
     """POST /api/accounts/switch {account?: email|#, engine?: claude|gemini|auto}: the same switch as the
     /account, /claude, /gemini, /engine chat commands (synced to every node); {reply} is the chat-style result."""
@@ -1933,6 +1951,8 @@ app = Starlette(routes=[
     Route("/api/employees/{id}/history", employee_history),
     Route("/api/story/{ref}", ticket_story),
     Route("/api/shots/{ref}/{name}", ticket_shot),
+    Route("/api/reviews", reviews_list),
+    Route("/api/reviews/{ref}", review_detail),
     Route("/api/accounts/switch", accounts_switch, methods=["POST"]),
     Route("/api/app/latest", app_latest),
     Route("/api/app/apk", app_apk),
