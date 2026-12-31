@@ -329,6 +329,8 @@ def test_runner_worker_falls_back_to_claude_and_tick_switches_back(tmp_path, mon
             return self.returncode
 
     async def exec_(*cmd, **kw):
+        if "--" in cmd[:3]:             # the worker runs through the log-masking pipe: python mask_pipe.py -- <cmd>
+            cmd = cmd[cmd.index("--") + 1:]
         cmds.append(cmd)
         if cmd[0] != "claude":
             events = [
