@@ -809,24 +809,24 @@ echo "OK $pick $sha"
     return {"ok": True, "status": out or "OK"}
 
 
+def _post_node_agent(host: str, path: str, payload: dict, timeout: float) -> dict | None:
+    """POST `payload` to the node agent of `host` over HTTPS; None when there's no URL/token. Raises on HTTP errors."""
+    from . import cluster
+    url = cluster.node_urls().get(host)
+    if not url or not cluster.cluster_token():
+        return None
+    import httpx
+    r = httpx.post(f"{url}{path}", json=payload, headers=cluster.auth_headers(), timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
 def follow_dev_on_node_agent(host: str, rel_path: str) -> dict | None:
     """Fall back to a node's HTTPS `/cluster/follow_dev` when Headscale blocks SSH between servers."""
-    from . import cluster
-    if not cluster.cluster_token():
-        return None
-    url = cluster.node_urls().get(host)
-    if not url:
-        return None
     try:
-        import httpx
-        r = httpx.post(
-            f"{url}/cluster/follow_dev",
-            json={"folders": [rel_path]},
-            headers=cluster.auth_headers(),
-            timeout=30.0,
-        )
-        r.raise_for_status()
-        data = r.json()
+        data = _post_node_agent(host, "/cluster/follow_dev", {"folders": [rel_path]}, 30.0)
+        if data is None:
+            return None
         repos = data.get("repos") or {}
         return {"ok": True, "status": f"agent:{repos.get(rel_path, 'ok')}", "via": "node_agent",
                 "restart_scheduled": bool(data.get("restart_scheduled"))}
@@ -836,19 +836,14 @@ def follow_dev_on_node_agent(host: str, rel_path: str) -> dict | None:
 
 def sync_secrets_to_node_agent(host: str, rel_path: str, blob: bytes, count: int) -> dict:
     """Send packed secret files through the node's HTTPS API, for when SSH between the two servers is blocked."""
-    from . import cluster
-    url = cluster.node_urls().get(host)
-    if not url or not cluster.cluster_token():
-        return {"ok": False, "count": 0, "error": "no node agent URL/token for this host"}
     try:
         import base64
-        import httpx
-        r = httpx.post(f"{url}/workers/files/put", headers=cluster.auth_headers(), timeout=60.0,
-                       json={"rel": rel_path, "mode": "secrets", "tar_b64": base64.b64encode(blob).decode()})
-        r.raise_for_status()
-        data = r.json()
+        data = _post_node_agent(host, "/workers/files/put",
+                                {"rel": rel_path, "mode": "secrets", "tar_b64": base64.b64encode(blob).decode()}, 60.0)
     except Exception as e:
         return {"ok": False, "count": 0, "error": f"{type(e).__name__}: {e}"[:200]}
+    if data is None:
+        return {"ok": False, "count": 0, "error": "no node agent URL/token for this host"}
     if not data.get("ok"):
         return {"ok": False, "count": 0, "error": str(data.get("error"))[:200]}
     return {"ok": True, "count": count, "via": "node_agent"}
@@ -1048,11 +1043,6 @@ async def auto_sync_project(project: str) -> list[dict]:
             # the Mac isn't one of the SSH target nodes, so a server tells it over the Mac link (ticket 3e3f28dd)
             if any(r.get("ok") for r in results):
                 await tell_mac_to_follow(proj)
-            for r in results:
-                for h, info in (r.get("hosts") or {}).items():
-                    sec = info.get("secrets")
-                    if sec and not sec.get("ok"):
-                        log.warning("gitsync: secrets of %s not synced to %s: %s", proj, h, sec.get("error"))
             all_results += results
         except Exception as e:
             log.warning("gitsync: auto_sync_project(%s) failed: %s", proj, e)
