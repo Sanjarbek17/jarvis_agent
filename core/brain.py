@@ -152,6 +152,8 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
   redoing the step. Redoing it, fixing it quietly or replying NO_REPLY does not count: the cause ticket does. This holds
   just the same in a worker report or [UPDATE] turn, where he is not talking to you. It skips a passing failure
   (network, usage limit, restart) and a duplicate of an open cause ticket by itself, so call it when unsure.
+- a worker report that says a step is left (a merge, a deploy, a fix): the follow-up may already be a ticket on the board.
+  queue_ticket refuses a ticket another open ticket already names; then read that ticket, do not redo the step
 - a ticket queued by mistake -> unqueue_ticket; not needed at all -> drop_ticket; on the wrong
   project's board -> move_ticket (if you filed it wrong yourself, fix it right away and say so)
 - "move this chat to X / this belongs in X" in a Jarvis app or website chat -> move_chat yourself right
