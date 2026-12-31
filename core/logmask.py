@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from core import secretmask
+from scripts.redact_logs import build_table
 
 HERE = Path(__file__).resolve().parent.parent
 _CACHE: dict = {"at": 0.0, "table": []}
@@ -22,7 +23,7 @@ def table(dev: Path | None = None, fresh: bool = False) -> list[tuple[str, str]]
     if not fresh and dev is None and _CACHE["table"] and time.time() - _CACHE["at"] < _TTL:
         return _CACHE["table"]
     secrets = secretmask.secrets_from(dev or Path.home() / "dev")
-    tab = sorted(((v, n) for val, n in secrets.items() for v in secretmask.variants(val)), key=lambda t: -len(t[0]))
+    tab = build_table(secrets)
     if dev is None:
         _CACHE.update(at=time.time(), table=tab)
     return tab

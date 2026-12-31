@@ -26,3 +26,12 @@ def test_redacts_real_secrets_only_and_leaves_open_logs(tmp_path, capsys):
     assert (logs / "done.jsonl").read_bytes() == line.replace("zzTOPsecret9999", "[REDACTED:API_KEY]").encode()
     assert (logs / "held.jsonl").read_bytes() == line.encode()
     assert abs((logs / "done.jsonl").stat().st_mtime - old) < 1
+
+
+def test_open_files_survives_a_slow_lsof(monkeypatch, tmp_path):
+    import subprocess
+
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired("lsof", 60)
+    monkeypatch.setattr(redact_logs.subprocess, "run", slow)
+    assert redact_logs.open_files(tmp_path) == set()
