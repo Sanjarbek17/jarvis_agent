@@ -32,3 +32,26 @@ def test_pending_survives_until_cleared(tmp_path, monkeypatch):
     assert reports.pending() == [("a1", {"report": "x", "must": True})]
     reports.clear("a1")
     assert reports.pending() == []
+
+
+def test_moved_on_report_is_dropped_and_current_one_sent_once(tmp_path, monkeypatch):
+    """Ticket 67618cb8: a saved failed/needs-me report is not re-sent once its ticket moved on; a current one is, once."""
+    import asyncio
+    import jarvis
+    monkeypatch.setattr(reports, "PENDING", tmp_path / "p")
+    reports.save("old1", {"report": 'Ticket old1 [P] "t" is failed.\nx', "must": True})
+    reports.save("old2", {"report": 'Ticket old2 [P] "t" is needs me.\nx', "must": True})
+    reports.save("cur", {"report": 'Ticket cur [P] "t" is needs me.\nx', "must": True})
+    cards = {"old1": T(ref="old1", status="Done", jarvis="Done"), "old2": T(ref="old2", status="In progress", jarvis="Queued"),
+             "cur": T(ref="cur", status="In progress", jarvis="Needs me")}
+    monkeypatch.setattr(jarvis.localboard, "get", lambda r: cards.get(r))
+    sent = []
+
+    async def fake_relay(photos=(), **a):
+        sent.append(a["report"])
+    monkeypatch.setattr(jarvis, "relay", fake_relay)
+    asyncio.run(jarvis.resend_pending_reports())
+    assert len(sent) == 1 and "cur" in sent[0]
+    assert reports.pending() == []
+    asyncio.run(jarvis.resend_pending_reports())      # a second restart: nothing left to send
+    assert len(sent) == 1

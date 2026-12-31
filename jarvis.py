@@ -864,6 +864,16 @@ async def repair_loops_forever(every: int = 120):
 async def resend_pending_reports():
     """At start: reports that were noted but never delivered (screenshots are not kept) go out now."""
     for ref, args in reports.pending():
+        try:
+            card = await asyncio.to_thread(localboard.get, ref)
+            current = reports.still_current(args, card)
+        except Exception:
+            log.exception("checking the saved report of %s failed; resending it", ref)
+            current = True
+        if not current:
+            log.info("dropping the saved report of ticket %s: the ticket has moved on", ref)
+            reports.clear(ref)
+            continue
         log.info("resending the undelivered report of ticket %s", ref)
         try:
             await relay_durably(ref, args)

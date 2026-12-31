@@ -45,6 +45,23 @@ def clear(ref: str) -> None:
     (PENDING / f"{ref}.json").unlink(missing_ok=True)
 
 
+_KIND = re.compile(r"\bis (needs me|failed|done)\.")
+_WANTS = {"needs me": ("jarvis", "Needs me"), "failed": ("jarvis", "Failed"), "done": ("status", "Done")}
+
+
+def still_current(args: dict, card) -> bool:
+    """Whether a saved report still describes its ticket (ticket 67618cb8). Root cause of re-sent old failures:
+    a saved report was removed only by its own delivery finishing, so one cut short by a restart stayed, and
+    nothing ever looked at the ticket again: it came back at every start, even after the ticket was re-run and Done."""
+    if card is None:
+        return False
+    m = _KIND.search(str(args.get("report", "")).split("\n", 1)[0])
+    if not m:
+        return True
+    field, want = _WANTS[m.group(1)]
+    return getattr(card, field, "") == want
+
+
 def pending() -> list[tuple[str, dict]]:
     out = []
     for p in sorted(PENDING.glob("*.json")) if PENDING.exists() else []:
