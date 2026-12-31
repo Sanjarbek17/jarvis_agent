@@ -239,6 +239,25 @@ def test_node_agent_worker_and_service_endpoints_and_rpc(tmp_path, monkeypatch):
     assert rpc_shot["ok"] is True and "b64" in rpc_shot
 
 
+def test_node_agent_services_start_passes_public_flag(monkeypatch):
+    monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+    calls = []
+
+    def fake_start(slug, **kw):
+        calls.append((slug, kw))
+        return {"slug": slug}
+
+    monkeypatch.setattr(node_agent.host_service, "start_service", fake_start)
+    ops = node_agent.ClusterOps(node_name="andijon", is_jarvis_running=lambda: False)
+    with TestClient(node_agent.build_app(ops)) as client:
+        h = {"Authorization": "Bearer cluster-tok"}
+        assert client.post("/services/start", json={"slug": "a", "public": True}, headers=h).status_code == 200
+        assert client.post("/services/start", json={"slug": "b"}, headers=h).status_code == 200
+    body = json.dumps({"slug": "c", "public": True}).encode()
+    asyncio.run(node_agent.rpc_cli("POST", "/services/start", body))
+    assert [(s, kw["public"]) for s, kw in calls] == [("a", True), ("b", False), ("c", True)]
+
+
 def test_runner_executes_remote_worker_and_skips_mac_ramguard(tmp_path, monkeypatch):
     async def _run():
         monkeypatch.setattr(runner, "LOGS", tmp_path / "logs")
