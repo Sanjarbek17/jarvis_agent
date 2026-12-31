@@ -314,6 +314,12 @@ def make_server(source: str) -> MCPServer:
                                                  emp or employees.pick(task, f"{request}\n{done_when}"), after, every):
             return why
         if not refile:
+            if mine := [t for t in employees.follow_ups_of(f"{task}\n{request}\n{original_message}", every)
+                           if not board.finished(t)]:
+                return ("Not filed: the ticket you name already has automatic follow-up ticket(s) on the board: "
+                        + "; ".join(f"{t.ref} \"{t.title[:70]}\"" for t in mine[:4])
+                        + ". Read them (board show): if they cover the work, leave them or drop them; to file yours anyway "
+                        "(and drop the overlap), call add_task again with refile=true.")
             try:
                 known = [t for t in every if board.comparable(t)]
             except Exception as e:
