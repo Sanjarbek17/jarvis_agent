@@ -55,3 +55,15 @@ def test_moved_on_report_is_dropped_and_current_one_sent_once(tmp_path, monkeypa
     assert reports.pending() == []
     asyncio.run(jarvis.resend_pending_reports())      # a second restart: nothing left to send
     assert len(sent) == 1
+
+
+def test_still_current_reads_kind_not_the_title(ticket_f2a45b62=None):
+    from types import SimpleNamespace as NS
+    from core import reports
+    rep = 'Ticket abc [P] "X is failed." is done.\nok'
+    done = NS(jarvis="Idle", status="Done")
+    assert reports.still_current({"report": rep, "kind": "done"}, done)
+    # a report saved before "kind" existed still uses the first-line fallback
+    assert reports.still_current({"report": 'Ticket abc [P] "T" is failed.\nx'}, NS(jarvis="Failed", status="Done"))
+    assert not reports.still_current({"report": 'Ticket abc [P] "T" is failed.\nx'}, done)
+    assert not reports.still_current({"report": rep, "kind": "needs_me"}, done)
