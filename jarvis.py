@@ -722,7 +722,11 @@ tell him only what really matters to him or needs him. Handle what you can first
 (by_jarvis=True) for a question you can answer yourself. A failure with a passing cause (a restart, a usage or rate limit, the
 network) was already queued again by the runner; a failed ticket that reaches you is a real one. Then, only if he should know (a result he asked for and is waiting on,
 something only he can do, a failure that blocks him), reply with 1-2 plain lines in your own words: no
-ticket ids, no worker text, no lists. Otherwise reply exactly NO_REPLY."""
+ticket ids, no worker text, no lists. Otherwise reply exactly NO_REPLY.
+
+First, whatever you answer: if this report shows a mistake of YOURS (a job you sent to the wrong server or project, a
+wrong step you must now redo), call file_own_mistake now, in this same turn, before or together with redoing it, even
+though Sanjar said nothing (his standing rule). Redoing the step or NO_REPLY alone is not enough."""
 
 
 def app_push(text: str, chat_id: str = "", photos=(), report: dict | None = None):
