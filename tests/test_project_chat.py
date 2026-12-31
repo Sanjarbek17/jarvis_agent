@@ -87,7 +87,7 @@ def run_notify(monkeypatch, asked: str, record: bool = True):
     async def no_photos(*a):
         pass
 
-    g = _jarvis({"relay", "notify", "relay_durably"}, reports=reports, localboard=localboard, chat=NS(reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
+    g = _jarvis({"relay", "notify", "relay_durably"}, reports=reports, localboard=localboard, chat=NS(final_reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
                 appserver=appserver, origin=origin, call=None, runner=NS(from_sanjar=lambda r: False),
                 tgfmt=NS(send=send, md=lambda t: t), app_push=lambda t, c="", ph=(): app.append(c),
                 send_photos=no_photos, log=logging.getLogger(), asyncio=asyncio, Path=__import__("pathlib").Path, Ticket=object)
@@ -179,7 +179,7 @@ def run_report(report: str):
     async def no_photos(*a):
         pass
 
-    g = _jarvis({"relay"}, reports=reports, chat=NS(reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
+    g = _jarvis({"relay"}, reports=reports, chat=NS(final_reply=reply), tg=None, OWNER_ID=1, is_silent=lambda t: False,
                 appserver=appserver, tgfmt=NS(send=send, md=lambda t: t), app_push=lambda t, c="", ph=(): app.append(c),
                 send_photos=no_photos, log=logging.getLogger(), asyncio=asyncio, Path=__import__("pathlib").Path)
     asyncio.run(g["relay"](report))
