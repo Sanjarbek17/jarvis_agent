@@ -2898,7 +2898,7 @@ function drawEmployeePane(sel, sorted, items, staff) {
       setTimeout(() => { drawWorkers(); document.querySelector(`.phead[data-project="${CSS.escape(job?.project || sel.project)}"]`)?.scrollIntoView({ block: "start" }); }, 0);
     } }), " › ", taskOf(sel, items, tref)) : null;
   const header = h("div", { class: "wd-emp" }, empAvatar(sel.id, staff, "big"),
-    h("div", {}, h("b", { class: "wd-ename", text: sel.name || sel.id }), h("div", { class: "muted", text: sel.job || "" }),
+    h("div", { class: "wd-etext" }, busy ? h("h2", { class: "wd-work", text: taskOf(sel, items, tref) }) : null, h("b", { class: "wd-ename", text: sel.name || sel.id }), h("div", { class: "muted", text: sel.job || "" }),
       h("span", { class: `tag emp-state ${busy ? "ok" : "idle"}`, text: busy ? `Working · ${sinceText(sel.started) || "just started"}` : "Idle" })));
   const tabs = h("div", { class: "tabs", role: "tablist" }, ...[["now", "Now"], ["skills", "Instructions & skills"], ["memory", "Memory"], ["history", "History"]].map(([key, label]) =>
     h("button", { type: "button", role: "tab", class: key === tab ? "on" : "", "aria-selected": String(key === tab), text: label,
