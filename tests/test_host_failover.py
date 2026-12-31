@@ -364,7 +364,7 @@ def _start_failure_setup(monkeypatch, tmp_path, pinned):
     monkeypatch.setattr(runner, "project_dirs", lambda p: [theater_dir])
     monkeypatch.setattr(runner, "REQUEUED", tmp_path / "requeued.json")
     monkeypatch.setattr(runner, "FORGET", tmp_path / "forget.json")
-    monkeypatch.setattr(runner, "WORKERS", tmp_path / "workers.json") if hasattr(runner, "WORKERS") else None
+    monkeypatch.setattr(runner, "WORKERS", tmp_path / "workers.json")
     monkeypatch.setattr(remote, "sync_to_remote", AsyncMock(return_value=({}, [])))
     monkeypatch.setattr(remote, "prepare_remote_work", AsyncMock(return_value={"ok": True, "dirs": ["/x"], "worktrees": []}))
     monkeypatch.setattr(remote, "start_remote_worker", AsyncMock(side_effect=RuntimeError(
