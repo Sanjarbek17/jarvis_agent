@@ -103,6 +103,12 @@ def gate(project: str, title: str, text: str, queued: bool = True, by_sanjar: bo
     return "" if by_sanjar or not queued else blocking(f"{title}\n{text}", project)
 
 
+def is_parked(ref: str) -> bool:
+    """Is this ticket filed but kept off the queue until Sanjar replies?"""
+    ref = (ref or "").lower()
+    return any(p["ref"] == ref for e in _load().values() if not e["released"] for p in e["parked"])
+
+
 def park(held_ref: str, new_ref: str, project: str) -> None:
     held_ref = (held_ref or "").lower()
     with _locked():
