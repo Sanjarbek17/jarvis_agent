@@ -144,6 +144,7 @@ def test_validation(env):
 
 def test_remote_project_starts_without_local_repo(env, monkeypatch, tmp_path):
     """Project's repo lives on another server: start must not need a local git repo (ticket ee36d6c8)."""
+    monkeypatch.setattr(bcloop, "NODE_NAME", "satira")   # the test host (andijon) would make "Far" local, not remote (ticket a7d01ee8)
     missing = tmp_path / "not-here"
     added = {}
     monkeypatch.setattr(bcloop, "_add_ticket", lambda state, title, body, after="", **k: added.update(state=state, body=body) or "abc123")

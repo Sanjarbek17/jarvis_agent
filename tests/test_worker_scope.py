@@ -40,6 +40,7 @@ def _need_systemd():
 
 def _start_worker_with_leftover(ref: str):
     """A 'worker' that starts a background child and then exits: the child (like a test Chrome) stays in the scope."""
+    ref = f"{ref}-{os.getpid()}"       # two test runs on one machine must not share the pid file or the scope name (ticket a7d01ee8)
     cmd, env = workerscope.scoped_cmd(["sh", "-c", "sleep 300 & echo $! > \"$0\"; exit 0", str(Path(f"/tmp/{ref}.pid"))], ref)
     p = subprocess.Popen(cmd, env={**os.environ, **env}, start_new_session=True)
     p.wait(timeout=20)
