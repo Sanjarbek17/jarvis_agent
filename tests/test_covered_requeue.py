@@ -78,6 +78,24 @@ def test_add_to_ticket_refusal_forwards_addition(monkeypatch, tmp_path):
     assert "rename the node file" in str(localboard.details(cover)["log"])
 
 
+def test_worker_result_and_needs_me_lines_do_not_cover():
+    t = T("7d0d289c", "Telegram jobs", jarvis="Queued")
+    body = ("Do the auto-send.\n• running: x\nJarvis Needs me: ok\nNEEDS ME: Finish the login in ticket cfc9637d")
+    assert covered.covering("cfc9637d", [t], lambda _: body) == ""
+    assert covered.covering("cfc9637d", [t], lambda _: "NEEDS ME: Finish the login in ticket cfc9637d") == ""
+    assert covered.covering("cfc9637d", [t], lambda _: "Sanjar answered: finish cfc9637d later") == ""
+    assert covered.covering("cfc9637d", [t], lambda _: "Please finish ticket cfc9637d first") == "7d0d289c"
+
+
+def test_ticket_not_with_jarvis_does_not_cover():
+    assert covered.covering("5018f892", [T("c1c1c1c1", "Finish merge of 5018f892", jarvis="")], lambda t: "") == ""
+
+
+def test_word_boundary():
+    t = T("c1c1c1c1", "Work completely (ec9bbcf3)", jarvis="Queued")
+    assert covered.covering("ec9bbcf3", [t], lambda _: "") == ""
+    assert covered.covering("ec9bbcf3", [T("c1c1c1c1", "Complete ec9bbcf3", jarvis="Queued")], lambda _: "") == "c1c1c1c1"
+
 def test_queue_ticket_and_add_task_refuse_crash_scene_without_analysis(monkeypatch, tmp_path):
     s = _server(monkeypatch, tmp_path)
     run = lambda name, **a: str(asyncio.run(s.call_tool(name, {"project": "Jarvis", **a})))

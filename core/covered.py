@@ -8,7 +8,21 @@ import re
 from . import board, localboard
 
 MIN_REF = 6
-WORDS = r"(?:merge|merging|finish|finishing|follow-?\s?up|complete|completing)"
+WORDS = r"\b(?:merge|merging|finish|finishing|follow-?\s?up|complete|completing)\b"   # "completely" is not "complete"
+# Lines a worker or Jarvis wrote into the ticket text after the request: step bullets, "Jarvis Done: ...", answers.
+_LOG = re.compile(r"^\s*(?:•|jarvis\s+(?:needs me|done|working|queued|failed|stopped)\b|sanjar answered\b)", re.I)
+
+
+def own_request(text: str) -> str:
+    """The ticket's own request: the text up to the first worker log line, without any "NEEDS ME:" line. An imported
+    worker result such as 'NEEDS ME: Finish the login in ticket cfc9637d' is not a follow-up (7d0d289c vs cfc9637d)."""
+    keep = []
+    for line in (text or "").splitlines():
+        if _LOG.match(line):
+            break
+        if "needs me:" not in line.lower():
+            keep.append(line)
+    return "\n".join(keep)
 
 
 def _is_review(t) -> bool:
@@ -17,16 +31,17 @@ def _is_review(t) -> bool:
 
 def covering(ref: str, tickets, text_of) -> str:
     """Ref of an open follow-up (not this one) that says merge / finish / follow-up shortly before `ref` in its title
-    or text ('' = none). A ticket that merely mentions the ref, a review ticket, or a finished one does not count.
+    or text ('' = none). A ticket that merely mentions the ref, a review ticket, a finished one, or one not with Jarvis does not count;
+    only its title and own request are read, not worker results.
     tickets: objects with ref/title/status/jarvis/employee; text_of(t) gives their text ('' on boards that keep none)."""
     ref = (ref or "").strip().lower()
     if len(ref) < MIN_REF:
         return ""
     pat = re.compile(WORDS + r"[^\n]{0,40}?(?<![0-9a-f])" + re.escape(ref) + r"(?![0-9a-f])")
     for t in tickets:
-        if t.ref == ref or board.finished(t) or _is_review(t):
+        if t.ref == ref or board.finished(t) or _is_review(t) or not t.jarvis:   # not with Jarvis: nobody works it
             continue
-        if pat.search(f"{t.title}\n{text_of(t)}".lower()):
+        if pat.search(f"{t.title}\n{own_request(text_of(t))}".lower()):
             return t.ref
     return ""
 

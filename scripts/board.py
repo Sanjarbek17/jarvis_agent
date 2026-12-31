@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from core import board, employees, localboard, relay  # noqa: E402
+from core import board, employees, localboard, origin, relay  # noqa: E402
 
 CLOSED = ("done", "dropped", "cancelled", "canceled")
 
@@ -75,6 +75,8 @@ def main() -> int:
         p.add_argument("--status")
         p.add_argument("--queue", action="store_true")
         if name == "add":
+            p.add_argument("--parent", help="the ticket whose worker files this one (set automatically from "
+                                            "$JARVIS_OWNER): it inherits where Sanjar asked, so its result reaches him there")
             p.add_argument("--by-sanjar", action="store_true",
                            help="Sanjar asked for this himself: it is not held while a report waits for him (core/showfirst.py)")
         p.add_argument("--start-after", help='not started before this local time: "YYYY-MM-DD HH:MM", or HH:MM '
@@ -103,8 +105,12 @@ def main() -> int:
         print(f"Cannot add {a.project} ticket with --host mac from a worker: {a.project} runs on "
               f"{board.project_host(a.project)}, not the Mac.", file=sys.stderr)
         return 1
+    argv = sys.argv[1:]
+    if a.cmd == "add" and not a.parent and (owner := os.environ.get("JARVIS_OWNER", "").strip()):
+        a.parent = owner
+        argv += ["--parent", owner]            # the node that runs Jarvis files it, and has no $JARVIS_OWNER
     if url := relay.target_retrying():
-        return relayed(sys.argv[1:], url)
+        return relayed(argv, url)
     stale = relay.configured() and not relay.runs_jarvis_here()   # no node answered: this copy may be old (ticket 5908d9fc)
 
     if a.cmd == "list":
@@ -126,6 +132,7 @@ def main() -> int:
                                   sprint=a.sprint or "", start_after=start_time(a.start_after or ""),
                                   after=(a.after or "").strip().lower(), host=a.host or "",
                                   employee=a.employee or "", prev=a.prev or "", by_sanjar=a.by_sanjar)
+        origin.inherit(t.ref, a.parent)
         print(t.ref)
         return 0
     t = localboard.get(a.ref)
