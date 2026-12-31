@@ -272,42 +272,21 @@ def test_pick_sends_crash_video_analysis_to_the_investigator_and_scenes_to_the_3
     assert "crash-video-report" in rules and "UNRELIABLE" in rules
 
 
-def test_guard_refuses_a_ticket_mixing_crash_video_analysis_with_building_the_scene():
+def test_one_ticket_for_crash_video_and_scene_is_allowed_and_goes_to_the_3d_artist():
+    """Ticket 2960ab11: one employee does a whole crash job; nothing refuses video + scene in one ticket."""
     from core import employees
-    both = employees.mixes_video_and_scene("Analyse the crash video and build the 3D scene", "Measure speeds, then model the scene.")
-    assert "Investigator" in both and "after" in both
-    assert employees.mixes_video_and_scene("Analyse the KIA K5 and Lacetti crash video") == ""
-    assert employees.mixes_video_and_scene("3D crash scene of the K5 and Lacetti collision", "Build it from the checked report.") == ""
-    assert "unchecked analysis" in " ".join(employees.get("artist-3d")["rules"])
+    assert not hasattr(employees, "mixes_video_and_scene") and not hasattr(employees, "scene_needs_analysis")
+    assert employees.pick("Build the 3D scene of the crash and compare it with every video") == "artist-3d"
+    rules = " ".join(employees.get("artist-3d")["rules"])
+    assert "ONE job" in rules and "unchecked analysis" not in rules
+    assert "unchecked" not in " ".join(employees.get("investigator")["rules"])
 
 
-def test_guard_lets_the_3d_artist_ticket_mention_an_existing_analysis_or_chain_after(tmp_path):
+def test_every_employee_prompt_states_the_new_way_of_working():
     from core import employees
-    for t in ("Build the 3D scene from the checked video analysis report",
-              "Make a 3D crash scene from the footage analysis of the Investigator"):
-        assert employees.mixes_video_and_scene(t) == "", t
-    mixed = "Analyse the crash video and build the 3D scene"
-    assert employees.mixes_video_and_scene(mixed)
-    assert employees.mixes_video_and_scene("Analyse the video, then build the 3D scene from the analysis")
-    assert employees.mixes_video_and_scene(mixed, "", "abc12345") == ""
-
-
-def test_crash_scene_ticket_needs_a_done_investigator_ticket_or_after(tmp_path):
-    from types import SimpleNamespace as NS
-    from core import employees
-    inv_open = NS(ref="aaaa1111", employee="investigator", jarvis="Working")
-    inv_done = NS(ref="bbbb2222", employee="investigator", jarvis="Done")
-    other = NS(ref="cccc3333", employee="programmer", jarvis="Done")
-    f = lambda tickets, after="", emp="artist-3d", title="Build the 3D scene of the crash video": \
-        employees.scene_needs_analysis("Visualization", title, "", emp, after, tickets)
-    assert "Investigator" in f([other])                      # no analysis at all: refused
-    assert "Investigator" in f([inv_open])                   # analysis still running: refused
-    assert f([inv_done]) == ""                               # a Done analysis on the project: fine
-    assert f([inv_open], after="aaaa1111") == ""             # waits on the analysis: fine
-    assert "Investigator" in f([inv_open], after="cccc3333")  # waits on some other ticket: refused
-    assert f([other], emp="programmer") == ""                # not a 3D Artist ticket
-    assert f([other], title="Fix the lighting in the lobby scene") == ""   # not about a crash video
-    assert f([other], title="Render the scene for the intro video") == ""  # a video, but not a crash one
+    text = employees.prompt_block("builder", "Jarvis")
+    assert "ONE employee from start to finish" in text and "ONE check of the real result" in text
+    assert "Only a BIG job is split" in text
 
 
 def test_pick_understands_the_programmer_name(monkeypatch):

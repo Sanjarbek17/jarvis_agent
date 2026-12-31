@@ -5,7 +5,15 @@ instead of anonymous workers. Employees work across ALL projects.
 
 ## Staff
 `config/employees.json`: `{id: {name, job, rules: [..]}}`. Edit it to hire, fire or retune. Starting staff: `designer`, `game-designer`, `artist-3d`, `japanese-teacher` (game work: Game Designer owns play, puzzles, kanji order and pacing; the Designer keeps menus, journal and other screens),
-`builder` (shown as Programmer; "programmer" works as a name too), `builder-2` (Programmer 2), `tester`, `researcher`, `investigator` (analyses crash videos first with the crash-video-report skill, report only, no 3D work), `code-reviewer` (reviews code quality and file/folder structure of other employees' work, reports findings naming files, never edits; also reviews on its own, see core/autoreview.py and below). List: `scripts/employee.py list`.
+`builder` (shown as Programmer; "programmer" works as a name too), `builder-2` (Programmer 2), `tester`, `researcher`, `investigator` (analysis-only crash video reports with the crash-video-report skill, or one part of a big job; a whole crash scene is one job for the 3D Artist), `code-reviewer` (reviews code quality and file/folder structure of other employees' work, reports findings naming files, never edits; also reviews on its own, see core/autoreview.py and below). List: `scripts/employee.py list`.
+
+## How work is shared (ticket 2960ab11)
+A small job (one result one employee can finish in one ticket) goes to ONE employee, start to finish, as ONE ticket: no
+separate analysis / build / fix tickets for different employees. A crash job is the same: the 3D Artist watches every
+video, measures, builds and compares with the footage. Only big jobs are split (see Teams). Every job ends with one
+check of the real result against Sanjar's request and done_when (the worker's `NOT DONE:` line, ticket f8241bf7); not
+Done before it passes. There is no code refusing a crash ticket that covers video and scene. The text lives in
+`core/employees.py:WORKING_WAY` (every employee's prompt), `core/brain.py` (the lead) and the `add_task` doc.
 
 ## Assigning
 - `scripts/board.py add <project> <title> --employee builder --queue`, `board.py edit <ref> --employee tester` (`""` clears).

@@ -972,7 +972,7 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   exactly what he needs to do. (Merging into `dev` is never a reason to wait: do it yourself.)
 
 {rules_text()}
-- Before your final summary, check the ticket against its own words, with evidence from THIS run: every "Done when"
+- Before your final summary, make the ONE final check of the ticket against its own words (a small job is yours from start to finish, so this is the only check), with evidence from THIS run: every "Done when"
   item and every later "Sanjar added" / "Sanjar answered" request. Tests you wrote or ran only prove what they test:
   if the ticket asks for something else (a comparison with videos, a Tester pass, a live check, a screenshot), do
   it, or it is not met. A rerun that changes no code is fine only if you show fresh evidence for each item. Never

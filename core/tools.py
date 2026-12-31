@@ -284,7 +284,11 @@ def make_server(source: str) -> MCPServer:
         never add wishes of your own. Empty if none.
         original_message: his message exactly as he typed or said it (all of them if it took several), kept as a
         small reference at the bottom. Leave passwords, keys and tokens out of every field.
-        employee: the employee who does it, by job; you are the lead and assign by job. Staff: {STAFF}.
+        employee: the ONE employee who does it from start to finish, by job; you are the lead and assign by job. A small job (one
+        result one employee can finish in one ticket) is filed as ONE ticket, never split into analysis / build / fix tickets
+        for different employees; the same employee does the whole job and ends with one check of the real result against
+        Sanjar's request and done_when. A crash job is one ticket for one employee (every video watched, movements measured,
+        scene built, compared with the footage). Only a BIG job is split between employees. Staff: {STAFF}.
         Empty = the lead picks by the ticket's words (never an anonymous worker). Boards on the Mac only.
         Leave host empty and on_mac=False normally: projects route
         automatically to their configured server, and when a server is offline,
@@ -295,8 +299,8 @@ def make_server(source: str) -> MCPServer:
         host="<server>" (e.g. "madaniyat", "satira", "namangan", "andijon") when Sanjar explicitly asks to pin it to that server.
         refile: True only for a deliberate second ticket on work an open or just-finished ticket already covers
         (the refusal names that ticket; check it first).
-        after: the ref of a ticket that must finish first (several: comma-separated). A 3D Artist ticket building a
-        crash scene from a video needs the Investigator's analysis ticket here, or one already Done.
+        after: the ref of a ticket that must finish first (several: comma-separated). Use it only to order separate
+        pieces of a BIG job; never to split a small job.
         For a ticket that already exists on the board, use queue_ticket. If he's saying more
         about a ticket already filed ("no, I mean..."), use add_to_ticket instead."""
         if project not in board.boards():
@@ -312,14 +316,8 @@ def make_server(source: str) -> MCPServer:
             return f"{project}'s board isn't on the Mac, so its tickets can't be assigned to an employee."
         if why := tickettext.problem(request, original_message, done_when):
             return why
-        if why := employees.mixes_video_and_scene(task, f"{request}\n{done_when}", after):
-            return why
         who = emp or employees.pick(task, f"{request}\n{done_when}")
         every = None
-        if who == "artist-3d" and employees.is_crash_scene_ticket(task, f"{request}\n{done_when}"):
-            every = await _board_or_empty(project, "add_task")
-            if why := employees.scene_needs_analysis(project, task, f"{request}\n{done_when}", who, after, every):
-                return why
         if after.strip() and not localboard.is_local(project):
             return (f"Not filed: {project}'s board isn't on the Mac, so a ticket there can't wait on another one (`after`). "
                     "File it without `after`, or queue it yourself once the other ticket is Done.")
@@ -387,10 +385,6 @@ def make_server(source: str) -> MCPServer:
         t = found[0]
         if why := project_stopped(project):
             return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
-        # Boards not on the Mac have no readable body here, so their ticket is checked by its title alone (ticket 1a03c140).
-        if t.jarvis != "Working" and (why := employees.mixes_video_and_scene(
-                t.title, localboard.details(t.ref)["text"] if localboard.is_local(project) else "", getattr(t, "after", ""))):
-            return why
         try:
             explicit, target_host = _parse_host_arg(host, on_mac)
             emp = employees.resolve(employee) if employee else None
@@ -400,15 +394,6 @@ def make_server(source: str) -> MCPServer:
             return "Every ticket needs an employee: name one, or leave employee empty to keep the current one."
         if emp is None and not getattr(t, "employee", "") and t.jarvis != "Working" and localboard.is_local(project):
             emp = employees.pick(t.title, localboard.details(t.ref)["text"])     # never run anonymous (ticket abd14ccc)
-        if localboard.is_local(project) and t.jarvis not in ("Working", "Queued"):
-            body = localboard.details(t.ref)["text"]
-            who = emp or getattr(t, "employee", "") or ""
-            if employees._resolve_or_empty(who) != "artist-3d" or not employees.is_crash_scene_ticket(t.title, body):
-                every = []
-            else:
-                every = await _board_or_empty(project, "queue_ticket")
-            if why := employees.scene_needs_analysis(project, t.title, body, who, getattr(t, "after", ""), every):
-                return why
         if emp is not None:
             if not localboard.is_local(project):
                 return f"{project}'s board isn't on the Mac, so its tickets can't be assigned to an employee."

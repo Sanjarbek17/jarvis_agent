@@ -94,65 +94,6 @@ _CHANGE_OPENING = re.compile(r"\A\W*(?:please )?(?:fix|make|add|move|change|rena
                              r"update|refactor|write|create|set|turn|wire|handle|keep|split|merge|drop)\b(?! sure\b)")
 
 
-_ANALYSE_VIDEO = re.compile(r"\b(?:analy[sz]\w*|measur\w*|frame[- ]by[- ]frame|reconstruct\w*)\b.{0,60}\b(?:video|dashcam|footage|clip)\b"
-                            r"|\b(?:video|dashcam|footage|clip)\b.{0,60}\b(?:analy[sz]\w*|measur\w*)\b"
-                            r"|\b(?:crash video|dashcam|footage) analysis\b|\bvideo analysis\b", re.I | re.S)
-_BUILD_SCENE = re.compile(r"\b(?:build\w*|model\w*|creat\w*|make|making|render\w*|construct\w*)\b.{0,60}\b(?:3d|scene)\b"
-                          r"|\b3d (?:crash )?(?:scene|model|reconstruction)\b", re.I | re.S)
-
-
-_EXISTING_ANALYSIS = re.compile(r"\b(?:from|using|based on|per|with|after)\s+(?:the\s+|its\s+|that\s+)?(?:[\w'-]+\s+){0,4}?"
-                                r"(?:analysis|analyses|report)\b", re.I)
-
-
-def mixes_video_and_scene(title: str, text: str = "", after: str = "") -> str:
-    """A refusal when one ticket asks both to analyse a crash video and to build the 3D scene (ticket 7e4a12b1):
-    the scene must not start from an unchecked analysis. Empty when fine. A ticket chained with `after` is the intended
-    second ticket, and a mention of an existing analysis ("from the checked video analysis") is not a request for one
-    (ticket 1a03c140)."""
-    if (after or "").strip():
-        return ""
-    body = _EXISTING_ANALYSIS.sub(" ", _PREAMBLE.sub("", f"{title}\n{text}"))
-    if _ANALYSE_VIDEO.search(body) and _BUILD_SCENE.search(body):
-        return ("Not filed: this ticket mixes analysing a crash video with building the 3D scene. File the analysis first "
-                "for the Investigator, check its report, then file the 3D Artist ticket for the scene chained with `after` "
-                "on the analysis ticket.")
-    return ""
-
-
-_CRASH_VIDEO = re.compile(r"\b(?:crash(?:es|ed)?|collisions?|accidents?|dashcam)\b", re.I)
-
-
-def is_crash_scene_ticket(title: str, text: str = "") -> bool:
-    """True when a ticket asks to build/render the 3D scene of a crash or its video (ticket 46e15613)."""
-    body = _PREAMBLE.sub("", f"{title}\n{text}")
-    return bool(_BUILD_SCENE.search(body) and _CRASH_VIDEO.search(body))
-
-
-def _resolve_or_empty(name: str) -> str:
-    try:
-        return resolve(name or "")
-    except ValueError:
-        return ""
-
-
-def scene_needs_analysis(project: str, title: str, text: str, emp: str, after: str, tickets: list) -> str:
-    """A refusal when a 3D Artist ticket about a crash video has no finished Investigator ticket behind it: none Done on
-    the same project and none named in `after` (ticket 46e15613). Empty when fine. `tickets`: the project's tickets."""
-    who = _resolve_or_empty
-    if who(emp) != "artist-3d" or not is_crash_scene_ticket(title, text):
-        return ""
-    inv = [t for t in tickets if who(getattr(t, "employee", "")) == "investigator"]
-    if any(t.jarvis == "Done" for t in inv):
-        return ""
-    refs = {r.strip() for r in (after or "").split(",") if r.strip()}
-    if any(t.ref in refs for t in inv):
-        return ""
-    return ("Not queued: this 3D Artist ticket builds a crash scene from a video, but no Investigator ticket on "
-            f"{project} is Done. File the video analysis for the Investigator first, check its report, then queue "
-            "this one with `after` set to the analysis ticket's ref.")
-
-
 def _names(emp: str, e: dict) -> set[str]:
     """Every way a ticket can name an employee: display name, id, and the old/new alias pairs."""
     return {e["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}
@@ -260,6 +201,21 @@ def detail(emp: str) -> dict | None:
             "memory": {"general": scrub(_read(general_file(e["id"]))), "projects": notes}}
 
 
+# ---- how the work is shared (ticket 2960ab11) ----------------------------------------------------------------------
+
+WORKING_WAY = """
+HOW WORK IS SHARED (Sanjar's rule, 2026-12-31, all projects):
+- A small job (one result one employee can finish in one ticket) is done by ONE employee from start to finish: you
+  analyse, build, fix and test it yourself. Never hand the next step of your own job to another employee or file it as a
+  separate ticket; a `HANDOFF:` is only for work that is truly outside your job.
+- A crash job is one job too: watch every available video, measure the movements, build, then compare the result with
+  the footage.
+- Only a BIG job is split between employees (a team plan). Then each keeps their own part and the integrator joins them.
+- At the end make ONE check of the real result against what Sanjar asked for (his request, "Done when" and later
+  additions), not only against your own tests. The ticket is not Done until it passes: otherwise end with `NOT DONE:`.
+"""
+
+
 # ---- chain of command (ticket 5e6b4fcc) ---------------------------------------------------------------------------
 
 CHAIN_OF_COMMAND = f"""
@@ -271,7 +227,7 @@ CHAIN OF COMMAND (Sanjar's rule): you report ONLY to Jarvis, the lead. Only the 
 - "The owner" in your rules means the EMPLOYEE who owns a file in a team plan (message them through the team inbox),
   never Sanjar.
 - Work the ticket needs that lies outside your part (another employee's files, another project, a missing tool, a
-  follow-up) is never dropped silently and never bounced to Sanjar. Put one line per item anywhere in your final
+  follow-up; never a step of your own small job, which you finish yourself) is never dropped silently and never bounced to Sanjar. Put one line per item anywhere in your final
   message: `HANDOFF: <what is needed and why>`. The lead files it as a ticket and assigns it.
   Every HANDOFF line becomes a real ticket, so use it ONLY for concrete work someone must do (a bug to fix, a file to
   change). Never for a "if X fails, ..." note, a status remark, a reminder that the lead re-queues or checks
@@ -397,7 +353,7 @@ Before you finish, save what a later run should know (one short line each; no se
   `{cli} remember {e['id']} --general "<a lesson that holds on every project>"`
   `{cli} remember {e['id']} --project "{project}" "<a detail only about this project>"`
 If your ticket says you work with other employees on one piece of work, follow its team plan (see the team notes in the ticket).
-{CHAIN_OF_COMMAND}{_decisions(decisions)}"""
+{WORKING_WAY}{CHAIN_OF_COMMAND}{_decisions(decisions)}"""
 
 
 # ---- who works on what --------------------------------------------------------------------------------------------
