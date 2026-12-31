@@ -91,6 +91,7 @@ def test_remote_worker_does_not_crash_on_nul_padded_or_invalid_log_chunks(tmp_pa
         monkeypatch.setattr(maclink, "available", AsyncMock(return_value=True))
         monkeypatch.setattr(board, "update", AsyncMock())
         monkeypatch.setattr(board, "append_log", AsyncMock())
+        monkeypatch.setattr(board, "body_lines", AsyncMock(return_value=[]))   # never the real Notion
         monkeypatch.setattr(runner.gitsync, "auto_ensure_project", AsyncMock())
         monkeypatch.setattr(runner.gitsync, "auto_sync_project", AsyncMock())
 
@@ -136,6 +137,7 @@ def test_local_worker_does_not_crash_on_nul_padded_and_invalid_bytes(tmp_path, m
         monkeypatch.setattr(runner, "project_dirs", lambda p: [tmp_path])
         monkeypatch.setattr(board, "update", AsyncMock())
         monkeypatch.setattr(board, "append_log", AsyncMock())
+        monkeypatch.setattr(board, "body_lines", AsyncMock(return_value=[]))   # never the real Notion
         monkeypatch.setattr(runner.gitsync, "auto_ensure_project", AsyncMock())
         monkeypatch.setattr(runner.gitsync, "auto_sync_project", AsyncMock())
         (tmp_path / "logs").mkdir()
@@ -264,6 +266,7 @@ def test_recover_waits_briefly_for_maclink_and_adopts_from_saved_remote_offset(t
         monkeypatch.setattr(runner, "_save_session", lambda k, v: None)
         monkeypatch.setattr(board, "update", AsyncMock())
         monkeypatch.setattr(board, "append_log", AsyncMock())
+        monkeypatch.setattr(board, "body_lines", AsyncMock(return_value=[]))   # never the real Notion
         monkeypatch.setattr(runner.gitsync, "auto_sync_project", AsyncMock())
 
         r = runner.Runner(AsyncMock())

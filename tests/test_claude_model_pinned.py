@@ -56,6 +56,7 @@ def _run_ticket_on_a_node(tmp_path, monkeypatch, model):
     monkeypatch.setattr(runner, "_save_session", lambda k, v: None)
     monkeypatch.setattr(board, "update", AsyncMock())
     monkeypatch.setattr(board, "append_log", AsyncMock())
+    monkeypatch.setattr(board, "body_lines", AsyncMock(return_value=[]))   # never the real Notion
     monkeypatch.setattr(runner.gitsync, "auto_ensure_project", AsyncMock())
     monkeypatch.setattr(runner.gitsync, "auto_sync_project", AsyncMock())
     start = AsyncMock(return_value={"ok": True, "pid": 999, "offset": 0})
