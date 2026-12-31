@@ -255,3 +255,30 @@ def test_concurrent_turns_never_lend_each_other_their_chat():
         origin._active_origins[:] = order
         assert origin.get_active() == ""
     origin._active_origins[:] = []
+
+
+def test_done_ticket_he_asked_for_is_always_told(monkeypatch, tmp_path):
+    """Ticket b0c796c4: 64ab55a1 (asked in an app chat) finished, the brain said NO_REPLY and he heard nothing."""
+    import jarvis
+    from core import reports
+    monkeypatch.setattr(origin, "FILE", tmp_path / "origin.json")
+    monkeypatch.setattr(jarvis.Runner, "from_sanjar", staticmethod(lambda ref: ref == "tg1"))
+    monkeypatch.setattr(jarvis.appserver, "project_chat", lambda project, asked="": asked or "")
+    monkeypatch.setattr(reports, "files_sent", lambda ref: False)
+    origin.set("app1", {"channel": "app", "chat": "c1"})
+    seen = {}
+
+    async def fake_durably(ref, args, photos=()):
+        seen[ref] = args
+
+    monkeypatch.setattr(jarvis, "relay_durably", fake_durably)
+    monkeypatch.setattr(jarvis, "call", None)
+
+    async def go():
+        for ref in ("app1", "tg1", "bg1"):
+            await jarvis.notify(NS(ref=ref, title="T", project="P"), "done", "result", [])
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    assert seen["app1"]["must"] is True and seen["app1"]["app_chat"] == "c1"
+    assert seen["tg1"]["must"] is True
+    assert seen["bg1"]["must"] is False
