@@ -240,3 +240,14 @@ def test_pick_sends_code_work_to_the_builder_and_named_doers_to_theirs(monkeypat
     assert employees.pick("Have a builder fix the thing", "verify and reproduce") == "builder"
     assert employees.pick("Verify the live site", "") == "tester"
     assert employees.pick("Fix the layout", "layout redesign mockup") == "builder"
+
+
+def test_pick_sends_crash_video_analysis_to_the_investigator_and_scenes_to_the_3d_artist():
+    from core import employees
+    assert "investigator" in employees.staff()
+    assert employees.pick("Analyse the KIA K5 and Lacetti crash video") == "investigator"
+    assert employees.pick("Dashcam footage of the junction crash: order of events and speeds") == "investigator"
+    assert employees.pick("3D crash scene of the K5 and Lacetti collision") == "artist-3d"
+    assert employees.pick("3D scene built from the crash video report") == "artist-3d"
+    rules = " ".join(employees.get("investigator")["rules"])
+    assert "crash-video-report" in rules and "UNRELIABLE" in rules
