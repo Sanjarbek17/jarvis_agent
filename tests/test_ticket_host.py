@@ -251,3 +251,14 @@ def test_other_tickets_and_pinned_restarts_route_as_before(monkeypatch):
     assert board.ticket_host(_t("Jarvis", "Fix the loop hold")) == "namangan"
     assert board.ticket_host(_t("Other", "Restart Jarvis")) == "namangan"
     assert board.ticket_host(_t("Jarvis", "Restart Jarvis", host="mac")) == "mac"
+
+
+def test_a_ticket_titled_on_the_mac_is_pinned_whoever_files_it(boards):
+    """Tickets 75fa1774 / 865537fa: "On the Mac, ..." tickets were stored unpinned and ran on namangan. The store
+    itself now reads the machine from the title, so no filer has to remember to pass a host."""
+    t = asyncio.run(board.add_ticket("Jarvis App", "On the Mac, scan var/logs for secrets", "", "test"))
+    assert localboard.get(t.ref).host == "mac"
+    other = asyncio.run(board.add_ticket("Jarvis App", "On the other hand, fix it", "", "test"))
+    assert localboard.get(other.ref).host == ""
+    own = asyncio.run(board.add_ticket("Jarvis App", "On the Mac, x", "", "test", host="andijon"))
+    assert localboard.get(own.ref).host == "andijon"

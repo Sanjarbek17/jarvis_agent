@@ -9,6 +9,7 @@ functions here hand those over, so callers don't need to care.
 """
 import asyncio
 import logging
+import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -103,6 +104,20 @@ def clean_host(host: str) -> str:
     if h not in hosts:
         raise ValueError(f"unknown host {host!r}: use one of {', '.join(hosts)}, or \"\" for the project's own")
     return h
+
+
+def named_host(text: str) -> str:
+    """The machine a ticket title or handoff names at its start ("On the Mac, redact ...", "On satira, restart ..."),
+    else "". Root cause of tickets 75fa1774 and 865537fa (Mac-only log/transcript cleanup that ran on namangan): the
+    machine a ticket needed lived only in its words and each filer had to remember to pass a host, so a filer that
+    didn't (or ran old code) made an unpinned ticket. Now the one place that stores a ticket reads it too."""
+    m = re.match(r"\s*(?:on|run on|do on) (?:the )?([\w-]+?)\s*(?:,|:|\s+(?:only|itself)\b)", text or "", re.I)
+    if not m:
+        return ""
+    try:
+        return clean_host(m.group(1))
+    except ValueError:
+        return ""
 
 
 def ticket_host(t) -> str:
@@ -407,7 +422,8 @@ async def _add_ticket(project: str, title: str, text: str, source: str, queued: 
         text = f"For employee: {employee}\n\n{text}"
     if localboard.is_local(project):
         return localboard.add_ticket(project, title, text, queued=queued,
-                                     note=f"added from {source}", host=clean_host(host), employee=employee, prev=prev,
+                                     note=f"added from {source}", host=clean_host(host) or named_host(title),
+                                     employee=employee, prev=prev,
                                      by_sanjar=by_sanjar, after=after)
     if ghboard.is_gh(project):
         return await ghboard.add_ticket(project, title, text, queued=queued)
