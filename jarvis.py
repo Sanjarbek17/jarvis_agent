@@ -728,8 +728,10 @@ MUST_TELL = """
 
 He IS waiting on this one (he asked for it himself, or only he can unblock it), so you MUST tell him
 now: 1-2 plain lines with what happened, why, and the fix or what you are doing about it (or the one
-thing he has to do). NO_REPLY is not allowed here.
-(If this is a finished ticket, tell him what it found or did: the result he asked for, first. A side result
+thing he has to do). NO_REPLY is not allowed here."""
+
+MUST_TELL_DONE = """
+(This is a finished ticket: tell him what it found or did: the result he asked for, first. A side result
 the worker mentions, like a test clip for a later ticket, is not the answer.)"""
 
 
@@ -794,6 +796,10 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
         except Exception:
             log.exception("checking whether %s ended a loop failed", card.ref)
             must = bool(reports.loop_tag(card.title))
+    if kind == "done" and not must and asked_by_him(card.ref):
+        # a ticket he asked for himself is something he waits on: its result is never left to the brain's NO_REPLY
+        # (ticket b0c796c4: 64ab55a1, asked in an app chat, finished and he heard nothing for 39 minutes)
+        must = True
     # it goes to that project's chat in the app, even if he asked in General (ticket f4f11c38); asked on
     # Telegram, it still goes to Telegram too
     asked = origin.get(card.ref).get("chat", "")
@@ -804,17 +810,15 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
         log.exception("finding %s's chat failed", card.project)
         where = asked
     text = text.strip()
-    if kind == "done" and not must and reports.files_sent(card.ref):
+    if kind == "done" and reports.files_sent(card.ref):
         # his files from this ticket already reached him (ticket 6a72603f): one result, one announcement
-        if reports.files_answered(card.ref):
+        if not must and reports.files_answered(card.ref):
             log.info("%s: finish report kept back, he already got its files and answered", card.ref)
             return
         text += ("\n(NOTE: this ticket's worker already sent him its files with their question: do NOT describe "
-                 "them or ask again; reply NO_REPLY unless this adds something new that matters.)")
-    if kind == "done" and not must and asked_by_him(card.ref):
-        # a ticket he asked for himself is something he waits on: its result is never left to the brain's NO_REPLY
-        # (ticket b0c796c4: 64ab55a1, asked in an app chat, finished and he heard nothing for 39 minutes)
-        must = True
+                 "them or ask again" + ("." if must else "; reply NO_REPLY unless this adds something new that matters.") + ")")
+    if kind == "done" and must:
+        text += MUST_TELL_DONE
     args = dict(report=f"Ticket {card.ref} [{card.project}] \"{card.title}\" is {kind.replace('_', ' ')}.\n{text}",
                 label=f"{card.title[:60]}", must=must, app_chat=where if asked else "", project_chat="" if asked else where)
     asyncio.create_task(relay_durably(card.ref, args, photos))

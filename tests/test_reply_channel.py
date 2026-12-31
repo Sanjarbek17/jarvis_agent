@@ -282,3 +282,33 @@ def test_done_ticket_he_asked_for_is_always_told(monkeypatch, tmp_path):
     assert seen["app1"]["must"] is True and seen["app1"]["app_chat"] == "c1"
     assert seen["tg1"]["must"] is True
     assert seen["bg1"]["must"] is False
+
+
+def test_asked_ticket_with_files_sent_never_told_no_reply(monkeypatch, tmp_path):
+    """Ticket c8ea4cc5: must + files already sent must not tell the brain to reply NO_REPLY; MUST_TELL_DONE only on done."""
+    import jarvis
+    from core import reports
+    monkeypatch.setattr(origin, "FILE", tmp_path / "origin.json")
+    monkeypatch.setattr(jarvis.Runner, "from_sanjar", staticmethod(lambda ref: False))
+    monkeypatch.setattr(jarvis.appserver, "project_chat", lambda project, asked="": asked or "")
+    monkeypatch.setattr(reports, "files_sent", lambda ref: True)
+    origin.set("app1", {"channel": "app", "chat": "c1"})
+    seen = []
+
+    async def fake_durably(ref, args, photos=()):
+        seen.append((args["must"], args["report"]))
+
+    monkeypatch.setattr(jarvis, "relay_durably", fake_durably)
+    monkeypatch.setattr(jarvis, "call", None)
+
+    async def go():
+        for answered in (False, True):
+            monkeypatch.setattr(reports, "files_answered", lambda ref, a=answered: a)
+            await jarvis.notify(NS(ref="app1", title="T", project="P"), "done", "result", [])
+        await jarvis.notify(NS(ref="app1", title="T", project="P"), "needs_me", "q", [])
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    assert len(seen) == 3
+    for must, report in seen[:2]:
+        assert must is True and "NO_REPLY" not in report and "finished ticket" in report
+    assert seen[2][0] is True and "finished ticket" not in seen[2][1]
