@@ -1485,6 +1485,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             description=str(data.get("description") or ""),
             project=str(data.get("project") or ""),
             env=data.get("env"),
+            public=bool(data.get("public", False)),
         )
         return JSONResponse({"ok": True, "service": info})
 
@@ -1746,6 +1747,7 @@ async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
             description=str(data.get("description") or ""),
             project=str(data.get("project") or ""),
             env=data.get("env"),
+            public=bool(data.get("public", False)),
         )
         return {"ok": True, "service": info}
     if p == "/services/stop" and method == "POST":
