@@ -26,7 +26,7 @@ from . import accounts, autoanswer, autoreview, board, employees, folderlinks, g
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
-from .config import (DEV, rules_text, adhd_text, GIT_FLOW, HERE, IS_MAC, LOGS, never_do, NODE_NAME, POLL_SECONDS,
+from .config import (NOT_DONE, DEV, rules_text, adhd_text, GIT_FLOW, HERE, IS_MAC, LOGS, never_do, NODE_NAME, POLL_SECONDS,
                      PROJECTS, REMOTE_HOSTS, SHOTS, STATE, TEST_ISOLATION_RULE, node_home, node_ram_gb,
                      project_deploy_allowed, project_dirs, project_host, project_stopped, projects_version,
                      reload_projects, remote_hosts, AGY_CLI, AGY_WORKER_MODEL, JARVIS_ENGINE,
@@ -99,7 +99,6 @@ def remove_worktree(repo: Path, path: Path, ref: str) -> str:
         _git(repo, "branch", "-D", branch)
     return ""
 NEEDS_ME = "NEEDS ME:"
-NOT_DONE = "NOT DONE:"
 MAX_CONTINUES = 3            # resume a worker this many times if its background work was cut off
 BG_AFTER_RESULT = 10 * 60    # the claude CLI keeps a worker alive after its final answer while background work
                              # runs (and wakes it when that ends); past this, the ticket is over: stop it (ac668ebe)
@@ -906,6 +905,15 @@ def _handoff_title(item: str) -> str:
     return first[:100].strip() or item[:100]
 
 
+FINAL_CHECK = f"""- Before your final summary, make the ONE final check of the ticket against its own words (a small job is yours from start to finish, so this is the only check), with evidence from THIS run: every "Done when"
+  item and every later "Sanjar added" / "Sanjar answered" request. Tests you wrote or ran only prove what they test:
+  if the ticket asks for something else (a comparison with videos, a Tester pass, a live check, a screenshot), do
+  it, or it is not met. A rerun that changes no code is fine only if you show fresh evidence for each item. Never
+  list an unmet item as a "⚠️" and still finish as done: if any item is not met or not checked, make the LAST line
+  of your final message: {NOT_DONE} <the item>. The ticket then stays open (Failed) instead of closing as Done.
+"""
+
+
 def _worker_prompt(t: Ticket, shots: Path, decisions: str = "") -> str:
     proj_deploy = project_deploy_allowed(t.project)
     rules_block = never_do(
@@ -913,6 +921,8 @@ def _worker_prompt(t: Ticket, shots: Path, decisions: str = "") -> str:
         deploy=proj_deploy or grants.allowed(t.ref, grants.DEPLOY),
         project=t.project if proj_deploy else "",
     )
+    # employees already get this rule in employees.WORKING_WAY: one copy per prompt
+    final_check = "" if t.employee else FINAL_CHECK
     return f"""{_ticket_intro(t)}{employees.prompt_block(t.employee, t.project, decisions=decisions) if t.employee else ""}
 {tickettext.READING_NOTE}
 
@@ -972,12 +982,7 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   exactly what he needs to do. (Merging into `dev` is never a reason to wait: do it yourself.)
 
 {rules_text()}
-- Before your final summary, make the ONE final check of the ticket against its own words (a small job is yours from start to finish, so this is the only check), with evidence from THIS run: every "Done when"
-  item and every later "Sanjar added" / "Sanjar answered" request. Tests you wrote or ran only prove what they test:
-  if the ticket asks for something else (a comparison with videos, a Tester pass, a live check, a screenshot), do
-  it, or it is not met. A rerun that changes no code is fine only if you show fresh evidence for each item. Never
-  list an unmet item as a "⚠️" and still finish as done: if any item is not met or not checked, make the LAST line
-  of your final message: {NOT_DONE} <the item>. The ticket then stays open (Failed) instead of closing as Done.
+{final_check}
 - Narrate as you work, like Claude Code does in a terminal: Sanjar reads your live log. Before each main step
   (and before any long wait or build) write one short plain sentence saying what you are about to do and why
   ("Checking how the log lines are stored, to see where to hook in."). For a long wait say what you are
