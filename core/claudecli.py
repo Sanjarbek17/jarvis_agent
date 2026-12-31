@@ -69,8 +69,7 @@ def _update_locked(force: bool) -> dict:
         STAMP.parent.mkdir(parents=True, exist_ok=True)
         STAMP.write_text(str(time.time()))
     after = version()
-    if after != before:
-        log.info("claude CLI updated %s -> %s", before, after)
+    log.info("claude update on this machine: %s -> %s (%s)", before, after, " ".join(out.split())[-200:])
     return {"before": before, "after": after, "ran": True, "output": out}
 
 
