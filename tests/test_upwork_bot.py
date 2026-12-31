@@ -10,7 +10,7 @@ from core.config import OWNER_ID
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, tmp_path):
     ran, said = [], []
 
     async def run(*a):
@@ -25,12 +25,9 @@ def env(monkeypatch):
     monkeypatch.setattr(upwork, "run", run)
     monkeypatch.setattr(upwork_bot, "summarize", summary)
     monkeypatch.setattr(upwork_bot, "_api", api)
-    monkeypatch.setattr(upwork_bot, "FULL", __import__("pathlib").Path("/tmp/uwbot_full_test"))
-    monkeypatch.setattr(upwork_bot, "LAST", __import__("pathlib").Path("/tmp/uwbot_last_test.json"))
-    monkeypatch.setattr(upwork_bot, "PENDING", __import__("pathlib").Path("/tmp/uwbot_pending_test.json"))
-    upwork_bot.PENDING.unlink(missing_ok=True)
-    for f in upwork_bot.FULL.glob("*.txt") if upwork_bot.FULL.exists() else []:
-        f.unlink()
+    monkeypatch.setattr(upwork_bot, "FULL", tmp_path / "full")
+    monkeypatch.setattr(upwork_bot, "LAST", tmp_path / "last.json")
+    monkeypatch.setattr(upwork_bot, "PENDING", tmp_path / "pending.json")
     return ran, said
 
 
