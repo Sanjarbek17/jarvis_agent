@@ -96,6 +96,36 @@ def mixes_video_and_scene(title: str, text: str = "") -> str:
     return ""
 
 
+_CRASH_VIDEO = re.compile(r"\b(?:crash|collision|accident|dashcam|footage|video)\b", re.I)
+
+
+def is_crash_scene_ticket(title: str, text: str = "") -> bool:
+    """True when a ticket asks to build/render the 3D scene of a crash or its video (ticket 46e15613)."""
+    body = _PREAMBLE.sub("", f"{title}\n{text}")
+    return bool(_BUILD_SCENE.search(body) and _CRASH_VIDEO.search(body))
+
+
+def scene_needs_analysis(project: str, title: str, text: str, emp: str, after: str, tickets: list) -> str:
+    """A refusal when a 3D Artist ticket about a crash video has no finished Investigator ticket behind it: none Done on
+    the same project and none named in `after` (ticket 46e15613). Empty when fine. `tickets`: the project's tickets."""
+    def who(name):
+        try:
+            return resolve(name or "")
+        except ValueError:
+            return ""
+    if who(emp) != "artist-3d" or not is_crash_scene_ticket(title, text):
+        return ""
+    inv = [t for t in tickets if who(getattr(t, "employee", "")) == "investigator"]
+    if any(t.jarvis == "Done" for t in inv):
+        return ""
+    refs = {r.strip() for r in (after or "").split(",") if r.strip()}
+    if any(t.ref in refs for t in inv):
+        return ""
+    return ("Not queued: this 3D Artist ticket builds a crash scene from a video, but no Investigator ticket on "
+            f"{project} is Done. File the video analysis for the Investigator first, check its report, then queue "
+            "this one with `after` set to the analysis ticket's ref.")
+
+
 def pick(title: str, text: str = "", exclude: str = "") -> str:
     """The employee a ticket with no explicit one goes to (the lead assigns by job). In order: the one it says leads it
     ("led by the Game Designer"), the one it names as the doer ("Have a builder ...", "A Tester should ..."), a request

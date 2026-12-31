@@ -262,7 +262,7 @@ def make_server(source: str) -> MCPServer:
     @_staffed
     async def add_task(project: str, task: str, request: str, done_when: str, limits: str = "", assumptions: str = "",
                        original_message: str = "", on_mac: bool = False, host: str = "", employee: str = "",
-                       refile: bool = False, ctx: Context = None) -> str:
+                       refile: bool = False, after: str = "", ctx: Context = None) -> str:
         """Put a NEW ticket on the project's own board, queued for Jarvis; a Claude Code
         worker will do it. The worker can't see this chat: you are the interpreter, so write what Sanjar means, never
         paste what he typed. If you can't tell what he means, ask him one short question before filing.
@@ -286,6 +286,8 @@ def make_server(source: str) -> MCPServer:
         host="<server>" (e.g. "madaniyat", "satira", "namangan", "andijon") when Sanjar explicitly asks to pin it to that server.
         refile: True only for a deliberate second ticket on work an open or just-finished ticket already covers
         (the refusal names that ticket; check it first).
+        after: the ref of a ticket that must finish first (several: comma-separated). A 3D Artist ticket building a
+        crash scene from a video needs the Investigator's analysis ticket here, or one already Done.
         For a ticket that already exists on the board, use queue_ticket. If he's saying more
         about a ticket already filed ("no, I mean..."), use add_to_ticket instead."""
         if project not in board.boards():
@@ -303,9 +305,17 @@ def make_server(source: str) -> MCPServer:
             return why
         if why := employees.mixes_video_and_scene(task, f"{request}\n{done_when}"):
             return why
+        try:
+            every = await board.all_tickets(project)
+        except Exception as e:
+            log.warning("add_task: couldn't read the %s board: %r", project, e)
+            every = []
+        if why := employees.scene_needs_analysis(project, task, f"{request}\n{done_when}",
+                                                 emp or employees.pick(task, f"{request}\n{done_when}"), after, every):
+            return why
         if not refile:
             try:
-                known = [t for t in await board.all_tickets(project) if board.comparable(t)]
+                known = [t for t in every if board.comparable(t)]
             except Exception as e:
                 log.warning("add_task: couldn't read the %s board to look for a duplicate: %r", project, e)
                 known = []
@@ -318,6 +328,8 @@ def make_server(source: str) -> MCPServer:
         text = tickettext.new_ticket(request, label, limits, done_when, assumptions, original_message)
         t = await board.add_ticket(project, task, text, label, host=target_host, by_sanjar=origin.turn_by_sanjar(),
                                    **({"employee": emp} if emp else {}))
+        if after.strip() and localboard.is_local(project):
+            localboard.set_fields(t.ref, after=after.strip())
         origin.set(t.ref, o)              # its result goes back where he asked (the app chat or Telegram)
         host_note = (f" for {board.host_label(target_host)}" if target_host else "") + (f" as {emp}" if emp else "")
         waits = showfirst.is_parked(t.ref)
@@ -371,6 +383,15 @@ def make_server(source: str) -> MCPServer:
             return "Every ticket needs an employee: name one, or leave employee empty to keep the current one."
         if emp is None and not getattr(t, "employee", "") and t.jarvis != "Working" and localboard.is_local(project):
             emp = employees.pick(t.title, localboard.details(t.ref)["text"])     # never run anonymous (ticket abd14ccc)
+        if localboard.is_local(project) and t.jarvis not in ("Working", "Queued"):
+            try:
+                every = await board.all_tickets(project)
+            except Exception as e:
+                log.warning("queue_ticket: couldn't read the %s board: %r", project, e)
+                every = []
+            if why := employees.scene_needs_analysis(project, t.title, localboard.details(t.ref)["text"],
+                                                     emp or getattr(t, "employee", "") or "", getattr(t, "after", ""), every):
+                return why
         if emp is not None:
             if not localboard.is_local(project):
                 return f"{project}'s board isn't on the Mac, so its tickets can't be assigned to an employee."
