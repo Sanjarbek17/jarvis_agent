@@ -31,16 +31,23 @@ def _runner():
     return r
 
 
-def test_held_ticket_gets_no_automatic_go_ahead(monkeypatch):
+def test_held_ticket_question_reaches_sanjar_and_files_no_follow_up(monkeypatch):
     got = AsyncMock(return_value={"answer": "Approve", "basis": "x", "needs_sanjar": False, "ask_sanjar": ""})
     monkeypatch.setattr(autoanswer, "answer", got)
+    monkeypatch.setattr(autoanswer, "lead_words", AsyncMock(return_value="Sanjar, here is the report you asked to see."))
     card = NS(project="Jarvis", ref="aaaa1111", title="t", url="u", employee="researcher")
     r = _runner()
     assert asyncio.run(r._auto_answer(card, "Go ahead?", "r")) is True      # ordinary: answered by Jarvis
+    assert r._write.call_args.kwargs["jarvis"] == "Queued"
     showfirst.hold("aaaa1111")
     got.reset_mock()
-    assert asyncio.run(r._auto_answer(card, "Go ahead?", "r")) is False     # held: goes to Sanjar, nobody answers
+    r = _runner()
+    assert asyncio.run(r._auto_answer(card, "Go ahead?", "r")) is True      # held: handled, but only toward Sanjar
     got.assert_not_called()
+    assert r._write.call_args.kwargs["jarvis"] == "Needs me"
+    assert r.notify.call_args.args[1] == "needs_me" and "report you asked" in r.notify.call_args.args[2]
+    # a follow-up made meanwhile (handoff, worker, lead) is filed but not queued
+    assert localboard.add_ticket("Jarvis", "Test", "from ticket aaaa1111", queued=True).jarvis != "Queued"
 
 
 def test_follow_up_is_filed_but_not_started_until_he_replies():
