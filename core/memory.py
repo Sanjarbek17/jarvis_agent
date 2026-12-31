@@ -499,12 +499,16 @@ def _own_chat(it: dict, origin: str) -> bool:
 
 
 def _scope_chain(label: str, chain: list[dict], origin: str) -> tuple[str, list[dict]]:
-    """A thread holding another chat's exchanges is that chat's work. A fact (lasting, for every chat)
-    linked into it is still given, alone and without the thread's label; a call is dropped, as it is
-    only there as part of that thread (ticket 4c0f484b)."""
-    if all(_own_chat(it, origin) for it in chain):
+    """A thread holding another chat's exchanges is that chat's work. Judged on the whole thread, not on
+    the trimmed chain (the foreign exchange may have been trimmed out). Then only this chat's own
+    exchanges and the facts (lasting, for every chat) are given, without the thread's label; calls and
+    the other chat's exchanges are dropped (ticket 4c0f484b, 1dbfab0a)."""
+    if not chain:
         return label, chain
-    return "", [it for it in chain if it.get("kind") == "fact"]
+    t = chain[0].get("thread") or chain[0]["id"]
+    if all(_own_chat(it, origin) for it in _load() if (it.get("thread") or it["id"]) == t):
+        return label, chain
+    return "", [it for it in chain if it.get("kind") != "call" and _own_chat(it, origin)]
 
 
 _OVERFETCH = 6     # an app chat drops other chats' hits after the search, so fetch more to still fill k
@@ -528,8 +532,8 @@ async def context_for(
     raw_threads = threads_for(hits, max_threads=1, max_related=1, max_items=6)
     filtered: list[tuple[str, list[dict]]] = []
     for label, chain in raw_threads:
-        label, chain = _scope_chain(label, chain, origin) if origin else (label, chain)
-        fresh = [it for it in chain if _own_chat(it, origin) and (seen_ids is None or it["id"] not in seen_ids)]
+        label, chain = _scope_chain(label, chain, origin)
+        fresh = [it for it in chain if seen_ids is None or it["id"] not in seen_ids]
         if fresh:
             filtered.append((label, fresh))
     formatted = format_threads(filtered, per_item=280, total=1600)
