@@ -695,7 +695,7 @@ class Brain:
         if remembers:
             with contextlib.suppress(Exception):
                 try:
-                    text = await memory.context_for(said, seen_ids=self.injected_memory_ids) + text
+                    text = await memory.context_for(said, seen_ids=self.injected_memory_ids, origin=self.origin) + text
                 except TypeError:
                     text = await memory.context_for(said) + text
         self.turn_actions = []
@@ -707,7 +707,7 @@ class Brain:
             self.recent_turns = [*self.recent_turns[-(CARRYOVER_TURNS - 1):],
                                  (said, reply_text, list(self.turn_actions))]
         if remembers and not said.startswith(("[DAILY SUMMARY]", "[WORKER REPORT", "[SELF-CHECK]")):
-            asyncio.create_task(memory.log_exchange(self.mode, said, reply_text))
+            asyncio.create_task(memory.log_exchange(self.mode, said, reply_text, source=self.origin))
 
     async def _ask(self, text: str, on_step: Callable[[str], None] | None = None,
                    by_sanjar: bool = False) -> AsyncIterator[str]:
