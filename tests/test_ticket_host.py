@@ -229,3 +229,25 @@ def test_relay_sends_a_user_agent_cloudflare_accepts(monkeypatch):
     monkeypatch.setattr(relay.urllib.request, "urlopen", urlopen)
     relay._request("https://node.example/cluster/status", "t")
     assert seen["ua"] and not seen["ua"].startswith("Python-urllib")
+
+
+def _t(project, title, host=""):
+    return board.Ticket(page_id="local:r1", ref="r1", project=project, title=title, status="", jarvis="", note="",
+                        sprint="", url="", host=host)
+
+
+def test_restart_jarvis_ticket_goes_to_the_live_node(monkeypatch):
+    """Ticket 7ea39955: "Restart Jarvis ..." filed with no host ran on namangan, not where the live Jarvis runs."""
+    monkeypatch.setattr(board, "project_host", lambda p: "namangan")
+    monkeypatch.setattr(board, "NODE_NAME", "satira")
+    assert board.ticket_host(_t("Jarvis", "Restart Jarvis after the loop-hold fix")) == "satira"
+    monkeypatch.setattr(board, "NODE_NAME", "andijon")          # the live role moved
+    assert board.ticket_host(_t("Jarvis", "Restart Jarvis after the loop-hold fix")) == "andijon"
+
+
+def test_other_tickets_and_pinned_restarts_route_as_before(monkeypatch):
+    monkeypatch.setattr(board, "project_host", lambda p: "namangan")
+    monkeypatch.setattr(board, "NODE_NAME", "satira")
+    assert board.ticket_host(_t("Jarvis", "Fix the loop hold")) == "namangan"
+    assert board.ticket_host(_t("Other", "Restart Jarvis")) == "namangan"
+    assert board.ticket_host(_t("Jarvis", "Restart Jarvis", host="mac")) == "mac"
