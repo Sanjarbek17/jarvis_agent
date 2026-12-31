@@ -71,7 +71,7 @@ def test_work_outside_an_employees_part_reaches_the_lead_and_is_filed(monkeypatc
     add = AsyncMock(return_value=NS(ref="new1"))
     monkeypatch.setattr(runner.board, "add_ticket", add)
     made = asyncio.run(r._file_handoffs(CARD, items))
-    assert len(made) == 1 and add.call_args.kwargs["queued"] is True and add.call_args.kwargs["employee"] == "builder"
+    assert len(made) == 1 and add.call_args.kwargs["queued"] is True and add.call_args.kwargs["employee"] == "builder-2"
 
 
 def test_profile_rules_and_prompt_say_who_the_owner_is(monkeypatch):
@@ -200,7 +200,30 @@ def test_a_researchers_code_handoff_goes_to_the_builder_not_back_to_the_research
     card = NS(project="Jarvis", ref="abc", title="Do a thing", url="u", employee="researcher")
     asyncio.run(r._file_handoffs(card, ["Fix the code in core/x.py"]))
     assert add.call_args.kwargs["employee"] == "builder"
-    assert employees.pick("Research it", "research options", exclude="researcher") != "researcher"
+    assert employees.pick("Research it", "research options", exclude="researcher") == "builder"
+
+
+def test_pick_never_returns_the_excluded_employee_even_without_a_keyword_or_with_led_by():
+    assert employees.pick("Do the thing", "nothing special", exclude="builder") not in ("builder", "")
+    assert employees.pick("Do it", "led by the researcher", exclude="researcher") != "researcher"
+    assert employees.pick("Do it", "led by the researcher") == "researcher"
+
+
+def test_a_handoff_to_another_board_is_compared_with_that_boards_open_tickets(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    monkeypatch.setattr(runner.board, "boards", lambda: {"Jarvis": "local", "Other": "x"})
+    seen = []
+
+    async def tickets(project):
+        seen.append(project)
+        return [NS(title="Fix the retry in core/x.py", status="Todo", jarvis="Queued")] if project == "Jarvis" else []
+    monkeypatch.setattr(runner.board, "all_tickets", tickets)
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    card = NS(project="Other", ref="abc", title="Do a thing", url="u", employee="builder")
+    asyncio.run(r._file_handoffs(card, ["In the Jarvis project, fix the retry in core/x.py"]))
+    assert "Jarvis" in seen and add.call_count == 0
 
 
 def test_a_handoff_naming_another_project_goes_to_its_board(monkeypatch, tmp_path):

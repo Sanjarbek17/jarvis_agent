@@ -2707,16 +2707,23 @@ class Runner:
 
     async def _file_handoffs(self, card: Ticket, items: list[str]) -> list:
         """An employee's `HANDOFF:` lines: work the ticket needs outside its part. The lead files each as a queued
-        ticket with no employee (so it is assigned by who fits) and never leaves it undone or asks Sanjar (ticket 5e6b4fcc)."""
+        ticket for the employee who fits (employees.pick, never the one who handed it over) and never leaves it undone or asks Sanjar (ticket 5e6b4fcc)."""
         made = []
         filed = json.loads(HANDOFFS_FILED.read_text()) if HANDOFFS_FILED.exists() else {}
-        titles = [card.title]
-        try:
-            titles += [t.title for t in await board.all_tickets(card.project) if not board.finished(t)]   # Done ones don't count
-        except Exception as e:
-            log.warning("%s: couldn't read the board to compare handoffs: %r", card.ref, e)
+        open_titles: dict[str, list[str]] = {}
+
+        async def titles_for(project: str) -> list[str]:     # the open tickets of the board the item goes to
+            if project not in open_titles:
+                open_titles[project] = [card.title]
+                try:
+                    open_titles[project] += [t.title for t in await board.all_tickets(project) if not board.finished(t)]   # Done ones don't count
+                except Exception as e:
+                    log.warning("%s: couldn't read the %s board to compare handoffs: %r", card.ref, project, e)
+            return open_titles[project]
+
         for item in items[:5]:
-            if why := employees.unfiled_reason(item, titles):    # a note, not work, or an open ticket already says it
+            project = _handoff_project(item, card.project)
+            if why := employees.unfiled_reason(item, await titles_for(project)):    # a note, not work, or an open ticket already says it
                 log.info("%s: handoff not filed (%s): %s", card.ref, why, item[:80])
                 continue
             if item in filed.get(card.ref, []):      # the lead re-queued the ticket and it reran: don't file it twice
@@ -2724,7 +2731,6 @@ class Runner:
             # who gets it comes from the item alone: the added sentence names the finder ("researcher" holds the
             # keyword "research") and the finder is never chosen again (ticket 3100bd6e)
             who = employees.pick(_handoff_title(item), item, exclude=card.employee)
-            project = _handoff_project(item, card.project)
             where = "" if project == card.project else f" (it said it is for the {project} project)"
             text = (f"Needed by ticket {card.ref} \"{card.title}\", outside the part of the {card.employee} who found it, "
                     f"so the lead files it here{where}.\n\n{item}")

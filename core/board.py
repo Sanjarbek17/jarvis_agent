@@ -352,7 +352,10 @@ async def add_ticket(project: str, title: str, text: str, source: str, queued: b
                      host: str = "", employee: str = "") -> Ticket:
     """A new ticket on the project's board, queued for Jarvis unless queued=False. text: the whole ticket text
     (core/tickettext.py writes it for a request from Sanjar). source: where he asked. host: the machine this one
-    ticket must run on (boards on the Mac only; others take their project's host)."""
+    ticket must run on (boards on the Mac only; others take their project's host). employee: the one it is for;
+    only local boards store it, Notion and GitHub tickets get it written as the first line of the text."""
+    if employee and not localboard.is_local(project):
+        text = f"For employee: {employee}\n\n{text}"
     if localboard.is_local(project):
         return localboard.add_ticket(project, title, text, queued=queued,
                                      note=f"added from {source}", host=clean_host(host), employee=employee)
