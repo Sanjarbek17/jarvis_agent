@@ -609,6 +609,8 @@ a.ecard:hover { background: var(--field); }
 
 /* Which employee works on a task (ticket da2ec42b) */
 .wav.big { width: 48px; height: 48px; font-size: 20px; }
+.wav { position: relative; overflow: hidden; }
+.wav img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .wav.none { background: transparent; border: 2px dashed var(--muted); color: var(--muted); }
 .wd-emp { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .wd-ename { font-size: 18px; }
@@ -708,7 +710,7 @@ a.ecard:hover { background: var(--field); }
 .ssum, .result { background: var(--field); border-radius: 10px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .result { border-left: 3px solid var(--accent); background: var(--accent-soft); }
 .dec { display: flex; gap: 12px; align-items: baseline; } .dt { flex: none; width: 40px; color: var(--muted); font-size: 12px; }
-.dx { overflow-wrap: anywhere; } .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #f5c542; margin-right: 6px; }
+.dx { overflow-wrap: anywhere; } .dx .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #f5c542; margin-right: 6px; }
 .swhy { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 9px 12px; font-size: 14px; }
 .waitline { color: #e0a030; font-weight: 600; }
 /* board split */
