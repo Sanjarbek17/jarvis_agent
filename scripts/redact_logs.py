@@ -41,9 +41,14 @@ def open_files(logs: Path) -> set[str]:
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
     try:
         out = subprocess.run([lsof, "-Fn", "+D", str(logs.resolve())], capture_output=True, text=True, timeout=60).stdout
-    except FileNotFoundError:   # no lsof on this machine: the 2-minute rule alone decides
+    except (FileNotFoundError, subprocess.TimeoutExpired):   # no lsof, or too slow: the 2-minute rule alone decides
         return set()
     return {Path(line[1:]).name for line in out.splitlines() if line.startswith("n")}
+
+
+def build_table(secrets: dict[str, str]) -> list[tuple[str, str]]:
+    """[(text to find, NAME)], longest first."""
+    return sorted(((v, n) for val, n in secrets.items() for v in variants(val)), key=lambda t: -len(t[0]))
 
 
 def main(argv=None) -> int:
@@ -54,7 +59,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     logs = Path(a.logs)
     secrets = secrets_from(Path(a.dev))
-    table = sorted(((v, n) for val, n in secrets.items() for v in variants(val)), key=lambda t: -len(t[0]))
+    table = build_table(secrets)
     print(f"{len(secrets)} secret values from {len(set(secrets.values()))} key names")
     per_name: dict[str, int] = defaultdict(int)
     changed = broken = 0
