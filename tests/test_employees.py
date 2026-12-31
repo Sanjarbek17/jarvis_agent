@@ -316,3 +316,15 @@ def test_pick_understands_the_programmer_name(monkeypatch):
     assert employees.pick("Have a programmer fix the thing", "") == "builder"
     assert employees.pick("Rework the export", "Work led by the Programmer.") == "builder"
     assert employees.pick("Programmer 2 should fix the export", "") == "builder-2"
+
+
+def test_pick_keeps_file_chores_and_code_changes_with_the_builder(monkeypatch):
+    """Ticket a16d3335: endings only on single words; "redesigned" and "add a layout" are not design work."""
+    from core import employees
+    p = employees.pick
+    assert p("Copy videos 04 to 08 from the share to Crash videos/ on the Mac") == "builder"
+    assert p("Download the crash videos to Sanjar's Mac") == "builder"
+    assert p("Frontend: Jonli kuzatuv timeline stepper redesigned to match the new look") == "builder"
+    assert p("Add a layout switch to the page") == "builder"
+    assert p("Create a layout mockup of the Employees page") == "designer"
+    assert p("Analyse the crash video") == "investigator" and p("Mockups for the new page") == "designer"
