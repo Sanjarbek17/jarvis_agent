@@ -2815,7 +2815,7 @@ function drawRoster(list, sorted, sel, items, staff) {
     oninput: ev => { emp.find = ev.target.value; drawWorkers(); const f = document.querySelector(".efind"); f?.focus(); f?.setSelectionRange(emp.find.length, emp.find.length); } });
   nodes.push(find);
   if (emp.mode === "project") {
-    const names = [...new Set([...projects.map(p => p.name), ...sorted.filter(busyOf).map(e => e.project)])].filter(p => p && p !== GENERAL);
+    const names = [...new Set(sorted.filter(busyOf).map(e => e.project))].filter(p => p && p !== GENERAL);
     const groups = names.map(p => ({ p, rows: sorted.filter(e => busyOf(e) && e.project === p) }))
       .filter(g => match(g.p, ...g.rows.map(e => taskOf(e, items))))
       .sort((a, b) => b.rows.length - a.rows.length || a.p.localeCompare(b.p));
@@ -2825,7 +2825,7 @@ function drawRoster(list, sorted, sel, items, staff) {
       if (g.rows.length) nodes.push(...g.rows.map(e => row(e)));
       else nodes.push(h("div", { class: "pnone muted small" }, "Nobody working · ", h("a", { href: projectLink(g.p), text: "open project" })));
     }
-    if (!groups.length) nodes.push(h("p", { class: "muted wnote", text: "No project or task matches that." }));
+    if (!groups.length) nodes.push(h("p", { class: "muted wnote", text: names.length ? "No project or task matches that." : "No project is running right now." }));
   } else {
     const shown = sorted.filter(e => match(e.name || e.id, e.job || "", e.id));
     const work = shown.filter(busyOf), idle = shown.filter(e => !busyOf(e));
