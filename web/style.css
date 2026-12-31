@@ -712,7 +712,13 @@ a.ecard:hover { background: var(--field); }
 .swhy { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 9px 12px; font-size: 14px; }
 .waitline { color: #e0a030; font-weight: 600; }
 /* board split */
-.bsplit { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 350px) minmax(0, 1fr); }
+.bsplit { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); }
+/* With the projects and chat lists beside it the board has less room: below 1200px it shows the ticket list or the opened ticket, one at a time (ticket 570c85bd) */
+@media (min-width: 761px) and (max-width: 1199px) {
+  .bsplit { display: block; overflow-y: auto; }
+  .bsplit[data-open=""] .tpane, .bsplit[data-open="1"] .blist { display: none; }
+  .blist { border-right: 0; min-height: 100%; }
+}
 .blist { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--bar); }
 .blist .board-sub { padding: 10px 14px 0; }
 .blist .board-bar { flex-wrap: wrap; border-bottom: 0; }
