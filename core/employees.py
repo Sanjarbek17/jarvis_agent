@@ -66,19 +66,25 @@ DEFAULT = "builder"
 
 def pick(title: str, text: str = "", exclude: str = "") -> str:
     """The employee a ticket with no explicit one goes to (the lead assigns by job): the one it says leads it
-    ("led by the Game Designer"), else the best keyword match, else the Builder. "" only if the staff list is empty.
+    ("led by the Game Designer"), else the best keyword match, else the Builder (never `exclude`). "" only if no one else is on the staff.
     exclude: an employee never chosen (the one who handed the work over)."""
     st = staff()
     if not st:
         return ""
     low = f"{title}\n{text}".lower()
     for emp, e in st.items():
+        if emp == exclude:
+            continue
         for name in {e["name"].lower(), emp}:
             if re.search(r"\b(led|lead|owned|run) by (the )?" + re.escape(name) + r"\b", low):
                 return emp
     head = f"{title}\n{text[:1500]}".lower()
     best = max(((sum(k in head for k in kw), emp) for emp, kw in KEYWORDS.items() if emp in st and emp != exclude), default=(0, ""))
-    return best[1] if best[0] else (DEFAULT if DEFAULT in st else next(iter(st)))
+    if best[0]:
+        return best[1]
+    # no keyword: the Builder, or another one of its kind (builder-2) when the Builder handed it over
+    others = [e for e in st if e != exclude]
+    return next((e for e in others if e == DEFAULT or e.startswith(DEFAULT)), others[0] if others else "")
 
 
 def describe_staff() -> str:
