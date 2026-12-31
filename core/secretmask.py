@@ -54,6 +54,11 @@ def variants(val: str) -> set[str]:
     return {v for v in out if len(v) >= MIN_LEN}
 
 
+def build_table(secrets: dict[str, str]) -> list[tuple[str, str]]:
+    """[(text to find, NAME)], longest first."""
+    return sorted(((v, n) for val, n in secrets.items() for v in variants(val)), key=lambda t: -len(t[0]))
+
+
 def redact_text(text: str, table: list[tuple[str, str]]) -> tuple[str, set[str]]:
     hit: set[str] = set()
     for variant, name in table:   # longest first, so a value holding another one is replaced whole

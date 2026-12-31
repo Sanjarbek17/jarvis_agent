@@ -19,8 +19,7 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from core.secretmask import (MIN_LEN, NOT_SECRET_KEY, SECRET_KEY, env_files, redact_text,  # noqa: E402,F401
-                             secrets_from, variants)
+from core.secretmask import build_table, redact_text, secrets_from  # noqa: E402
 
 IN_USE_SECONDS = 120
 
@@ -44,11 +43,6 @@ def open_files(logs: Path) -> set[str]:
     except (FileNotFoundError, subprocess.TimeoutExpired):   # no lsof, or too slow: the 2-minute rule alone decides
         return set()
     return {Path(line[1:]).name for line in out.splitlines() if line.startswith("n")}
-
-
-def build_table(secrets: dict[str, str]) -> list[tuple[str, str]]:
-    """[(text to find, NAME)], longest first."""
-    return sorted(((v, n) for val, n in secrets.items() for v in variants(val)), key=lambda t: -len(t[0]))
 
 
 def main(argv=None) -> int:
