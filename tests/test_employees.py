@@ -307,3 +307,5 @@ def test_pick_keeps_file_chores_and_code_changes_with_the_builder(monkeypatch):
     assert p("Add a layout switch to the page") == "builder"
     assert p("Create a layout mockup of the Employees page") == "designer"
     assert p("Analyse the crash video") == "investigator" and p("Mockups for the new page") == "designer"
+    assert p("Analyse crash videos for speed") == "investigator"
+    assert p("Find skills for analysing crash videos") == "investigator"

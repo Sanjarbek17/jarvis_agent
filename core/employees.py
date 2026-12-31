@@ -81,14 +81,23 @@ _DOER = (r"\A\W*(?:please )?(?:(?:have|let|ask|get|tell) (?:a|an|the|our) {n}\b"
 _DOER_TITLE = r"\A\W*(?:the )?{n}\b(?![ -]\d)"   # not "Programmer 2" for the plain Programmer
 _PRODUCING = re.compile(r"\A\W*(?:please )?(?:make|create|write|build|add)\b\W*")
 _MAKER_JOBS = ("designer", "artist-3d", "game-designer")
+_NOT_A_MAKE_TARGET = {"layout"}   # "Create a layout ..." means a code layout, so it is no sign of a designer's mockup
+# A file chore (copy, download, move ... files, or "to/from <folder>/") stays with the builder even when it names crash videos.
+_FILE_CHORE = re.compile(r"\A\W*(?:please )?(?:copy|download|upload|move|transfer|sync|rsync|fetch|send|delete|rename)\b"
+                         r"|\b(?:to|from|into) [^/]*\w/(?:\W|\Z)")
 
 
 def _kw(k: str, start: bool = False) -> str:
-    """A keyword as a pattern: whole word. A single word may take s/es/ing ("mockups", "rendering"); a phrase and a
-    word ending in a space or digit match exactly ("crash video" is not "crash videos", a file chore; "redesigned" is
-    not "redesign": a code change that says so, ticket a16d3335)."""
+    """A keyword as a pattern: whole word. A single word may take s/es/ing ("mockups", "rendering"); a phrase takes
+    s/es only on its last word ("crash videos"); file chores are kept apart by _FILE_CHORE. "redesigned" is not
+    "redesign": a code change that says so (ticket a16d3335)."""
     k = k.strip()
-    ending = r"(?:s|es|ing)?" if k[-1:].isalpha() and " " not in k else ""
+    if not k[-1:].isalpha():
+        ending = ""
+    elif " " in k:
+        ending = r"(?:s|es)?"
+    else:
+        ending = r"(?:s|es|ing)?"
     return ("" if start else r"\b") + re.escape(k) + ending + r"\b"
 _CHANGE_OPENING = re.compile(r"\A\W*(?:please )?(?:fix|make|add|move|change|rename|remove|replace|stop|let|show|use|build|implement|"
                              r"update|refactor|write|create|set|turn|wire|handle|keep|split|merge|drop)\b(?! sure\b)")
@@ -131,8 +140,10 @@ def pick(title: str, text: str = "", exclude: str = "") -> str:
         if m:   # "Create a mockup of ...": a specialist wins when its keyword is the thing being made
             lead = t[m.end():]
             for emp in _MAKER_JOBS:
-                if emp in st and emp != exclude and any(re.match(r"(?:\w+ ){0,3}?" + _kw(k, True), lead) for k in KEYWORDS[emp] if k != "layout"):
+                if emp in st and emp != exclude and any(re.match(r"(?:\w+ ){0,3}?" + _kw(k, True), lead) for k in KEYWORDS[emp] if k not in _NOT_A_MAKE_TARGET):
                     return emp
+        return builder
+    if builder and _FILE_CHORE.search(t):
         return builder
     best = max(((sum(bool(re.search(_kw(k), t)) for k in kw), emp)
                 for emp, kw in KEYWORDS.items() if emp in st and emp != exclude), default=(0, ""))
