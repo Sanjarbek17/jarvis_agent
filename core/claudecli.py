@@ -31,7 +31,7 @@ def version() -> str:
     if not binary:
         return ""
     try:
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30).stdout
+        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     m = re.search(r"\d+\.\d+\.\d+", out)
@@ -51,7 +51,7 @@ def update(force: bool = False) -> dict:
         if not binary or (fresh and not force):
             return {"before": before, "after": before, "ran": False, "output": ""}
         try:
-            out = subprocess.run([binary, "update"], capture_output=True, text=True, timeout=600).stdout[-500:]
+            out = subprocess.run([binary, "update"], capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL).stdout[-500:]
         except (OSError, subprocess.SubprocessError) as e:
             out = f"update failed: {e}"
             log.warning("claude update failed: %s", e)
