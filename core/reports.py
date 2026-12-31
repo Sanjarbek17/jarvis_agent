@@ -55,10 +55,13 @@ def still_current(args: dict, card) -> bool:
     nothing ever looked at the ticket again: it came back at every start, even after the ticket was re-run and Done."""
     if card is None:
         return False
-    m = _KIND.search(str(args.get("report", "")).split("\n", 1)[0])
-    if not m:
+    kind = str(args.get("kind", "")).replace("_", " ")
+    if kind not in _WANTS:       # saved before "kind" was stored: read it from the first line (title can fool it)
+        m = _KIND.search(str(args.get("report", "")).split("\n", 1)[0])
+        kind = m.group(1) if m else ""
+    if kind not in _WANTS:
         return True
-    field, want = _WANTS[m.group(1)]
+    field, want = _WANTS[kind]
     return getattr(card, field, "") == want
 
 

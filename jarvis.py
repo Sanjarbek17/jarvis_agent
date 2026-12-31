@@ -834,7 +834,8 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
     if kind == "done" and must:
         text += MUST_TELL_DONE
     args = dict(report=f"Ticket {card.ref} [{card.project}] \"{card.title}\" is {kind.replace('_', ' ')}.\n{text}",
-                label=f"{card.title[:60]}", must=must, app_chat=where if asked else "", project_chat="" if asked else where)
+                label=f"{card.title[:60]}", must=must, app_chat=where if asked else "", project_chat="" if asked else where,
+                kind=kind)
     asyncio.create_task(relay_durably(card.ref, args, photos))
 
 
@@ -843,7 +844,7 @@ async def relay_durably(ref: str, args: dict, photos=()):
     between doesn't lose it (ticket 00cdb662: the ticket was Done, the report only a background task)."""
     if args.get("must"):
         reports.save(ref, args)
-    await relay(photos=list(photos), **args)
+    await relay(photos=list(photos), **{k: v for k, v in args.items() if k != "kind"})   # kind is only for still_current
     reports.clear(ref)
 
 
