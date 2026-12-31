@@ -1408,12 +1408,14 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         return JSONResponse(res, status_code=200 if res["ok"] else 500)
 
     async def cluster_claude_update(request: Request) -> JSONResponse:
-        """Update this node's Claude CLI now (forced) and say what happened (ticket 00b07e81)."""
+        """Start a forced update of this node's Claude CLI and answer at once with the version before it
+        (ticket 00b07e81); the result is in the log and in /health."""
         if not _auth_ok(request):
             return _unauthorized()
-        # a slow node needs a quarter of an hour: start it and answer, /health shows the version when done
+        before = await asyncio.to_thread(claudecli.version)
+        # a slow node can need hours (claudecli: 1 h for `claude update`, then 4 h for the resumed download)
         threading.Thread(target=claudecli.update, args=(True,), name="claude-update-now", daemon=True).start()
-        return JSONResponse({"ok": True, "node": runtime.node_name, "started": True, "before": claudecli.version()})
+        return JSONResponse({"ok": True, "node": runtime.node_name, "started": True, "before": before})
 
     async def workers_prepare(request: Request) -> JSONResponse:
         if not _auth_ok(request):

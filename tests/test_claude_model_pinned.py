@@ -1,10 +1,17 @@
 """Ticket 00b07e81: node workers must run on the requested model, and a wrong model must be reported."""
+import asyncio
 import hashlib
 import json
 import subprocess
+import threading
 from pathlib import Path
+from unittest.mock import AsyncMock
 
-from core import claudecli, runner
+import pytest
+from starlette.testclient import TestClient
+
+from core import board, claudecli, origin, remote, runner
+from core.board import Ticket
 import scripts.node_agent as node_agent
 
 
@@ -32,10 +39,68 @@ def test_node_worker_gets_the_model_the_runner_asked_for(tmp_path, monkeypatch):
     assert "Bash(sudo:*)" in cmd
 
 
-def test_runner_payload_carries_the_brain_model():
-    import inspect
-    src = inspect.getsource(runner)
-    assert '"claude_model": BRAIN_MODEL' in src
+def _run_ticket_on_a_node(tmp_path, monkeypatch, model):
+    """Run a ticket on a faked node whose CLI reports `model`: (start payload, steps put on the board)."""
+    for name in ("logs", "shots"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(runner, "LOGS", tmp_path / "logs")
+    monkeypatch.setattr(runner, "SHOTS", tmp_path / "shots")
+    monkeypatch.setattr(runner, "SESSIONS", tmp_path / "sessions.json")
+    monkeypatch.setattr(runner, "NODE_NAME", "satira")
+    monkeypatch.setattr(runner, "IS_MAC", False)
+    monkeypatch.setattr(runner, "project_host", lambda p: "namangan")
+    monkeypatch.setattr(board, "project_host", lambda p: "namangan")
+    monkeypatch.setattr(runner, "PROJECTS", {"Demo": {"folders": ["side_project/demo"], "host": "namangan"}})
+    monkeypatch.setattr(runner.accounts, "active_engine", lambda *a, **k: "claude")
+    monkeypatch.setattr(origin, "get", lambda ref: {"chat": ""})
+    monkeypatch.setattr(runner, "_save_session", lambda k, v: None)
+    monkeypatch.setattr(board, "update", AsyncMock())
+    monkeypatch.setattr(board, "append_log", AsyncMock())
+    monkeypatch.setattr(runner.gitsync, "auto_ensure_project", AsyncMock())
+    monkeypatch.setattr(runner.gitsync, "auto_sync_project", AsyncMock())
+    start = AsyncMock(return_value={"ok": True, "pid": 999, "offset": 0})
+    monkeypatch.setattr(remote, "start_remote_worker", start)
+    monkeypatch.setattr(remote, "sync_to_remote", AsyncMock(return_value=({}, [])))
+    monkeypatch.setattr(remote, "prepare_remote_work",
+                        AsyncMock(return_value={"ok": True, "dirs": ["/tmp/demo"], "worktrees": []}))
+    monkeypatch.setattr(remote, "cleanup_remote_worker", AsyncMock(return_value={"ok": True, "kept": []}))
+    monkeypatch.setattr(remote, "sync_from_remote", AsyncMock())
+    monkeypatch.setattr(remote, "sync_hosted_dns", AsyncMock())
+    chunk = "".join(json.dumps(e) + "\n" for e in (
+        {"type": "system", "subtype": "init", "model": model, "claude_code_version": "2.1.336", "session_id": "s1"},
+        {"type": "result", "result": "All done.", "is_error": False, "session_id": "s1"}))
+    polls = iter([{"chunk": chunk, "alive": True}, {"chunk": "", "alive": False}, {"chunk": "", "alive": False}])
+    monkeypatch.setattr(remote, "poll_remote_worker", AsyncMock(
+        side_effect=lambda *a, **k: {"ok": True, "known": True, "next_offset": len(chunk), "shots": [], **next(polls)}))
+    steps = []
+
+    async def push(card, pending):
+        steps.extend(pending)
+
+    async def go():
+        r = runner.Runner(AsyncMock())
+        monkeypatch.setattr(r, "_write", AsyncMock(return_value=True))
+        monkeypatch.setattr(r, "_push_steps", push)
+        await r._work(Ticket(page_id="p-r1", ref="r1", project="Demo", title="T", status="In progress",
+                             jarvis="Queued", note="", sprint="", url=""))
+        assert r.notify.call_args.args[1] == "done"
+    asyncio.run(go())
+    start.assert_awaited_once()
+    payload = next(a for a in (*start.call_args.args, *start.call_args.kwargs.values())
+                   if isinstance(a, dict) and "prompt" in a)
+    return payload, steps
+
+
+def test_node_ticket_asks_for_the_brain_model_and_reports_another_one(tmp_path, monkeypatch):
+    payload, steps = _run_ticket_on_a_node(tmp_path, monkeypatch, "claude-other-1")
+    assert payload["claude_model"] == runner.BRAIN_MODEL
+    warned = [s for s in steps if "Wrong model" in s]
+    assert len(warned) == 1 and "claude-other-1" in warned[0] and "namangan" in warned[0]
+
+
+def test_node_ticket_on_the_right_model_has_no_warning(tmp_path, monkeypatch):
+    _, steps = _run_ticket_on_a_node(tmp_path, monkeypatch, runner.BRAIN_MODEL)
+    assert not [s for s in steps if "Wrong model" in s]
 
 
 def test_mismatch_is_named_and_match_is_silent():
@@ -50,11 +115,6 @@ def test_init_line_with_wrong_model_gives_a_warning():
     w = claudecli.init_warning("claude-opus-5-6", ev, "namangan")
     assert "Wrong model" in w and "claude-sonnet-5-5" in w and "namangan" in w
     assert claudecli.init_warning("claude-opus-5-6", {**ev, "model": "claude-opus-5-6"}, "namangan") == ""
-
-
-def test_runner_calls_the_init_check():
-    import inspect
-    assert "claudecli.init_warning(BRAIN_MODEL, event, host)" in inspect.getsource(runner)
 
 
 def test_second_update_while_one_runs_does_not_stack(monkeypatch):
@@ -116,3 +176,56 @@ def test_bad_checksum_keeps_the_old_cli_and_is_retried(tmp_path, monkeypatch):
     assert res["after"] == "2.1.1" and link.read_bytes() == b"old"
     assert "checksum" in res["output"]
     assert not (tmp_path / "stamp").exists()       # a failed update does not count as checked
+
+
+def _curl_fails(monkeypatch, codes, stderr):
+    """curl fails with these exit codes in turn, then works as in _slow_node; returns the curl calls."""
+    real, left, curls = claudecli.subprocess.run, list(codes), []
+
+    def run(cmd, **kw):
+        if cmd[0] == "curl":
+            curls.append(cmd)
+            if left:
+                return subprocess.CompletedProcess(cmd, left.pop(0), stdout="", stderr=stderr)
+        return real(cmd, **kw)
+    monkeypatch.setattr(claudecli.subprocess, "run", run)
+    return curls
+
+
+@pytest.mark.parametrize("code, stderr", [(22, "curl: (22) The requested URL returned error: 404"),
+                                          (23, "curl: (23) Failure writing output to destination")])
+def test_a_permanent_download_error_stops_at_once_and_is_named(tmp_path, monkeypatch, code, stderr):
+    link, _ = _slow_node(tmp_path, monkeypatch)
+    curls = _curl_fails(monkeypatch, [code], stderr)
+    res = claudecli.update()
+    assert len(curls) == 1 and res["after"] == "2.1.1"
+    assert stderr in res["output"]
+    assert not (tmp_path / "stamp").exists()
+
+
+def test_network_errors_are_retried(tmp_path, monkeypatch):
+    _slow_node(tmp_path, monkeypatch)
+    curls = _curl_fails(monkeypatch, [6, 28, 56], "curl: network")
+    assert claudecli.update()["after"] == "2.1.2"
+    assert len(curls) == 6                         # three failures, then three resumed pieces
+
+
+def test_update_endpoint_reads_the_version_off_the_loop_and_before_the_update(monkeypatch):
+    order, updated = [], threading.Event()
+
+    def version():
+        with pytest.raises(RuntimeError):          # no event loop in this thread: the agent is not blocked
+            asyncio.get_running_loop()
+        order.append("version")
+        return "2.1.1"
+
+    def update(force=False):
+        order.append(f"update force={force}")
+        updated.set()
+    monkeypatch.setattr(claudecli, "version", version)
+    monkeypatch.setattr(claudecli, "update", update)
+    monkeypatch.setattr(node_agent, "_auth_ok", lambda request: True)
+    res = TestClient(node_agent.build_app()).post("/cluster/claude_update").json()
+    assert updated.wait(5)
+    assert res["started"] is True and res["before"] == "2.1.1"
+    assert order == ["version", "update force=True"]
