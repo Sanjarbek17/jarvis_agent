@@ -99,6 +99,7 @@ def remove_worktree(repo: Path, path: Path, ref: str) -> str:
         _git(repo, "branch", "-D", branch)
     return ""
 NEEDS_ME = "NEEDS ME:"
+NOT_DONE = "NOT DONE:"
 MAX_CONTINUES = 3            # resume a worker this many times if its background work was cut off
 BG_AFTER_RESULT = 10 * 60    # the claude CLI keeps a worker alive after its final answer while background work
                              # runs (and wakes it when that ends); past this, the ticket is over: stop it (ac668ebe)
@@ -222,6 +223,15 @@ def blocked_question(result: str) -> str:
     if not hits:
         return ""
     return ("Blocked, waiting on you: " + " ".join(hits[-2:]))[:600]
+
+def unmet_done_when(result: str) -> str:
+    """The item a worker says it did not finish or could not check ("NOT DONE: <item>" as its last line), or "".
+    Such a ticket must not close as Done: its done_when (or a later addition from Sanjar) is not met (ticket f8241bf7:
+    a follow-up run changed no code, listed the missing Tester comparison as a warning, and still closed Done)."""
+    lines = (result or "").strip().splitlines()
+    if lines and lines[-1].strip().upper().startswith(NOT_DONE):
+        return lines[-1].strip()[len(NOT_DONE):].strip() or "an item of its done_when"
+    return ""
 
 # notify(ticket, kind, text, photos) — kind is "done", "failed" or "needs_me"
 Notify = Callable[[Ticket, str, str, list[Path]], Awaitable[None]]
@@ -962,6 +972,12 @@ Sanjar is away from the computer and won't approve anything, so work on your own
   exactly what he needs to do. (Merging into `dev` is never a reason to wait: do it yourself.)
 
 {rules_text()}
+- Before your final summary, check the ticket against its own words, with evidence from THIS run: every "Done when"
+  item and every later "Sanjar added" / "Sanjar answered" request. Tests you wrote or ran only prove what they test:
+  if the ticket asks for something else (a comparison with videos, a Tester pass, a live check, a screenshot), do
+  it, or it is not met. A rerun that changes no code is fine only if you show fresh evidence for each item. Never
+  list an unmet item as a "⚠️" and still finish as done: if any item is not met or not checked, make the LAST line
+  of your final message: {NOT_DONE} <the item>. The ticket then stays open (Failed) instead of closing as Done.
 - Narrate as you work, like Claude Code does in a terminal: Sanjar reads your live log. Before each main step
   (and before any long wait or build) write one short plain sentence saying what you are about to do and why
   ("Checking how the log lines are stored, to see where to hook in."). For a long wait say what you are
@@ -2655,6 +2671,9 @@ class Runner:
         if held and not question and not is_error:      # the result itself goes to him and the ticket waits on his reply
             question = f"The result you asked to see first is ready; nothing is built or started until you reply.\n\n{result.strip()[-1500:]}"
         status, kind = ("Needs me", "needs_me") if question else ("Failed", "failed") if is_error else ("Done", "done")
+        if status == "Done" and (unmet := unmet_done_when(result)):
+            status, kind = "Failed", "failed"       # not finished: never Done on its own tests (ticket f8241bf7)
+            result += f"\n\nNot closed as Done: its worker says this is not met or not checked: {unmet}"
         if question and await self._auto_answer(card, question, result):
             return
         if question and card.employee:     # the lead couldn't settle it: Sanjar hears the lead, not the employee's text
