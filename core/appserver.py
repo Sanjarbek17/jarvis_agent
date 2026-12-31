@@ -719,6 +719,8 @@ def finish_moves() -> None:
                 push(f"Moved this chat to {name}.", chat["id"])
 
 
+SENT_BACK = ("[A ticket whose Status is Done but whose Jarvis column is Queued or Working was sent back for more work: "
+             "it is NOT finished. Never call it done.]")
 SIGNED_IN = ("[signed in: this is Sanjar on his own login. If he asks for the login/password of one of his own "
              "accounts, give it here plainly: his rule 5ad3f371]")
 def _kept(text: str) -> str:
@@ -916,7 +918,7 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         note_reply(chat, msg)
         return {**msg, "chat_project": chat["project"]}
     earlier = _unseen_pushes(chat)
-    chat["seen_pushes"] = time.time()
+    asked_at = chat["seen_pushes"] = time.time()
     answered = find_message(chat, reply_to) if reply_to is not None else None
     if decision:
         if decision not in DECISIONS or not answered or not answered.get("confirm") or answered.get("decision"):
@@ -977,12 +979,20 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         replying = reply_context(answered) if answered else ""
         live, report = await livestats.live_for(chat["project"], text)    # status: live numbers first, in code (0960b065)
         about = _answering_line(asked) or await _waiting_here(chat)
-        prompt = f"{context_line(chat['project'])} {SIGNED_IN}\n{earlier}{live}{replying}{about}{attached}{DECISION_NOTES.get(decision, CONFIRM_NOTE)}{text}"
+        prompt = f"{context_line(chat['project'])} {SIGNED_IN} {SENT_BACK}\n{earlier}{live}{replying}{about}{attached}{DECISION_NOTES.get(decision, CONFIRM_NOTE)}{text}"
         with answering.mark(chat["id"]):                      # a restart waits for this answer (11ff3b8a)
             try:
                 reply = await brain.reply(prompt, on_step=_on_step)
             except TypeError:
                 reply = await brain.reply(prompt)
+            if not getattr(brain, "was_stopped", False) and (now := load_chat(chat["id"])) is not None and \
+                    (news := _pushes_after(now, asked_at)):
+                # reports pushed while it was answering: it checks its answer against them, and only that final reply is saved
+                asked_at = time.time()
+                try:
+                    reply = await brain.reply(_recheck_prompt(news), on_step=_on_step)
+                except TypeError:
+                    reply = await brain.reply(_recheck_prompt(news))
     except Exception:
         log.exception("app chat %s: brain failed", chat["id"])
         reply = "(stopped)" if getattr(brain, "was_stopped", False) else "Sorry, something went wrong on my side. Try again?"
@@ -999,6 +1009,7 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         _brains.pop(chat["id"], None)
         return {"role": "jarvis", "text": "(deleted)", "ts": time.time(), "chat_project": chat["project"]}
     chat = latest or chat               # another request may have added messages meanwhile
+    chat["seen_pushes"] = max(chat.get("seen_pushes", 0), asked_at)     # the pushes it was given are seen
     reply, confirm = split_confirm(reply)
     msg = {"role": "jarvis", "text": _kept(reply), "ts": time.time(), **({"report": report} if report else {}),
            **({"confirm": True} if confirm and not decision else {})}
@@ -1256,13 +1267,24 @@ def updates_since(after: float, limit: int = 20) -> list[dict]:
     return _with_project(items[-limit:])
 
 
+def _pushes_after(chat: dict, seen: float) -> list[str]:
+    return [m["text"] for m in chat["messages"] if m.get("pushed") and m["ts"] > seen]
+
+
 def _unseen_pushes(chat: dict) -> str:
     """Updates Jarvis pushed into this chat that its Claude conversation hasn't seen yet."""
-    seen = chat.get("seen_pushes", 0)
-    news = [m["text"] for m in chat["messages"] if m.get("pushed") and m["ts"] > seen]
+    news = _pushes_after(chat, chat.get("seen_pushes", 0))
     if not news:
         return ""
     return "[Earlier in this chat you wrote to Sanjar on your own:\n" + "\n---\n".join(news[-5:])[-3000:] + "]\n"
+
+
+def _recheck_prompt(news: list[str]) -> str:
+    """Asked of the same brain when worker reports were pushed into the chat while it was answering (ticket d8b6b99b)."""
+    return ("[While you were writing your answer above, these updates were pushed into this chat:\n"
+            + "\n---\n".join(news[-5:])[-3000:] + "\n"
+            "Check your answer against them. If it is still right, repeat it; if an update changes or contradicts it, "
+            "correct it. Give ONLY the final reply to Sanjar: it replaces your first answer, which he has not seen.]")
 
 
 async def stop_idle_brains() -> None:
