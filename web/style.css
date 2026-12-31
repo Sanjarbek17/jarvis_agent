@@ -708,7 +708,7 @@ a.ecard:hover { background: var(--field); }
 .ssum, .result { background: var(--field); border-radius: 10px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .result { border-left: 3px solid var(--accent); background: var(--accent-soft); }
 .dec { display: flex; gap: 12px; align-items: baseline; } .dt { flex: none; width: 40px; color: var(--muted); font-size: 12px; }
-.dx { overflow-wrap: anywhere; } .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #f5c542; margin-right: 6px; }
+.dx { overflow-wrap: anywhere; } .dx .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #f5c542; margin-right: 6px; }
 .swhy { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 9px 12px; font-size: 14px; }
 .waitline { color: #e0a030; font-weight: 600; }
 /* board split */
