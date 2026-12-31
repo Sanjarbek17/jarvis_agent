@@ -118,6 +118,7 @@ def test_all_accounts_limited_activates_claude_fallback_and_syncs(monkeypatch):
 
 def test_cluster_sync_propagates_and_clears_claude_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))   # never asks the real nodes
     and_state = tmp_path / "andijon" / "state"
     and_state.mkdir(parents=True)
     and_tok = tmp_path / "andijon" / "antigravity-oauth-token"

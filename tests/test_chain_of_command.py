@@ -232,6 +232,7 @@ def test_a_handoff_naming_another_project_goes_to_its_board(monkeypatch, tmp_pat
     add = AsyncMock(return_value=NS(ref="new1"))
     monkeypatch.setattr(runner.board, "add_ticket", add)
     monkeypatch.setattr(runner.board, "boards", lambda: {"Jarvis": "local", "Haydovchi darslari": "x"})
+    monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[]))
     card = NS(project="Haydovchi darslari", ref="abc", title="Do a thing", url="u", employee="builder")
     asyncio.run(r._file_handoffs(card, ["In the Jarvis project, fix the retry in core/x.py"]))
     assert add.call_args.args[0] == "Jarvis"

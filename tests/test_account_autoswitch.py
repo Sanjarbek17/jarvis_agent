@@ -377,6 +377,7 @@ def test_brain_auto_switches_on_quota_error_and_restarts_on_gen_change(tmp_path,
 
 def test_cluster_endpoints_and_acquire_sync_accounts_across_nodes(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))   # never asks the real nodes
 
     # 1. Standby Andijon has sanjarbek200217@gmail.com in its local token file
     and_root = tmp_path / "andijon"

@@ -79,8 +79,11 @@ def test_switch_lists_every_node_and_the_missed_ones(monkeypatch):
 
     monkeypatch.setattr(accounts, "probe_current_quota", no_probe)
     synced, _ = _push(monkeypatch, {"ok": True, "os_email": "b@gmail.com"})   # warm-up: maclink fakes in place
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, json={"ok": True}))
+    monkeypatch.setattr(cluster.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
     res = asyncio.run(accounts.switch_to_account("b@gmail.com"))
-    assert res.switched and res.synced_nodes[0] == "namangan" and "mac" in res.synced_nodes
+    assert res.switched and res.synced_nodes == ["namangan", "andijon", "mac"]
     note = accounts.sync_note(["namangan", "andijon"])
     assert "Synced to: namangan, andijon." in note and "Not reached yet: mac" in note
     assert "Not reached" not in accounts.sync_note(["namangan", "andijon", "mac"])

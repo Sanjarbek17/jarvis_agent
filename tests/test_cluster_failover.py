@@ -123,6 +123,7 @@ def test_verify_bearer_constant_time(monkeypatch):
 
 def test_node_agent_endpoints_and_split_brain_yield(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))   # never asks the real nodes
     root = tmp_path / "agent"
     _, state_dir, _ = _patch_cluster_dirs(monkeypatch, root, "andijon")
     monkeypatch.setattr(node_agent, "STATE", state_dir)
@@ -558,6 +559,8 @@ def test_slow_heartbeat_http_does_not_trigger_false_sleep_jump(tmp_path, monkeyp
             return {"ok": True, "need_yield": False}
 
         monkeypatch.setattr(cluster, "push_heartbeat_and_state", _slow_push)
+        monkeypatch.setattr(cluster, "_state_sync_loop", AsyncMock())   # only the heartbeats are tested here
+        monkeypatch.setattr(cluster, "_file_sync_loop", AsyncMock())
 
         async def _on_lost(why: str):
             lost.append(why)
