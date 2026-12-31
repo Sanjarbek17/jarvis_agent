@@ -73,7 +73,19 @@ DEFAULT = "builder"
 
 
 _PREAMBLE = re.compile(r"\A\s*Needed by ticket .*?so the lead files it here\.\s*", re.S)
-_DOER = r"(?:have|let|ask|get|tell) (?:a|an|the|our) {n}\b|\b(?:a|an|the) {n} (?:should|must|will|needs? to|can|has to)\b"
+# A doer counts only when it opens the title or the request (ticket 9d917465): "Have a tester ...", "A Tester should ...",
+# or a title that starts with the name ("Tester: ...", "Tester retest of ..."), never a mention in mid-sentence.
+_DOER = (r"\A\W*(?:please )?(?:(?:have|let|ask|get|tell) (?:a|an|the|our) {n}\b"
+         r"|(?:a|an|the) {n} (?:should|must|needs? to|has to)\b)")
+_DOER_TITLE = r"\A\W*(?:the )?{n}\b"
+_PRODUCING = re.compile(r"\A\W*(?:please )?(?:make|create|write|build|add)\b\W*")
+_MAKER_JOBS = ("designer", "artist-3d", "game-designer")
+
+
+def _kw(k: str, start: bool = False) -> str:
+    """A keyword as a pattern: whole word, but the last word may take s/es/ing/ed ("mockups", "rendering")."""
+    k = re.escape(k.strip())
+    return ("" if start else r"\b") + k + (r"(?:s|es|ing|ed)?\b" if k[-1:].isalpha() else r"\b")
 _CHANGE_OPENING = re.compile(r"\A\W*(?:please )?(?:fix|make|add|move|change|rename|remove|replace|stop|let|show|use|build|implement|"
                              r"update|refactor|write|create|set|turn|wire|handle|keep|split|merge|drop)\b(?! sure\b)")
 
@@ -145,15 +157,23 @@ def pick(title: str, text: str = "", exclude: str = "") -> str:
         for name in {e["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}:
             if re.search(r"\b(led|lead|owned|run) by (the )?" + re.escape(name) + r"\b", low):
                 return emp
-    head = f"{title}\n{body[:1500]}".lower()
+    t = " ".join((title or "").split()).lower()
+    opening = " ".join(body.split()).lower()[:300]
     for emp in others:
         for name in {st[emp]["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}:
-            if re.search(_DOER.format(n=re.escape(name)), head):
+            n = re.escape(name)
+            if (re.search(_DOER.format(n=n), t) or re.search(_DOER_TITLE.format(n=n), t)
+                    or re.search(_DOER.format(n=n), opening)):
                 return emp
-    t = " ".join((title or "").split()).lower()
     if builder and (_CHANGE_OPENING.match(t) or (t.startswith("in ") and "`" in t[:120])):
+        m = _PRODUCING.match(t)
+        if m:   # "Create a mockup of ...": a specialist wins when its keyword is the thing being made
+            lead = t[m.end():]
+            for emp in _MAKER_JOBS:
+                if emp in st and emp != exclude and any(re.match(r"(?:\w+ ){0,3}?" + _kw(k, True), lead) for k in KEYWORDS[emp]):
+                    return emp
         return builder
-    best = max(((sum(bool(re.search(r"\b" + re.escape(k.strip()) + r"\b", t)) for k in kw), emp)
+    best = max(((sum(bool(re.search(_kw(k), t)) for k in kw), emp)
                 for emp, kw in KEYWORDS.items() if emp in st and emp != exclude), default=(0, ""))
     if best[0]:
         return best[1]
