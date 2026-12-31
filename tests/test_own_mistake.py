@@ -54,3 +54,10 @@ def test_a_passing_failure_is_no_mistake(monkeypatch, tmp_path):
 def test_the_rule_is_in_the_lead_s_own_prompts():
     assert "file_own_mistake" in brain.base_prompt()
     assert "file_own_mistake" in jarvis.REPORT_PROMPT
+
+
+def test_duplicate_needs_prefix_and_a_real_ref():
+    from core import selfmistake as sm
+    o = [sm.Open("a1", "Other ticket 4fdbfd93 fix"), sm.Open("b2", sm.PREFIX + "Something else", "about 4fdbfd93")]
+    assert sm.duplicate(sm.PREFIX + "New words", "4fdbfd93", o) == "b2"
+    assert sm.duplicate(sm.PREFIX + "New words", "ab", o) == ""
