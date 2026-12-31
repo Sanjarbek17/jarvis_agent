@@ -15,7 +15,7 @@ import re
 import time
 from pathlib import Path
 
-from .config import HERE, REAL_USER_NAMES
+from .config import HERE, NOT_DONE, REAL_USER_NAMES
 from .paths import VAR
 
 STAFF_FILE = HERE / "config" / "employees.json"
@@ -214,7 +214,7 @@ def detail(emp: str) -> dict | None:
 
 # ---- how the work is shared (ticket 2960ab11) ----------------------------------------------------------------------
 
-WORKING_WAY = """
+WORKING_WAY = f"""
 HOW WORK IS SHARED (Sanjar's rule, 2026-12-31, all projects):
 - A small job (one result one employee can finish in one ticket) is done by ONE employee from start to finish: you
   analyse, build, fix and test it yourself. Never hand the next step of your own job to another employee or file it as a
@@ -223,7 +223,9 @@ HOW WORK IS SHARED (Sanjar's rule, 2026-12-31, all projects):
   the footage.
 - Only a BIG job is split between employees (a team plan). Then each keeps their own part and the integrator joins them.
 - At the end make ONE check of the real result against what Sanjar asked for (his request, "Done when" and later
-  additions), not only against your own tests. The ticket is not Done until it passes: otherwise end with `NOT DONE:`.
+  additions), not only against your own tests. The ticket is not Done until it passes. Never list an unmet item as a
+  "⚠️" and still finish as done: if any item is not met or not checked, make the LAST line of your final message
+  `{NOT_DONE} <the item>`; the ticket then stays open (Failed) instead of closing as Done.
 """
 
 

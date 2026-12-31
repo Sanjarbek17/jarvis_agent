@@ -195,6 +195,9 @@ NEVER_DO = never_do()
 # the same rules for a ticket Sanjar allowed to push to main (see grants.py)
 NEVER_DO_MAIN_OK = never_do(push_main=True)
 
+NOT_DONE = "NOT DONE:"      # last line of a worker/tool answer when an item is unmet; the one source of this marker
+
+
 def rules_text() -> str:
     """Sanjar's standing rules (config/rules.md), read fresh each time so edits apply at once."""
     target_file = RULES_FILE if RULES_FILE.exists() else RULES_EXAMPLE
