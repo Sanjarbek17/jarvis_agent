@@ -145,6 +145,18 @@ def get(ref: str) -> dict:
     return _load().get(ref, {})
 
 
+def inherit(ref: str, parent: str) -> bool:
+    """A ticket a worker files (board.py add, $JARVIS_OWNER = the worker's own ticket) is part of the work Sanjar asked
+    for in `parent`, so its result goes back to the same app chat and is told to him, never kept by the lead's
+    NO_REPLY (ticket 43c86f30: the Investigator's job ab5d28db was filed by the worker of 427bcde0, had no origin,
+    and its finish was not announced until he asked). Returns whether anything was inherited."""
+    o = get((parent or "").strip().lower())
+    if not o or get(ref):
+        return False
+    set(ref, {k: v for k, v in o.items() if k != "at"})
+    return True
+
+
 def label(o: dict, default: str) -> str:
     """How the ticket's note names the source ("added from the app")."""
     return "the app" if o.get("channel") == "app" else default
