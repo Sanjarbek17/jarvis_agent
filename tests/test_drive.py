@@ -47,6 +47,7 @@ def fake_proc(monkeypatch, out: bytes, hang: bool = False):
         return Proc()
 
     monkeypatch.setattr(drive.asyncio, "create_subprocess_exec", exec_)
+    monkeypatch.setattr(drive.shutil, "which", lambda name: "/usr/bin/claude")   # not every host has the CLI on PATH (ticket a7d01ee8)
 
 
 def test_answer_errors_and_timeouts_come_back_as_text(monkeypatch):

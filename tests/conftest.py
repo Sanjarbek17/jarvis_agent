@@ -11,9 +11,18 @@ os.environ.setdefault("HEAVY_LOCK", os.path.join(os.environ["JARVIS_VAR"], "heav
 # tests on the Mac relay to it, so a test message or ticket would really reach Sanjar (ticket 14b8850d)
 os.environ["JARVIS_NO_RELAY"] = "1"
 
+import glob
+import shutil
+
+# node comes from nvm on satira, which the service's PATH lacks: tests that run web/app.js need it (ticket a7d01ee8)
+if not shutil.which("node"):
+    _nvm = sorted(glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin")))
+    if _nvm:
+        os.environ["PATH"] = _nvm[-1] + os.pathsep + os.environ.get("PATH", "")
+
 import pytest
 
-from core import board, flatmates, guard, hands, localboard, macremote, runner, usagewatch
+from core import board, flatmates, folderlinks, guard, hands, localboard, macremote, runner, usagewatch
 
 
 _HOME = Path.home()
@@ -76,6 +85,9 @@ def isolated_runner_state(tmp_path, monkeypatch):
 
     monkeypatch.setattr(macremote, "_run", _no_caffeinate)             # tests never wake the real display
     monkeypatch.setattr(macremote, "display_asleep", lambda: False)
+    # a node's real folder links (satira has some) must not run in tests: they made real symlinks and `git config
+    # --global` calls that tests faking subprocess.run then saw as their own (ticket a7d01ee8)
+    monkeypatch.setattr(folderlinks, "LINKS_FILE", tmp_path / "no_folder_links.json")
 
     async def _no_chrome(owner, older_than=-1):
         pass

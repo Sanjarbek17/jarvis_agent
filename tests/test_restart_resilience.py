@@ -29,6 +29,14 @@ out({"type": "result", "result": "All done.", "is_error": False})
 """
 
 
+async def until(cond, timeout=30.0):
+    """Wait for what a test needs instead of a fixed sleep: on a busy machine the worker starts later (ticket a7d01ee8)."""
+    end = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < end, "gave up waiting"
+        await asyncio.sleep(0.05)
+
+
 def card(jarvis="Queued"):
     return Ticket(page_id="p-1", ref="r-1", project="Yugur", title="Y4", status="", jarvis=jarvis,
                   note="", sprint="", url="u")
@@ -68,7 +76,7 @@ def test_worker_survives_a_jarvis_stop_and_is_adopted(monkeypatch, tmp_path):
     async def first_jarvis():
         r = runner.Runner(notify)
         task = asyncio.create_task(r._work(card()))
-        await asyncio.sleep(1.2)                   # a few steps in
+        await until(lambda: sum(len(x) for x in log["append"]) > 0)    # a few steps in
         task.cancel()                              # Jarvis stops (launchd restart, crash...)
         with __import__("contextlib").suppress(asyncio.CancelledError):
             await task
@@ -195,14 +203,17 @@ def test_stop_ends_the_detached_worker_and_its_group(monkeypatch, tmp_path):
     async def go():
         r = runner.Runner(notify)
         task = asyncio.create_task(r._work(card()))
-        await asyncio.sleep(1.0)
+        await until(lambda: "r-1" in r.procs)
         pid = r.procs["r-1"].pid
         assert r.stop_project("Yugur", "test")
         await asyncio.wait_for(task, 10)
         return pid
 
     pid = asyncio.run(go())
-    time.sleep(0.2)
+    for _ in range(100):
+        if not runner._pid_alive(pid):
+            break
+        time.sleep(0.05)
     assert not runner._pid_alive(pid) and log["told"] == ["stopped"]
 
 
@@ -217,7 +228,7 @@ def test_stop_made_by_a_chat_tool_sends_no_second_update(monkeypatch, tmp_path):
 
         r = runner.Runner(notify)
         task = asyncio.create_task(r._work(card()))
-        await asyncio.sleep(1.0)
+        await until(lambda: "r-1" in r.procs)
         assert await r.stop_and_wait("r-1", "test", quiet=quiet)
         await asyncio.wait_for(task, 10)
         assert not r.quiet_stops
