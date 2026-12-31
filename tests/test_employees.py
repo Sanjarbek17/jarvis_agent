@@ -251,3 +251,12 @@ def test_pick_sends_crash_video_analysis_to_the_investigator_and_scenes_to_the_3
     assert employees.pick("3D scene built from the crash video report") == "artist-3d"
     rules = " ".join(employees.get("investigator")["rules"])
     assert "crash-video-report" in rules and "UNRELIABLE" in rules
+
+
+def test_guard_refuses_a_ticket_mixing_crash_video_analysis_with_building_the_scene():
+    from core import employees
+    both = employees.mixes_video_and_scene("Analyse the crash video and build the 3D scene", "Measure speeds, then model the scene.")
+    assert "Investigator" in both and "after" in both
+    assert employees.mixes_video_and_scene("Analyse the KIA K5 and Lacetti crash video") == ""
+    assert employees.mixes_video_and_scene("3D crash scene of the K5 and Lacetti collision", "Build it from the checked report.") == ""
+    assert "unchecked analysis" in " ".join(employees.get("artist-3d")["rules"])

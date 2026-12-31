@@ -72,6 +72,24 @@ _CHANGE_OPENING = re.compile(r"\A\W*(?:please )?(?:fix|make|add|move|change|rena
                              r"update|refactor|write|create|set|turn|wire|handle|keep|split|merge|drop)\b(?! sure\b)")
 
 
+_ANALYSE_VIDEO = re.compile(r"\b(?:analy[sz]\w*|measur\w*|frame[- ]by[- ]frame|reconstruct\w*)\b.{0,60}\b(?:video|dashcam|footage|clip)\b"
+                            r"|\b(?:video|dashcam|footage|clip)\b.{0,60}\b(?:analy[sz]\w*|measur\w*)\b"
+                            r"|\b(?:crash video|dashcam|footage) analysis\b|\bvideo analysis\b", re.I | re.S)
+_BUILD_SCENE = re.compile(r"\b(?:build\w*|model\w*|creat\w*|make|making|render\w*|construct\w*)\b.{0,60}\b(?:3d|scene)\b"
+                          r"|\b3d (?:crash )?(?:scene|model|reconstruction)\b", re.I | re.S)
+
+
+def mixes_video_and_scene(title: str, text: str = "") -> str:
+    """A refusal when one ticket asks both to analyse a crash video and to build the 3D scene (ticket afdadb86):
+    the scene must not start from an unchecked analysis. Empty when fine."""
+    body = _PREAMBLE.sub("", f"{title}\n{text}")
+    if _ANALYSE_VIDEO.search(body) and _BUILD_SCENE.search(body):
+        return ("Not filed: this ticket mixes analysing a crash video with building the 3D scene. File the analysis first "
+                "for the Investigator, check its report, then file the 3D Artist ticket for the scene chained with `after` "
+                "on the analysis ticket.")
+    return ""
+
+
 def pick(title: str, text: str = "", exclude: str = "") -> str:
     """The employee a ticket with no explicit one goes to (the lead assigns by job). In order: the one it says leads it
     ("led by the Game Designer"), the one it names as the doer ("Have a builder ...", "A Tester should ..."), a request

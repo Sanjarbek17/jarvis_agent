@@ -301,6 +301,8 @@ def make_server(source: str) -> MCPServer:
             return f"{project}'s board isn't on the Mac, so its tickets can't be assigned to an employee."
         if why := tickettext.problem(request, original_message, done_when):
             return why
+        if why := employees.mixes_video_and_scene(task, f"{request}\n{done_when}"):
+            return why
         if not refile:
             try:
                 known = [t for t in await board.all_tickets(project) if board.comparable(t)]
@@ -357,6 +359,9 @@ def make_server(source: str) -> MCPServer:
         t = found[0]
         if why := project_stopped(project):
             return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
+        if localboard.is_local(project) and t.jarvis != "Working" and (
+                why := employees.mixes_video_and_scene(t.title, localboard.details(t.ref)["text"])):
+            return why
         try:
             explicit, target_host = _parse_host_arg(host, on_mac)
             emp = employees.resolve(employee) if employee else None

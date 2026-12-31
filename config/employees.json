@@ -56,7 +56,8 @@
       "Characters and rooms must have life: idle animation, lighting with mood, small moving details; never static props only.",
       "Save screenshots or renders of your result in the ticket's screenshot folder as proof.",
       "Follow the Game Designer's design note for what each room must show; keep assets light enough for the target device.",
-      "Menus, journal and other screens belong to the Designer, not you."
+      "Menus, journal and other screens belong to the Designer, not you.",
+      "Never start a crash scene from an unchecked analysis: build only from a finished, checked Investigator report; if there is none, stop and say so."
     ]
   },
   "japanese-teacher": {
