@@ -734,6 +734,13 @@ def _drop_ticket_sessions(ref: str) -> None:
         log.warning("couldn't prune sessions for %s: %s", ref, e)
 
 
+def _forget_stopped_ticket(ref: str, paused: bool) -> None:
+    """A ticket stopped on purpose loses its session, so queueing it again starts over; a paused one keeps it, so
+    queueing it again continues the same conversation (ticket 2cb82670)."""
+    if not paused:
+        _drop_ticket_sessions(ref)
+
+
 def _ticket_intro(t: Ticket) -> str:
     if t.page_id.startswith("gh:"):          # a GitHub Issues project (core/ghboard.py)
         repo, num = t.page_id.removeprefix("gh:").rsplit("#", 1)
@@ -2566,8 +2573,7 @@ class Runner:
                     log.warning("%s: %s", card.ref, "; ".join(kept))
                     result += "\n\nNote: " + "; ".join(kept)
             if stopped is not None:
-                if not was_paused:               # a paused ticket keeps its session to continue from
-                    _drop_ticket_sessions(card.ref)
+                _forget_stopped_ticket(card.ref, was_paused)
                 counts = _load_json(STALL_RECOVERIES)
                 if counts.pop(card.ref, None) is not None:
                     with contextlib.suppress(OSError):
