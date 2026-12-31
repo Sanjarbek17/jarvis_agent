@@ -1350,8 +1350,14 @@ class Runner:
             if (_pid_alive(int(w.get("pid", 0))) and not procid.reused(w)) or _has_result(Path(w.get("log", ""))):
                 adopted = True
         elif w and w_host in (*_remote_hosts(), "mac"):   # any primary follows its workers on the other nodes
-            with contextlib.suppress(Exception):
+            try:
                 st = await _poll_for_recover(w_host, t.ref)
+            except Exception as e:
+                # Unreachable is not gone (ticket b3cb4d6b): its worker probably still runs, so follow it.
+                # _follow_remote keeps retrying and its stall rule re-queues the ticket if the node never returns.
+                log.warning("%s: node %s did not answer at recovery (%s); adopting its worker anyway", t.ref, w_host, e)
+                adopted = True
+            else:
                 has_remote_tail = int(st.get("file_size") or 0) > int(w.get("remote_offset") or 0)
                 if st.get("known") and (st.get("alive") or has_remote_tail or _has_result(Path(w.get("log", "")))):
                     w = {**w, "remote_mtime": float(st.get("log_mtime") or 0.0)}
