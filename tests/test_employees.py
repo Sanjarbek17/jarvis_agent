@@ -307,6 +307,7 @@ def test_crash_scene_ticket_needs_a_done_investigator_ticket_or_after(tmp_path):
     assert "Investigator" in f([inv_open], after="cccc3333")  # waits on some other ticket: refused
     assert f([other], emp="programmer") == ""                # not a 3D Artist ticket
     assert f([other], title="Fix the lighting in the lobby scene") == ""   # not about a crash video
+    assert f([other], title="Render the scene for the intro video") == ""  # a video, but not a crash one
 
 
 def test_pick_understands_the_programmer_name(monkeypatch):
