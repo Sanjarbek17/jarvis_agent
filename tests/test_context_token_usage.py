@@ -84,7 +84,7 @@ def test_brain_rotates_on_token_and_turn_limits_with_carryover(monkeypatch):
 
     mem_calls = []
 
-    async def fake_ctx(text, seen_ids=None):
+    async def fake_ctx(text, seen_ids=None, origin=""):
         mem_calls.append((text, set(seen_ids) if seen_ids is not None else None))
         if seen_ids is not None:
             if "item-1" in seen_ids:
