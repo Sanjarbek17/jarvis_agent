@@ -2287,7 +2287,7 @@ function ticketPaneNodes(data, st, staff) {
       h("div", { class: "livehead" }, h("h3", { text: "Live messages" }), h("span", { class: "livebadge" }, h("i", { class: "live" }), "LIVE")),
       h("div", { class: "muted small", text: `${ticketTimes(data)} · ${entries.filter(e => e.said).length} messages` }),
       feedBlock(entries, empName(t.employee, staff), true),
-      h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "Full log", onclick: openLog }))));
+      h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "Full log", onclick: openLog }), pauseButton(t.ref, again))));
   } else if (queued) {
     const w = st?.steps.find(s => s.ref === step?.waits_for);
     const need = doneWhen(data.text);
@@ -2333,6 +2333,14 @@ function drawTicketForm(box, data) {
   } }, title, text, h("div", { class: "actions" },
     h("button", { class: "btn primary", type: "submit", text: "Save" }),
     h("button", { class: "btn", type: "button", text: "Cancel", onclick: () => { boardOn.editing = ""; drawTicketPane(); } })))));
+}
+
+// Pause a running ticket: its worker stops but the session is kept, so queueing it again continues it (ticket 2cb82670)
+function pauseButton(ref, after) {
+  return h("button", { class: "btn", type: "button", text: "Pause", onclick: async () => {
+    if (!confirm("Pause this worker? Queue the ticket again to continue where it stopped.")) return;
+    if (await ticketAction(ref, { action: "pause" })) { toast("Paused. Queue it again to continue."); after(); }
+  } });
 }
 
 async function ticketAction(ref, json) {
@@ -2916,7 +2924,8 @@ function nowTab(sel, busy, job, log, story, hist, items, staff) {
       feedBlock(entries, sel.name || sel.id, true),
       h("div", { class: "actions" },
         h("a", { class: "btn primary", href: ticketLink(sel.project, sel.ticket), text: "Open ticket" }),
-        h("a", { class: "btn", href: `${ticketLink(sel.project, sel.ticket)}`, text: "Full log" }))),
+        h("a", { class: "btn", href: `${ticketLink(sel.project, sel.ticket)}`, text: "Full log" }),
+        pauseButton(sel.ticket, () => pollWorkers()))),
     queuedCard];
 }
 

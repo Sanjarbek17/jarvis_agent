@@ -185,3 +185,16 @@ def test_notion_blocks_become_text():
 def test_cli_help_works():
     assert "board.py show" in subprocess.run([sys.executable, str(ROOT / "scripts/board.py"), "--help"],
                                              capture_output=True, text=True, cwd=ROOT).stdout
+
+
+def test_a_paused_ticket_keeps_its_session_and_a_stopped_one_loses_it(tmp_path, monkeypatch):
+    import json
+    from core import runner
+    f = tmp_path / "sessions.json"
+    monkeypatch.setattr(runner, "SESSIONS", f)
+    data = {"Proj#abc": "s1", "Proj#abc:x": "s2", "Proj#other": "s3"}
+    f.write_text(json.dumps(data))
+    runner._forget_stopped_ticket("abc", paused=True)
+    assert json.loads(f.read_text()) == data                      # paused: continues the same conversation
+    runner._forget_stopped_ticket("abc", paused=False)
+    assert json.loads(f.read_text()) == {"Proj#other": "s3"}      # stopped: starts over
