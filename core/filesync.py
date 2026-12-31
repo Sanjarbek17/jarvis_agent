@@ -105,6 +105,28 @@ def unpack_env(root: Path, b64: str) -> list[str]:
     return written
 
 
+def unpack_secrets(root: Path, b64: str) -> list[str]:
+    """Write packed secret files (any depth: .env*, keys, credentials) into `root`, mode 600, nothing under .git.
+    Returns their relative paths. The same files gitsync's SSH copy sends (ticket c866354b)."""
+    root.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+        src = Path(tmp)
+        _extract(b64, src)
+        for p in sorted(src.rglob("*")):
+            rel = p.relative_to(src)
+            if not p.is_file() or p.is_symlink() or any(part.startswith(".git") for part in rel.parts):
+                continue
+            dst = root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = dst.with_name(f".{dst.name}.filesync.tmp")
+            shutil.copyfile(p, tmp_dst)
+            tmp_dst.chmod(0o600)
+            tmp_dst.replace(dst)
+            written.append(rel.as_posix())
+    return written
+
+
 class GitCheckoutError(ValueError):
     """mirror_tree refused a folder that holds a git checkout (ticket 163d8705)."""
 

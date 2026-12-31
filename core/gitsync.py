@@ -834,18 +834,48 @@ def follow_dev_on_node_agent(host: str, rel_path: str) -> dict | None:
         return {"ok": False, "status": "agent_error", "detail": f"{type(e).__name__}: {e}"[:200]}
 
 
+def sync_secrets_to_node_agent(host: str, rel_path: str, blob: bytes, count: int) -> dict:
+    """Send packed secret files through the node's HTTPS API, for when SSH between the two servers is blocked."""
+    from . import cluster
+    url = cluster.node_urls().get(host)
+    if not url or not cluster.cluster_token():
+        return {"ok": False, "count": 0, "error": "no node agent URL/token for this host"}
+    try:
+        import base64
+        import httpx
+        r = httpx.post(f"{url}/workers/files/put", headers=cluster.auth_headers(), timeout=60.0,
+                       json={"rel": rel_path, "mode": "secrets", "tar_b64": base64.b64encode(blob).decode()})
+        r.raise_for_status()
+        data = r.json()
+    except Exception as e:
+        return {"ok": False, "count": 0, "error": f"{type(e).__name__}: {e}"[:200]}
+    if not data.get("ok"):
+        return {"ok": False, "count": 0, "error": str(data.get("error"))[:200]}
+    return {"ok": True, "count": count, "via": "node_agent"}
+
+
 def sync_secrets_to_ssh_host(host: str, rel_path: str, repo: Path, files: list[Path]) -> dict:
-    """Securely stream .env / secret files over SSH stdin tar without touching git or CLI args."""
+    """Send .env / secret files to `host`: over SSH stdin tar (never git or CLI args), and when SSH fails through the
+    node agent's HTTPS API, as sync_env_files does. A failure of both is logged and returned."""
     if not files:
         return {"ok": True, "count": 0}
     blob = pack_secrets_tar(repo, files)
     quoted_rel = "'" + rel_path.replace("'", "'\\''") + "'"
     remote_cmd = f'target="$HOME/dev/"{quoted_rel} && mkdir -p "$target" && tar -xzf - -C "$target"'
-    r = _ssh_run(host, remote_cmd, input_bytes=blob, timeout=90)
-    if r.returncode != 0:
-        err = r.stderr.decode(errors="replace").strip()
-        return {"ok": False, "count": 0, "error": err[:200]}
-    return {"ok": True, "count": len(files)}
+    try:
+        r = _ssh_run(host, remote_cmd, input_bytes=blob, timeout=90)
+        ssh_err = "" if r.returncode == 0 else r.stderr.decode(errors="replace").strip()[:200] or f"ssh exit {r.returncode}"
+    except Exception as e:
+        ssh_err = f"{type(e).__name__}: {e}"[:200]
+    if not ssh_err:
+        return {"ok": True, "count": len(files)}
+    res = sync_secrets_to_node_agent(host, rel_path, blob, len(files))
+    if res["ok"]:
+        log.info("gitsync: secrets for %s reached %s through its node agent (SSH failed: %s)", rel_path, host, ssh_err)
+        return res
+    log.warning("gitsync: couldn't copy secret files of %s to %s: SSH: %s; node agent: %s",
+                rel_path, host, ssh_err, res.get("error"))
+    return {"ok": False, "count": 0, "error": f"ssh: {ssh_err}; node agent: {res.get('error')}"[:300]}
 
 
 def _rel_under_dev(repo: Path) -> str | None:
@@ -1018,6 +1048,11 @@ async def auto_sync_project(project: str) -> list[dict]:
             # the Mac isn't one of the SSH target nodes, so a server tells it over the Mac link (ticket 3e3f28dd)
             if any(r.get("ok") for r in results):
                 await tell_mac_to_follow(proj)
+            for r in results:
+                for h, info in (r.get("hosts") or {}).items():
+                    sec = info.get("secrets")
+                    if sec and not sec.get("ok"):
+                        log.warning("gitsync: secrets of %s not synced to %s: %s", proj, h, sec.get("error"))
             all_results += results
         except Exception as e:
             log.warning("gitsync: auto_sync_project(%s) failed: %s", proj, e)

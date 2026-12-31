@@ -541,6 +541,8 @@ def worker_files_put(data: dict) -> dict:
             if (data.get("mode") or "env") == "tree":
                 raise ValueError("refusing to overwrite Jarvis's own repo")
             return {"ok": True, "written": [], "skipped": "jarvis"}
+        if (data.get("mode") or "env") == "secrets":
+            return {"ok": True, "written": filesync.unpack_secrets(target, str(data.get("tar_b64") or ""))}
         if (data.get("mode") or "env") == "tree":
             if filesync.is_git_checkout(target):
                 # Mirroring deletes whatever the sender lacks: it wiped ~9k tracked files of a checkout (ticket 163d8705).

@@ -490,3 +490,32 @@ def test_auto_sync_project_also_syncs_the_jarvis_repo(monkeypatch):
     synced.clear()
     asyncio.run(gitsync.auto_sync_project("Jarvis"))
     assert synced == ["Jarvis"]
+
+
+def test_secrets_fall_back_to_node_agent_when_ssh_fails(tmp_path, monkeypatch):
+    """ticket c866354b: a blocked SSH no longer drops the secret files silently."""
+    import subprocess
+    from core import gitsync
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / ".env").write_text("A=1")
+    monkeypatch.setattr(gitsync, "_ssh_run", lambda *a, **k: subprocess.CompletedProcess([], 255, b"", b"Host key verification failed"))
+    sent = {}
+    monkeypatch.setattr(gitsync, "sync_secrets_to_node_agent",
+                        lambda host, rel, blob, n: sent.update(host=host, rel=rel, n=n) or {"ok": True, "count": n, "via": "node_agent"})
+    res = gitsync.sync_secrets_to_ssh_host("madaniyat", "proj", tmp_path, [Path("sub/.env")])
+    assert res["ok"] and res["via"] == "node_agent" and sent == {"host": "madaniyat", "rel": "proj", "n": 1}
+    monkeypatch.setattr(gitsync, "sync_secrets_to_node_agent", lambda *a: {"ok": False, "count": 0, "error": "down"})
+    res = gitsync.sync_secrets_to_ssh_host("madaniyat", "proj", tmp_path, [Path("sub/.env")])
+    assert not res["ok"] and "Host key" in res["error"] and "down" in res["error"]
+
+
+def test_unpack_secrets_writes_nested_files_600(tmp_path):
+    from core import filesync, gitsync
+    src = tmp_path / "src"
+    (src / "sub").mkdir(parents=True)
+    (src / "sub" / ".env").write_text("A=1")
+    import base64
+    blob = base64.b64encode(gitsync.pack_secrets_tar(src, [Path("sub/.env")])).decode()
+    dest = tmp_path / "dev" / "proj"
+    assert filesync.unpack_secrets(dest, blob) == ["sub/.env"]
+    assert (dest / "sub" / ".env").read_text() == "A=1" and oct((dest / "sub" / ".env").stat().st_mode & 0o777) == "0o600"
