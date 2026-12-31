@@ -50,3 +50,13 @@ def test_init_line_with_wrong_model_gives_a_warning():
 def test_runner_calls_the_init_check():
     import inspect
     assert "claudecli.init_warning(BRAIN_MODEL, event, host)" in inspect.getsource(runner)
+
+
+def test_second_update_while_one_runs_does_not_stack(monkeypatch):
+    claudecli._lock.acquire()
+    try:
+        monkeypatch.setattr(claudecli, "version", lambda: "2.1.1")
+        res = claudecli.update(force=True)
+        assert res["ran"] is False and res["running"] is True
+    finally:
+        claudecli._lock.release()
