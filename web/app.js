@@ -2763,6 +2763,8 @@ function drawWorkers() {
 }
 
 const busyOf = e => e.state === "busy" && e.ticket;
+/** Every running ticket of one employee, first started first: one employee can run several at once. */
+const runsOf = (e, items) => (items || []).filter(w => w.employee === e.id).sort((a, b) => (a.started || 0) - (b.started || 0));
 const jobOf = (e, items) => (items || []).find(w => w.ref === e.ticket);
 const taskOf = (e, items) => { const j = jobOf(e, items); return (j && (j.plain_title || j.title)) || e.title || e.ticket; };
 const empHistory = new Map();      // id -> { data, at, busy }
@@ -2794,8 +2796,9 @@ function drawWorkersNow() {
   const n = workers.count;
   const staff = employees ? employees.employees : [];
   const items = workers.workers || [];
-  const working = staff.filter(busyOf).length;
-  document.getElementById("workers-sub").textContent = staff.length ? `${working} working · ${staff.length - working} idle` : (n ? `${n} running` : "Nobody is working");
+  const idle = staff.filter(e => !busyOf(e)).length;
+  // same number as the sidebar: running tickets (an employee can have several), not employees
+  document.getElementById("workers-sub").textContent = staff.length ? `${n} running · ${idle} idle` : (n ? `${n} running` : "Nobody is working");
   drawUsage();
   const sorted = [...staff].sort((x, y) => (busyOf(y) ? 1 : 0) - (busyOf(x) ? 1 : 0) || String(x.name || x.id).localeCompare(String(y.name || y.id)));
   const sel = selectedEmployee(sorted, items);
@@ -2807,14 +2810,15 @@ function drawWorkersNow() {
 function drawRoster(list, sorted, sel, items, staff) {
   const words = emp.find.toLowerCase().split(/\s+/).filter(Boolean);
   const match = (...text) => words.every(w => text.join(" ").toLowerCase().includes(w));
-  const row = (e, task) => {
+  const row = (e, task, job) => {
     const busy = busyOf(e);
     return h("a", { class: `wrow erow${sel && e.id === sel.id ? " on" : ""}${busy ? " work" : " idle"}`, href: `#/workers/@${encodeURIComponent(e.id)}`, "data-emp": e.id,
         "aria-current": sel && e.id === sel.id ? "true" : "false" },
       h("span", { class: "avwrap" }, empAvatar(e.id, staff), h("i", { class: "edot" })),
       h("span", { class: "grow" },
         h("b", { class: "ename", text: e.name || e.id }),
-        busy ? h("span", { class: "etask on", text: task || taskOf(e, items) }) : h("span", { class: "etask", text: "Idle" })));
+        busy ? h("span", { class: "etask on", text: task || taskOf(e, items) }) : h("span", { class: "etask", text: "Idle" }),
+        ...(busy && !job ? runsOf(e, items).filter(w => w.ref !== e.ticket).map(w => h("span", { class: "etask on also", "data-ref": w.ref, text: `${w.plain_title || w.title} · ${w.project}` })) : [])));
   };
   const nodes = [];
   nodes.push(h("div", { class: "seg modes", role: "group", "aria-label": "Group the list" },
@@ -2825,14 +2829,16 @@ function drawRoster(list, sorted, sel, items, staff) {
     oninput: ev => { emp.find = ev.target.value; drawWorkers(); const f = document.querySelector(".efind"); f?.focus(); f?.setSelectionRange(emp.find.length, emp.find.length); } });
   nodes.push(find);
   if (emp.mode === "project") {
-    const names = [...new Set(sorted.filter(busyOf).map(e => e.project))].filter(p => p && p !== GENERAL);
-    const groups = names.map(p => ({ p, rows: sorted.filter(e => busyOf(e) && e.project === p) }))
-      .filter(g => match(g.p, ...g.rows.map(e => taskOf(e, items))))
+    // one row per running ticket under its own project (not per employee), so a second ticket of the same employee isn't lost
+    const runs = items.map(w => ({ w, e: sorted.find(e => e.id === w.employee) })).filter(r => r.e);
+    const names = [...new Set(runs.map(r => r.w.project))].filter(p => p && p !== GENERAL);
+    const groups = names.map(p => ({ p, rows: runs.filter(r => r.w.project === p) }))
+      .filter(g => match(g.p, ...g.rows.map(r => r.w.plain_title || r.w.title)))
       .sort((a, b) => b.rows.length - a.rows.length || a.p.localeCompare(b.p));
     for (const g of groups) {
       nodes.push(h("div", { class: "phead", "data-project": g.p },
-        h("i", { class: "psq", style: `background:${avatarColor(g.p)}` }), h("b", { text: g.p }), h("span", { class: "muted small", text: `${g.rows.length} working` })));
-      if (g.rows.length) nodes.push(...g.rows.map(e => row(e)));
+        h("i", { class: "psq", style: `background:${avatarColor(g.p)}` }), h("b", { text: g.p }), h("span", { class: "muted small", text: `${g.rows.length} running` })));
+      if (g.rows.length) nodes.push(...g.rows.map(r => row(r.e, r.w.plain_title || r.w.title, r.w)));
       else nodes.push(h("div", { class: "pnone muted small" }, "Nobody working · ", h("a", { href: projectLink(g.p), text: "open project" })));
     }
     if (!groups.length) nodes.push(h("p", { class: "muted wnote", text: names.length ? "No project or task matches that." : "No project is running right now." }));
@@ -2873,7 +2879,7 @@ function drawEmployeePane(sel, sorted, items, staff) {
   const hist = loadOnce(empHistory, sel.id, `/api/employees/${encodeURIComponent(sel.id)}/history`, 30000);
   const prof = emp.tab === "skills" || emp.tab === "memory" ? loadOnce(empProfiles, sel.id, `/api/employees/${encodeURIComponent(sel.id)}`, 60000) : null;
   const tab = ["now", "skills", "memory", "history"].includes(emp.tab) ? emp.tab : "now";
-  const sig = JSON.stringify([sel, job, tab, log?.log?.length, log?.log?.[log.log.length - 1], story, hist.data, prof && [prof.data, prof.err], pos, sorted.length, emp.gave, busy && sinceText(sel.started)]);
+  const sig = JSON.stringify([sel, job, tab, log?.log?.length, log?.log?.[log.log.length - 1], story, hist.data, prof && [prof.data, prof.err], pos, sorted.length, emp.gave, items.map(w => w.ref + w.employee), busy && sinceText(sel.started)]);
   if (box.dataset.sig === sig && box.firstChild) return;
   box.dataset.sig = sig;
   const phone = h("div", { class: "phonebar" },
@@ -2928,7 +2934,16 @@ function nowTab(sel, busy, job, log, story, hist, items, staff) {
         h("a", { class: "btn primary", href: ticketLink(sel.project, sel.ticket), text: "Open ticket" }),
         h("a", { class: "btn", href: `${ticketLink(sel.project, sel.ticket)}`, text: "Full log" }),
         pauseButton(sel.ticket, () => pollWorkers()))),
+    alsoCard(sel, items),
     queuedCard];
+}
+
+/** The employee's other running tickets (the panel's main card shows only the first). */
+function alsoCard(sel, items) {
+  const more = runsOf(sel, items).filter(w => w.ref !== sel.ticket);
+  return more.length ? h("section", { class: "card-block also-card" }, h("div", { class: "slab", text: `Also running · ${more.length}` }),
+    ...more.map(w => h("a", { class: "qrow", href: ticketLink(w.project, w.ref) }, h("span", {}, h("b", { text: w.plain_title || w.title }), h("span", { class: "muted small", text: ` · ${w.project}` })),
+      h("span", { class: "muted small", text: runningFor(w) })))) : null;
 }
 
 function giveTask(sel) {

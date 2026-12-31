@@ -74,6 +74,9 @@ def main() -> int:
         p.add_argument("--sprint")
         p.add_argument("--status")
         p.add_argument("--queue", action="store_true")
+        if name == "add":
+            p.add_argument("--by-sanjar", action="store_true",
+                           help="Sanjar asked for this himself: it is not held while a report waits for him (core/showfirst.py)")
         p.add_argument("--start-after", help='not started before this local time: "YYYY-MM-DD HH:MM", or HH:MM '
                                              '(today, or tomorrow if that time has passed); "" clears it')
         p.add_argument("--after", help='not started before this other ticket (its ref) is finished; "" clears it')
@@ -122,7 +125,7 @@ def main() -> int:
         t = localboard.add_ticket(a.project, a.title, _text(a) or "", queued=a.queue, status=a.status or "",
                                   sprint=a.sprint or "", start_after=start_time(a.start_after or ""),
                                   after=(a.after or "").strip().lower(), host=a.host or "",
-                                  employee=a.employee or "", prev=a.prev or "")
+                                  employee=a.employee or "", prev=a.prev or "", by_sanjar=a.by_sanjar)
         print(t.ref)
         return 0
     t = localboard.get(a.ref)
