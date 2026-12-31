@@ -728,7 +728,9 @@ MUST_TELL = """
 
 He IS waiting on this one (he asked for it himself, or only he can unblock it), so you MUST tell him
 now: 1-2 plain lines with what happened, why, and the fix or what you are doing about it (or the one
-thing he has to do). NO_REPLY is not allowed here."""
+thing he has to do). NO_REPLY is not allowed here.
+(If this is a finished ticket, tell him what it found or did: the result he asked for, first. A side result
+the worker mentions, like a test clip for a later ticket, is not the answer.)"""
 
 
 async def relay(report: str, photos: list[Path] = (), label: str = "", must: bool = False, app_chat: str = "",
@@ -769,6 +771,11 @@ async def relay(report: str, photos: list[Path] = (), label: str = "", must: boo
         log.info("worker report kept from Sanjar: %s", report.splitlines()[0][:120])
 
 
+def asked_by_him(ref: str) -> bool:
+    """Did Sanjar ask for this ticket himself (in an app chat, on Telegram or a call)?"""
+    return bool(origin.get(ref)) or Runner.from_sanjar(ref)
+
+
 async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
     """Runner result: to Jarvis on the call if I'm on one, otherwise to Jarvis's chat brain, which tells
     me only what matters (Sanjar, 2026-11-04: workers never message me directly)."""
@@ -804,6 +811,10 @@ async def notify(card: Ticket, kind: str, text: str, photos: list[Path]):
             return
         text += ("\n(NOTE: this ticket's worker already sent him its files with their question: do NOT describe "
                  "them or ask again; reply NO_REPLY unless this adds something new that matters.)")
+    if kind == "done" and not must and asked_by_him(card.ref):
+        # a ticket he asked for himself is something he waits on: its result is never left to the brain's NO_REPLY
+        # (ticket b0c796c4: 64ab55a1, asked in an app chat, finished and he heard nothing for 39 minutes)
+        must = True
     args = dict(report=f"Ticket {card.ref} [{card.project}] \"{card.title}\" is {kind.replace('_', ' ')}.\n{text}",
                 label=f"{card.title[:60]}", must=must, app_chat=where if asked else "", project_chat="" if asked else where)
     asyncio.create_task(relay_durably(card.ref, args, photos))
