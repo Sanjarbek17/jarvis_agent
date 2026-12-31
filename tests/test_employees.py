@@ -296,3 +296,11 @@ def test_crash_scene_ticket_needs_a_done_investigator_ticket_or_after(tmp_path):
     assert "Investigator" in f([inv_open], after="cccc3333")  # waits on some other ticket: refused
     assert f([other], emp="programmer") == ""                # not a 3D Artist ticket
     assert f([other], title="Fix the lighting in the lobby scene") == ""   # not about a crash video
+
+
+def test_pick_understands_the_programmer_name(monkeypatch):
+    monkeypatch.setattr(employees, "staff", lambda: {k: {"name": n, "job": "", "rules": []} for k, n in
+        {"builder": "Programmer", "builder-2": "Programmer 2", "tester": "Tester"}.items()})
+    assert employees.pick("Have a programmer fix the thing", "") == "builder"
+    assert employees.pick("Rework the export", "Work led by the Programmer.") == "builder"
+    assert employees.pick("Programmer 2 should fix the export", "") == "builder-2"

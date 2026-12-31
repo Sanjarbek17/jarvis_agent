@@ -78,7 +78,7 @@ _PREAMBLE = re.compile(r"\A\s*Needed by ticket .*?so the lead files it here\.\s*
 # or a title that starts with the name ("Tester: ...", "Tester retest of ..."), never a mention in mid-sentence.
 _DOER = (r"\A\W*(?:please )?(?:(?:have|let|ask|get|tell) (?:a|an|the|our) {n}\b"
          r"|(?:a|an|the) {n} (?:should|must|needs? to|has to)\b)")
-_DOER_TITLE = r"\A\W*(?:the )?{n}\b"
+_DOER_TITLE = r"\A\W*(?:the )?{n}\b(?![ -]\d)"   # not "Programmer 2" for the plain Programmer
 _PRODUCING = re.compile(r"\A\W*(?:please )?(?:make|create|write|build|add)\b\W*")
 _MAKER_JOBS = ("designer", "artist-3d", "game-designer")
 
@@ -139,6 +139,11 @@ def scene_needs_analysis(project: str, title: str, text: str, emp: str, after: s
             "this one with `after` set to the analysis ticket's ref.")
 
 
+def _names(emp: str, e: dict) -> set[str]:
+    """Every way a ticket can name an employee: display name, id, and the old/new alias pairs."""
+    return {e["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}
+
+
 def pick(title: str, text: str = "", exclude: str = "") -> str:
     """The employee a ticket with no explicit one goes to (the lead assigns by job). In order: the one it says leads it
     ("led by the Game Designer"), the one it names as the doer ("Have a builder ...", "A Tester should ..."), a request
@@ -155,13 +160,13 @@ def pick(title: str, text: str = "", exclude: str = "") -> str:
     for emp, e in st.items():
         if emp == exclude:
             continue
-        for name in {e["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}:
+        for name in _names(emp, e):
             if re.search(r"\b(led|lead|owned|run) by (the )?" + re.escape(name) + r"\b", low):
                 return emp
     t = " ".join((title or "").split()).lower()
     opening = " ".join(body.split()).lower()[:300]
     for emp in others:
-        for name in {st[emp]["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}:
+        for name in _names(emp, st[emp]):
             n = re.escape(name)
             if (re.search(_DOER.format(n=n), t) or re.search(_DOER_TITLE.format(n=n), t)
                     or re.search(_DOER.format(n=n), opening)):
