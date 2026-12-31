@@ -192,6 +192,7 @@ def test_host_service_port_allocation_and_vhost(tmp_path, monkeypatch):
 
 def test_node_agent_worker_and_service_endpoints_and_rpc(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))   # never asks the real nodes
     monkeypatch.setattr(node_agent, "DEV", tmp_path / "dev")
     monkeypatch.setattr(node_agent, "LOGS", tmp_path / "logs")
     monkeypatch.setattr(node_agent, "SHOTS", tmp_path / "shots")
@@ -241,6 +242,7 @@ def test_node_agent_worker_and_service_endpoints_and_rpc(tmp_path, monkeypatch):
 
 def test_node_agent_services_start_passes_public_flag(monkeypatch):
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
+    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))   # never asks the real nodes
     calls = []
 
     def fake_start(slug, **kw):
@@ -290,6 +292,8 @@ def test_runner_executes_remote_worker_and_skips_mac_ramguard(tmp_path, monkeypa
         # Verify full remote _work stream -> shot download -> sync back -> Done notification
         r._launch = runner.Runner._launch.__get__(r, runner.Runner)
         monkeypatch.setattr(r, "_write", AsyncMock(return_value=True))
+        monkeypatch.setattr(board, "update", AsyncMock())           # the live steps
+        monkeypatch.setattr(board, "append_log", AsyncMock())
         monkeypatch.setattr(remote, "sync_to_remote", AsyncMock(return_value=({"side_project/taxi_app": "https://github.com/Sanjarbek17/taxi-dispatch.git"}, [])))
         monkeypatch.setattr(remote, "prepare_remote_work", AsyncMock(return_value={"ok": True, "dirs": ["/home/namangan/dev/side_project/taxi_app"], "worktrees": []}))
         monkeypatch.setattr(remote, "start_remote_worker", AsyncMock(return_value={"ok": True, "pid": 888, "offset": 0}))

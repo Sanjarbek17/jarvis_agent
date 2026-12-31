@@ -27,6 +27,10 @@ if not shutil.which("node"):
 
 import pytest
 
+from tests import netguard
+
+netguard.install()            # before any Jarvis code is imported (ticket 75d52384)
+
 from core import board, flatmates, folderlinks, guard, hands, localboard, macremote, runner, usagewatch
 
 
@@ -38,6 +42,31 @@ def _real_login_path(path) -> bool:
     """agy / Claude login files in the real home: no test may ever write them (ticket e282742a)."""
     p = Path(path).expanduser().absolute()
     return any(p == r or r in p.parents for r in _REAL_LOGINS)
+
+
+def fail_if_reached() -> None:
+    if netguard.reached:
+        seen = "; ".join(dict.fromkeys(netguard.reached))
+        netguard.reached.clear()
+        pytest.fail(f"test reached for a real outside address, stub what calls it: {seen}", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def no_outside_addresses():
+    """Any lookup of or connection to a real outside address fails the test (tests/netguard.py, ticket 75d52384)."""
+    yield
+    fail_if_reached()
+
+
+@pytest.fixture(autouse=True)
+def no_real_card_text(monkeypatch):
+    """Notion and GitHub cards have no text in tests; cards of local boards are read for real (ticket 75d52384)."""
+    real = board.body_lines
+
+    async def body_lines(page_id):
+        return await real(page_id) if localboard.is_local_page(page_id) or board._local_for_gh(page_id) else []
+
+    monkeypatch.setattr(board, "body_lines", body_lines)
 
 
 @pytest.fixture

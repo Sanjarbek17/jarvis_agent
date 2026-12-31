@@ -7,6 +7,7 @@ import logging
 import socket
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 
 import httpx
 import uvicorn
@@ -231,6 +232,7 @@ def test_antigravity_brain_exec_and_tools_attribution(tmp_path, monkeypatch):
 
     monkeypatch.setattr(board, "boards", lambda: {"Jarvis": "b"})
     monkeypatch.setattr(board, "add_ticket", fake_add_ticket)
+    monkeypatch.setattr(board, "all_tickets", AsyncMock(return_value=[]))
 
     async def call_tools():
         with origin.active(b.origin):

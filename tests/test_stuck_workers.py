@@ -119,6 +119,8 @@ def test_stalled_remote_worker_stops_and_recovers(monkeypatch, tmp_path):
         return True
 
     r._write = fake_write
+    monkeypatch.setattr(board, "update", AsyncMock())               # the live steps
+    monkeypatch.setattr(board, "append_log", AsyncMock())
     monkeypatch.setattr(runner.remote, "sync_to_remote", AsyncMock(return_value=({}, [])))
     monkeypatch.setattr(runner.remote, "prepare_remote_work", AsyncMock(return_value={"ok": True, "dirs": ["/srv/school"], "worktrees": []}))
     monkeypatch.setattr(runner.remote, "start_remote_worker", AsyncMock(return_value={"ok": True, "pid": 777, "offset": 0}))
