@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, reviewlog, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -2611,6 +2611,8 @@ class Runner:
             if counts.pop(card.ref, None) is not None:   # it finished: earlier restarts / retries don't count any more
                 path.write_text(json.dumps(counts))
         log.info("%s %s", card.ref, status)
+        if status == "Done":
+            reviewlog.record(card, result)       # the Code Reviewer's page keeps the full report (ticket 14a4ca39)
         if status == "Done" and autoreview.silent(card, result):
             log.info("%s: clean automatic review, Sanjar is told nothing", card.ref)
         else:
