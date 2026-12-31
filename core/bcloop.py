@@ -165,6 +165,8 @@ def _add_ticket(state: dict, title: str, body: str, after: str = "", by_sanjar: 
         argv += ["--after", after.strip().lower()]
     if host:
         argv += ["--host", host]
+    if by_sanjar:
+        argv += ["--by-sanjar"]
     ref = storyloop._run_board_cli(argv, stdin=body).splitlines()[-1].strip()
     if app_chat := os.environ.get("JARVIS_APP_CHAT", "").strip():
         from . import origin
