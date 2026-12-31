@@ -260,3 +260,20 @@ def test_guard_refuses_a_ticket_mixing_crash_video_analysis_with_building_the_sc
     assert employees.mixes_video_and_scene("Analyse the KIA K5 and Lacetti crash video") == ""
     assert employees.mixes_video_and_scene("3D crash scene of the K5 and Lacetti collision", "Build it from the checked report.") == ""
     assert "unchecked analysis" in " ".join(employees.get("artist-3d")["rules"])
+
+
+def test_crash_scene_ticket_needs_a_done_investigator_ticket_or_after(tmp_path):
+    from types import SimpleNamespace as NS
+    from core import employees
+    inv_open = NS(ref="aaaa1111", employee="investigator", jarvis="Working")
+    inv_done = NS(ref="bbbb2222", employee="investigator", jarvis="Done")
+    other = NS(ref="cccc3333", employee="programmer", jarvis="Done")
+    f = lambda tickets, after="", emp="artist-3d", title="Build the 3D scene of the crash video": \
+        employees.scene_needs_analysis("Visualization", title, "", emp, after, tickets)
+    assert "Investigator" in f([other])                      # no analysis at all: refused
+    assert "Investigator" in f([inv_open])                   # analysis still running: refused
+    assert f([inv_done]) == ""                               # a Done analysis on the project: fine
+    assert f([inv_open], after="aaaa1111") == ""             # waits on the analysis: fine
+    assert "Investigator" in f([inv_open], after="cccc3333")  # waits on some other ticket: refused
+    assert f([other], emp="programmer") == ""                # not a 3D Artist ticket
+    assert f([other], title="Fix the lighting in the lobby scene") == ""   # not about a crash video

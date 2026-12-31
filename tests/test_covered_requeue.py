@@ -76,3 +76,21 @@ def test_add_to_ticket_refusal_forwards_addition(monkeypatch, tmp_path):
     assert f"passed on to open ticket {cover}" in out and "isn't queued again" in out
     assert localboard.get(ref).jarvis == "Done"
     assert "rename the node file" in str(localboard.details(cover)["log"])
+
+
+def test_queue_ticket_and_add_task_refuse_crash_scene_without_analysis(monkeypatch, tmp_path):
+    s = _server(monkeypatch, tmp_path)
+    run = lambda name, **a: str(asyncio.run(s.call_tool(name, {"project": "Jarvis", **a})))
+    ref = localboard.add_ticket("Jarvis", "Build the 3D scene of the crash video", "Use the report.",
+                                queued=False, employee="artist-3d").ref
+    assert "no Investigator ticket" in run("queue_ticket", ticket=ref)
+    assert localboard.get(ref).jarvis != "Queued"
+    inv = localboard.add_ticket("Jarvis", "Analyse the crash video", "measure", queued=False, employee="investigator").ref
+    localboard.set_fields(ref, after=inv)
+    assert "Queued" in run("queue_ticket", ticket=ref)
+    # add_task: refused without `after`, filed with it
+    args = dict(task="Build the 3D scene of the crash video", request="Build the crash scene from the report.",
+                done_when="Scene renders.", employee="artist-3d", refile=True)
+    localboard.update(localboard.get(inv), jarvis="")
+    assert "no Investigator ticket" in run("add_task", **args)
+    assert "Added ticket" in run("add_task", after=inv, **args)
