@@ -54,5 +54,6 @@ Not needed after editing config/projects.json: Jarvis reloads that by itself.
   every action. See [docs/HANDS_OFF.md](docs/HANDS_OFF.md) (ticket 1f6f9959).
 - Test tools through `core.tools.make_server(...).call_tool(...)`; test Notion changes on
   throwaway cards that are never "Queued" (the live runner would pick them up), then archive them.
-- Hosting a service on a public `<name>.sanjarbek17.uz` link: follow `skills/public-domain/SKILL.md`; never give a
-  link before verifying it from outside (1.1.1.1 + 8.8.8.8 resolve, https 200). `host_service.py` health includes this.
+- Hosting a service or preview: `host_service.py start` gives a Tailscale URL (`http://<tailscale-ip>:<port>`) and creates
+  NO subdomain (Sanjar's rule, ticket 234983b5); `--public` (a `<name>.sanjarbek17.uz` link) only when he explicitly asked.
+  Follow `skills/public-domain/SKILL.md`; never give a link before opening it (`host_service.py` health checks it).

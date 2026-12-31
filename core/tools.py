@@ -1202,13 +1202,16 @@ def make_server(source: str) -> MCPServer:
         cwd: str = "",
         cmd: str = "",
         preview: bool = False,
+        public: bool = False,
     ) -> str:
         """Inspect, start, or stop continuously hosted or preview project services on remote servers.
         server: server name (e.g. "satira", "madaniyat", "andijon", "namangan") or "" (all servers for list).
         action: "list" (shows live URLs, ports, active & health status), "start", or "stop".
-        service: URL slug (<slug>.sanjarbek17.uz) when action is "start" or "stop"."""
+        service: short name of the service when action is "start" or "stop".
+        A started service gets the server's Tailscale address (http://<tailscale-ip>:<port>) and NO subdomain
+        (Sanjar's rule). Set public=True only when Sanjar explicitly asked for a <service>.sanjarbek17.uz link."""
         return await remote.manage_hosted_services(
-            server=server, action=action, slug=service, cwd=cwd, cmd=cmd, continuous=not preview
+            server=server, action=action, slug=service, cwd=cwd, cmd=cmd, continuous=not preview, public=public
         )
 
     @server.tool()

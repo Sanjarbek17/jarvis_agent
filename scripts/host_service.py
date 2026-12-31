@@ -3,12 +3,15 @@
 Uses:
   - Per-user systemd services (`~/.config/systemd/user/jarvis-host-<slug>.service`)
     running apps on dedicated localhost ports (8900-8999).
-  - Unprivileged per-user nginx (`127.0.0.1:8880`) routing `<slug>.sanjarbek17.uz`
-    -> `http://127.0.0.1:<port>` behind the server's Cloudflare tunnel without root or
-    modifying `/etc/cloudflared/config.yml` ssh ingress rules.
+  - Unprivileged per-user nginx. By default (Sanjar's rule, ticket 234983b5) a service is reached on
+    the server's Tailscale address: `http://<tailscale-ip>:<app port + 100>` -> `127.0.0.1:<app port>`;
+    no subdomain, no DNS record, not open to the public internet (nginx binds only the Tailscale IP).
+  - Only with `--public` (when Sanjar explicitly asks): also `127.0.0.1:8880` routing
+    `<slug>.sanjarbek17.uz` behind the server's Cloudflare tunnel, plus its DNS record.
+    A service that already has a subdomain keeps it.
 
 CLI usage (used by remote workers on the server):
-  .venv/bin/python scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" [--port 8901] [--health /health] [--preview] [--desc "..."]
+  .venv/bin/python scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" [--port 8901] [--health /health] [--preview] [--public] [--desc "..."]
   .venv/bin/python scripts/host_service.py stop <slug>
   .venv/bin/python scripts/host_service.py list
 """
@@ -43,6 +46,7 @@ REGISTRY = STATE / "hosted_services.json"
 PROXY_PORT = int(os.environ.get("JARVIS_PROXY_PORT", "8880"))
 PORT_MIN = 8900
 PORT_MAX = 8999
+TS_PORT_OFFSET = 100  # Tailscale-facing nginx port = app port + this (apps stay on 127.0.0.1)
 DOMAIN_SUFFIX = os.environ.get("JARVIS_HOSTED_DOMAIN", "sanjarbek17.uz")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 
@@ -56,6 +60,23 @@ def sanitize_slug(raw: str) -> str:
 
 def domain_for(slug: str) -> str:
     return f"{sanitize_slug(slug)}.{DOMAIN_SUFFIX}"
+
+
+def tailscale_ip() -> str:
+    """This server's Tailscale IPv4 (100.x); "" when Tailscale is down."""
+    for cmd in (["tailscale", "ip", "-4"], ["ip", "-4", "-o", "addr", "show", "dev", "tailscale0"]):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        m = re.search(r"\b(100\.\d+\.\d+\.\d+)\b", r.stdout) if r.returncode == 0 else None
+        if m:
+            return m.group(1)
+    return ""
+
+
+def tailscale_port(port: int) -> int:
+    return int(port) + TS_PORT_OFFSET
 
 
 def _read_registry() -> dict[str, dict]:
@@ -135,13 +156,11 @@ def ensure_proxy_config() -> None:
     PROXY_CONF.write_text(conf)
 
 
-def _write_vhost(slug: str, domain: str, port: int) -> Path:
-    ensure_proxy_config()
-    vhost = CONF_DIR / f"{slug}.conf"
-    vhost.write_text(
+def _server_block(listen: str, server_name: str, port: int) -> str:
+    return (
         "server {\n"
-        f"    listen 127.0.0.1:{PROXY_PORT};\n"
-        f"    server_name {domain};\n"
+        f"    listen {listen};\n"
+        f"    server_name {server_name};\n"
         "    location / {\n"
         f"        proxy_pass http://127.0.0.1:{port};\n"
         "        proxy_http_version 1.1;\n"
@@ -155,6 +174,18 @@ def _write_vhost(slug: str, domain: str, port: int) -> Path:
         "    }\n"
         "}\n"
     )
+
+
+def _write_vhost(slug: str, domain: str, port: int, ts_ip: str = "") -> Path:
+    """Tailscale listener (when ts_ip is known) + the public subdomain one (only if domain)."""
+    ensure_proxy_config()
+    vhost = CONF_DIR / f"{slug}.conf"
+    text = ""
+    if ts_ip:
+        text += _server_block(f"{ts_ip}:{tailscale_port(port)}", "_", port)
+    if domain:
+        text += _server_block(f"127.0.0.1:{PROXY_PORT}", domain, port)
+    vhost.write_text(text)
     return vhost
 
 
@@ -252,6 +283,15 @@ def check_public(domain: str, health_path: str, local_status: int, wait: float =
         time.sleep(2.0)
 
 
+def check_tailscale(url: str, health_path: str, local_status: int) -> dict:
+    """Does the Tailscale URL answer (through nginx) the way the app does locally?"""
+    ok, status, _ = _probe_url(url, health_path, timeout=6.0)
+    live = ok and (not local_status or status == local_status)
+    reason = "" if live else ("nothing answers on the Tailscale address" if not ok
+                              else f"Tailscale address answers {status} but the app answers {local_status}")
+    return {"live": live, "https_status": status, "reason": reason, "checked_at": time.time()}
+
+
 def _tunnel_id() -> str:
     """This server's tunnel id from its cloudflared config (the one serving *.<domain>)."""
     for conf in (Path("/etc/cloudflared/config.yml"), Path.home() / ".cloudflared" / "config.yml"):
@@ -299,13 +339,21 @@ def start_service(
     description: str = "",
     project: str = "",
     env: dict[str, str] | None = None,
+    public: bool = False,
 ) -> dict:
-    """Create/restart systemd user service + user nginx vhost for a project web/backend service."""
+    """Create/restart systemd user service + user nginx vhost for a project web/backend service.
+    Default: reachable on the Tailscale address only, no subdomain. `public=True` (Sanjar asked for it,
+    or the service already had one) also adds <slug>.sanjarbek17.uz with its DNS record."""
     if project and (why := outbox.project_stopped(project)):
         raise RuntimeError(f"{project} is stopped ({why}); resume it before starting services.")
     slug = sanitize_slug(slug)
     port = allocate_port(slug, port)
-    domain = domain_for(slug)
+    public = bool(public or _read_registry().get(slug, {}).get("domain"))
+    domain = domain_for(slug) if public else ""
+    ts_ip = tailscale_ip()
+    if not ts_ip and not public:
+        raise RuntimeError("Tailscale is not up on this server, so there is no Tailscale address to host on.")
+    url = f"http://{ts_ip}:{tailscale_port(port)}" if ts_ip else f"https://{domain}"
     unit_name = f"jarvis-host-{slug}.service"
     work_dir = Path(cwd).expanduser().resolve()
     if not work_dir.is_dir():
@@ -330,7 +378,7 @@ def start_service(
     restart_policy = "always" if continuous else "no"
     unit_body = (
         "[Unit]\n"
-        f"Description=Jarvis Hosted Service: {slug} ({domain})\n"
+        f"Description=Jarvis Hosted Service: {slug} ({domain or url})\n"
         "After=network-online.target\n\n"
         "[Service]\n"
         "Type=simple\n"
@@ -346,7 +394,7 @@ def start_service(
         "WantedBy=default.target\n"
     )
     (UNIT_DIR / unit_name).write_text(unit_body)
-    _write_vhost(slug, domain, port)
+    _write_vhost(slug, domain, port, ts_ip)
 
     _reload_proxy()
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, capture_output=True)
@@ -377,7 +425,9 @@ def start_service(
         "cmd": cmd,
         "port": port,
         "domain": domain,
-        "url": f"https://{domain}",
+        "tailscale_ip": ts_ip,
+        "tailscale_port": tailscale_port(port) if ts_ip else 0,
+        "url": url,
         "health_path": health_path,
         "continuous": continuous,
         "active": active,
@@ -385,13 +435,20 @@ def start_service(
         "http_status": status_code,
         "updated_at": time.time(),
     }
-    info["dns"] = ensure_dns(domain)
-    # "healthy" means the PUBLIC link opens, not just the local port (ticket 04e925ad).
-    info["public"] = check_public(domain, health_path, status_code, wait=45.0 if healthy else 0.0)
     info["local_healthy"] = healthy
-    info["healthy"] = bool(healthy and info["public"]["live"])
-    if healthy and not info["public"]["live"]:
-        info["problem"] = f"{domain} is NOT live: {info['public']['reason']}; DNS step: {info['dns'].get('error') or info['dns'].get('output', '')}"
+    if domain:
+        info["dns"] = ensure_dns(domain)
+        # "healthy" means the PUBLIC link opens, not just the local port (ticket 04e925ad).
+        info["public"] = check_public(domain, health_path, status_code, wait=45.0 if healthy else 0.0)
+        info["healthy"] = bool(healthy and info["public"]["live"])
+        if healthy and not info["public"]["live"]:
+            info["problem"] = f"{domain} is NOT live: {info['public']['reason']}; DNS step: {info['dns'].get('error') or info['dns'].get('output', '')}"
+    else:
+        # no subdomain: "healthy" = the Tailscale address answers like the app does
+        info["public"] = check_tailscale(url, health_path, status_code)
+        info["healthy"] = bool(healthy and info["public"]["live"])
+        if healthy and not info["public"]["live"]:
+            info["problem"] = f"{url} is NOT reachable: {info['public']['reason']}"
     reg = _read_registry()
     reg[slug] = info
     _write_registry(reg)
@@ -432,10 +489,12 @@ def _status_of(slug: str, info: dict) -> dict:
     )
     port = int(info.get("port") or 0)
     healthy, status_code = _probe_local(port, info.get("health_path") or "/health") if active and port else (False, 0)
-    public = (
-        check_public(info.get("domain") or domain_for(slug), info.get("health_path") or "/health", status_code)
-        if healthy else {"live": False, "reason": "service not running locally"}
-    )
+    if not healthy:
+        public = {"live": False, "reason": "service not running locally"}
+    elif info.get("domain"):
+        public = check_public(info["domain"], info.get("health_path") or "/health", status_code)
+    else:
+        public = check_tailscale(info.get("url") or "", info.get("health_path") or "/health", status_code)
     return {**info, "active": active, "local_healthy": healthy, "healthy": bool(healthy and public["live"]),
             "public": public, "http_status": status_code}
 
@@ -461,6 +520,7 @@ def main() -> int:
     p_start.add_argument("--port", type=int, default=None)
     p_start.add_argument("--health", default="/health")
     p_start.add_argument("--preview", action="store_true")
+    p_start.add_argument("--public", action="store_true", help="also create <slug>.sanjarbek17.uz (only when Sanjar asked)")
     p_start.add_argument("--project", default="")
     p_start.add_argument("--desc", default="")
 
@@ -481,6 +541,7 @@ def main() -> int:
             continuous=not args.preview,
             description=args.desc,
             project=args.project,
+            public=args.public,
         )
         print(json.dumps(res, indent=2))
         if res.get("problem"):
