@@ -32,5 +32,5 @@ read it first. README.md is the long overview, `docs/JARVIS_PLAN.md` the design.
 - Git: work on your own branch, merge into `dev` and push `dev`; never touch main unless the ticket explicitly allows it. Remove ticket worktrees and merged branches afterwards.
 - Never judge a worker by pid alone (`core/procid.py`).
 - Test tools via `core.tools.make_server(...).call_tool(...)`; test Notion changes on throwaway non-Queued cards, then archive them.
-- Public hosting at `<name>.sanjarbek17.uz`: follow `skills/public-domain/SKILL.md` and verify from outside before giving a link.
+- Hosting: Tailscale address by default, no new subdomain unless Sanjar explicitly asks (`--public`); see `skills/public-domain/SKILL.md`.
 - Ticket workers (including the Haydovchi darslari autopilot) run inside this system; commit messages cite the ticket id.
