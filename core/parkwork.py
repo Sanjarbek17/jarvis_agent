@@ -28,8 +28,10 @@ def park_unfinished(repo: Path, ref: str) -> str:
         return f"{repo} has uncommitted edits in the middle of a merge or rebase: left as they are"
     branch = f"ticket-{ref}-unfinished"
     orig = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    if _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
-        branch += "-2"
+    base, n = branch, 1
+    while _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
+        n += 1
+        branch = f"{base}-{n}"
     r = _git(repo, "checkout", "-b", branch)
     if r.returncode != 0:
         return f"{repo} has uncommitted edits that could not be parked: {r.stderr.strip()[:120]}"
@@ -37,9 +39,14 @@ def park_unfinished(repo: Path, ref: str) -> str:
     c = _git(repo, "-c", "user.name=Jarvis", "-c", "user.email=jarvis@localhost", "commit", "-q", "-m",
              f"Park unfinished work of stopped ticket {ref} (ticket {ref})")
     if c.returncode != 0:
-        _git(repo, "checkout", orig)          # same edits, still uncommitted, as before
+        _git(repo, "reset", "-q")             # unstage what `add -A` staged: the edits are as they were
+        _git(repo, "checkout", orig)
         _git(repo, "branch", "-D", branch)
         return f"{repo} has uncommitted edits that could not be parked: {c.stderr.strip()[:120]}"
     back = "dev" if _git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/dev").returncode == 0 else orig
-    _git(repo, "checkout", "-q", back)
+    sw = _git(repo, "checkout", "-q", back)
+    if sw.returncode != 0:                    # e.g. dev is checked out in another worktree
+        now = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or branch
+        return (f"unfinished edits of {repo} saved on branch {branch}, but the checkout could not go back on {back} "
+                f"and is on {now}: {sw.stderr.strip()[:120]}")
     return f"unfinished edits of {repo} saved on branch {branch}; checkout is back on {back}"

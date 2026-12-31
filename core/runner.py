@@ -50,12 +50,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
 
 
-def git_root(folder: Path) -> Path | None:
-    try:
-        r = _git(folder, "rev-parse", "--show-toplevel")
-    except Exception:
-        return None
-    return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+git_root = gitsync.git_root
 
 
 def can_parallel(project: str) -> bool:
@@ -488,9 +483,9 @@ FORGET_EVERY = 60
 _forgetting: dict[str, asyncio.Task] = {}     # ref -> the call under way, so a new start of the ticket waits for it
 
 
-def _owe_cleanup(host: str, ref: str, pid: int, stop: bool = False) -> None:
+def _owe_cleanup(host: str, ref: str, pid: int, stop: bool = False, park: bool = False) -> None:
     _save_owed({**_load_json(FORGET), f"{host}/{ref}": {"host": host, "ref": ref, "pid": pid, "stop": stop,
-                                                        "at": time.time()}})
+                                                        "park": park, "at": time.time()}})
 
 
 def _save_owed(data: dict) -> None:
@@ -514,7 +509,7 @@ async def _release_remote(host: str, ref: str, pid: int, stop: bool, park: bool 
     """Tell the node we're done with this worker (already noted with _owe_cleanup). Raises when it can't be reached:
     it stays owed then."""
     call = remote.stop_remote_worker if stop else remote.cleanup_remote_worker
-    res = await call(host, ref, remove_worktrees=True, pid=pid, **({"park": True} if park else {}))
+    res = await call(host, ref, remove_worktrees=True, pid=pid, park=park)
     if not res.get("ok"):
         raise RuntimeError(res.get("error") or f"{host} refused the cleanup")
     _settle_owed(host, ref, pid)
@@ -534,7 +529,8 @@ async def _pay_owed(in_use: Callable[[str, str], bool] = lambda host, ref: False
         if in_use(host, ref) or _load_json(FORGET).get(key) != owed:
             continue                                # (checked after the wait, right before the call)
         _forgetting[ref] = asyncio.create_task(
-            _release_remote(host, ref, int(owed.get("pid") or 0), bool(owed.get("stop"))))
+            _release_remote(host, ref, int(owed.get("pid") or 0), bool(owed.get("stop")),
+                            bool(owed.get("park"))))
         try:
             await _forgetting[ref]
             log.info("%s: %s dropped its worker entry", ref, host)
@@ -2576,7 +2572,8 @@ class Runner:
             if not cancelled:
                 if is_remote:                  # noted before we forget it, so no restart in between can lose it
                     release = {"pid": remote_handle.pid if remote_handle else 0,
-                               "stop": bool(remote_handle and remote_handle.returncode is None)}
+                               "stop": bool(remote_handle and remote_handle.returncode is None),
+                               "park": stopped is not None}
                     _owe_cleanup(host, card.ref, **release)
                 if last_handle:
                     self._ended[card.ref] = last_handle.pid      # _work forgets it when all is written
@@ -2584,7 +2581,7 @@ class Runner:
                     _set_worker(card.ref, None)
                 try:
                     if is_remote:
-                        clean = await _release_remote(host, card.ref, **release, park=stopped is not None)
+                        clean = await _release_remote(host, card.ref, **release)
                         kept = list(clean.get("kept") or [])
                         if remote_handle and remote_handle.remote_shots:
                             await remote.download_remote_shots(host, card.ref, remote_handle.remote_shots, shots)

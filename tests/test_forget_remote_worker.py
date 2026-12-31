@@ -45,10 +45,10 @@ def far(monkeypatch):
     far.calls = []
 
     def call(kind):
-        async def fake(host, ref, remove_worktrees=True, pid=0):
+        async def fake(host, ref, remove_worktrees=True, pid=0, park=False):
             if not far.up:
                 raise RuntimeError("unreachable")
-            far.calls.append((kind, host, ref, pid))
+            far.calls.append((kind, host, ref, pid) + (("park",) if park else ()))
             return {"ok": True, "kept": []}
         return fake
 
@@ -220,3 +220,14 @@ def test_node_agent_reloads_new_code_unless_it_would_hurt(node, sleeper, monkeyp
         assert seen["busy"]()
         seen["stop"]()
         assert restarts == [1]
+
+
+def test_a_park_request_survives_an_unreachable_node(far):
+    """The node was down when a stopped worker was released: the retry must still save its edits (ticket 6ddf2b28)."""
+    runner._owe_cleanup("far", "abc", 7, stop=True, park=True)
+    far.up = False
+    with pytest.raises(RuntimeError):
+        asyncio.run(runner._release_remote("far", "abc", 7, True, park=True))
+    far.up = True
+    asyncio.run(runner._pay_owed())
+    assert far.calls == [("stop", "far", "abc", 7, "park")]

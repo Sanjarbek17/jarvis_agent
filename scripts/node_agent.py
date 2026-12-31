@@ -576,11 +576,7 @@ def _git_cmd(repo: Path, *args: str, timeout: float = 120.0) -> subprocess.Compl
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
 
 
-def _git_root(folder: Path) -> Path | None:
-    if not folder.exists():
-        return None
-    r = _git_cmd(folder, "rev-parse", "--show-toplevel", timeout=15.0)
-    return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+_git_root = gitsync.git_root
 
 
 def _toolchain_env(extra: dict[str, str] | None = None) -> dict[str, str]:

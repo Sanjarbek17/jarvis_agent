@@ -131,7 +131,7 @@ def test_restart_while_a_finished_worker_is_wrapped_up_keeps_its_result(host, mo
             return {"ok": True, "known": True, "alive": False, "chunk": node[ref][offset:], "next_offset": len(node[ref]),
                     "file_size": len(node[ref])}
 
-        async def cleanup(h, ref, remove_worktrees=True, pid=0):
+        async def cleanup(h, ref, remove_worktrees=True, pid=0, park=False):
             node.pop(ref, None)
             return {"ok": True, "kept": []}
 

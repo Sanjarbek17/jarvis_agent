@@ -64,3 +64,21 @@ def test_node_cleanup_parks_only_when_asked(tmp_path, monkeypatch):
     out = na.worker_cleanup("abc12345", True, False, 0, park=True)          # a stopped one: edits saved
     assert any("ticket-abc12345-unfinished" in k for k in out["kept"])
     assert g(repo, "status", "--porcelain") == ""
+
+
+def test_third_park_for_the_same_ticket_gets_its_own_branch(tmp_path):
+    repo = make(tmp_path)
+    for i in range(3):
+        (repo / "a.py").write_text(f"v{i}\n")
+        parkwork.park_unfinished(repo, "abc12345")
+    assert {"ticket-abc12345-unfinished", "ticket-abc12345-unfinished-2", "ticket-abc12345-unfinished-3"} <= set(
+        g(repo, "branch", "--format=%(refname:short)").split())
+
+
+def test_dev_busy_in_another_worktree_is_reported_not_hidden(tmp_path):
+    repo = make(tmp_path)
+    g(repo, "checkout", "-q", "-b", "side")
+    g(repo, "worktree", "add", "-q", str(tmp_path / "wt"), "dev")        # dev is now taken elsewhere
+    (repo / "a.py").write_text("two\n")
+    note = parkwork.park_unfinished(repo, "abc12345")
+    assert "could not go back on dev" in note and "is on ticket-abc12345-unfinished" in note

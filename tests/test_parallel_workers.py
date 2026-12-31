@@ -7,7 +7,7 @@ import subprocess
 import sys
 from types import SimpleNamespace as NS
 
-from core import runner
+from core import logmask, runner
 from core.board import Ticket
 
 FAKE = """
@@ -51,7 +51,7 @@ def setup(monkeypatch, tmp_path, repo, modes):
     seen = {}
 
     async def exec_(*cmd, cwd=None, **kw):
-        ref = next(r for r in modes if f"Ticket {r} " in " ".join(map(str, cmd)))
+        ref = next(r for r in modes if f"Ticket {r} " in logmask.unwrap(cmd)[2])
         seen[ref] = {"cmd": list(cmd), "cwd": cwd}
         mode, wait = modes[ref]
         return await real_exec(sys.executable, str(script), mode, f"ticket-{ref}", str(wait), cwd=cwd,
@@ -94,7 +94,7 @@ def test_second_worker_gets_its_own_worktree_branch_and_session(monkeypatch, tmp
     wt = tmp_path / "proj-wt-bbbb2222"
     assert seen["aaaa1111"]["cwd"] == repo / "app"                     # the first: main checkout
     assert seen["bbbb2222"]["cwd"] == wt / "app"                        # the second: its own copy
-    prompt = " ".join(map(str, seen["bbbb2222"]["cmd"]))
+    prompt = logmask.unwrap(seen["bbbb2222"]["cmd"])[2]
     assert "branch\n`ticket-bbbb2222`" in prompt and str(wt) in prompt
     assert "--resume" not in seen["aaaa1111"]["cmd"] and "--conversation" not in seen["aaaa1111"]["cmd"]
     assert "--resume" not in seen["bbbb2222"]["cmd"] and "--conversation" not in seen["bbbb2222"]["cmd"]
