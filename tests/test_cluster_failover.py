@@ -360,6 +360,7 @@ def test_runner_ignores_foreign_host_workers(tmp_path, monkeypatch):
         monkeypatch.setattr(runner, "NODE_NAME", "mac")
         monkeypatch.setattr(runner, "_pid_alive", lambda pid: True)
         monkeypatch.setattr(runner, "_has_result", lambda p: False)
+        monkeypatch.setattr(runner, "_poll_for_recover", AsyncMock(return_value={"known": False}))
 
         fake_ticket = SimpleNamespace(ref="Jarvis:t1", project="Jarvis")
         monkeypatch.setattr(board, "with_jarvis", AsyncMock(return_value=[fake_ticket]))
@@ -378,6 +379,38 @@ def test_runner_ignores_foreign_host_workers(tmp_path, monkeypatch):
         assert len(writes) == 1
         assert writes[0][0] == "Jarvis:t1"
         assert writes[0][1]["jarvis"] == "Queued"
+
+    asyncio.run(_run())
+
+
+def test_runner_adopts_worker_when_its_node_is_unreachable(tmp_path, monkeypatch):
+    async def _run():
+        wf = tmp_path / "workers.json"
+        # Foreign PID looks alive locally (PID 1), but belongs to host="andijon", not "mac"
+        wf.write_text(json.dumps({"Jarvis:t1": {"pid": 1, "host": "andijon", "log": str(tmp_path / "w.log")}}))
+        monkeypatch.setattr(runner, "WORKERS", wf)
+        monkeypatch.setattr(runner, "NODE_NAME", "mac")
+        monkeypatch.setattr(runner, "_pid_alive", lambda pid: True)
+        monkeypatch.setattr(runner, "_has_result", lambda p: False)
+        monkeypatch.setattr(runner, "_poll_for_recover", AsyncMock(side_effect=OSError("HTTP 502")))
+
+        fake_ticket = SimpleNamespace(ref="Jarvis:t1", project="Jarvis")
+        monkeypatch.setattr(board, "with_jarvis", AsyncMock(return_value=[fake_ticket]))
+
+        r = runner.Runner(lambda m: None)
+        writes = []
+
+        async def fake_write(card, **kw):
+            writes.append((card.ref, kw))
+            return True
+
+        monkeypatch.setattr(r, "_write", fake_write)
+        adopted = []
+        monkeypatch.setattr(r, "_adopt", lambda t, w: adopted.append(t.ref))
+
+        await r._recover()
+        assert adopted == ["Jarvis:t1"]
+        assert writes == []          # unreachable is not gone: no re-queue, no second worker
 
     asyncio.run(_run())
 

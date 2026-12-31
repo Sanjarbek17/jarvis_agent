@@ -306,3 +306,33 @@ def test_mac_worker_strips_mcps_and_rotates_stale_session(tmp_path, monkeypatch)
     assert "--resume" not in cmds[0]
     assert "--resume" in cmds[1]       # immediate follow-up ("now close it") resumes
     assert "--resume" not in cmds[2]   # rotated once uses hit MAC_SESSION_MAX_USES=2
+
+
+def test_app_chat_brain_passes_its_origin_to_memory(monkeypatch):
+    """An app chat's brain reads memory for its own chat only and tags what it stores (ticket 3323a0a7)."""
+    ctx_kw, log_kw = {}, {}
+
+    async def fake_ctx(text, seen_ids=None, origin=""):
+        ctx_kw["origin"] = origin
+        return ""
+
+    async def fake_log(channel, said, reply, source=""):
+        log_kw["source"] = source
+
+    async def fake_ask(self, text, on_step=None, by_sanjar=None):
+        yield "answer"
+
+    monkeypatch.setattr(brain_mod.memory, "context_for", fake_ctx)
+    monkeypatch.setattr(brain_mod.memory, "log_exchange", fake_log)
+    monkeypatch.setattr(brain_mod.Brain, "_ask", fake_ask)
+
+    async def _run():
+        b = brain_mod.Brain("chat")
+        b.origin = "app:x"
+        assert await b.reply("is it done?") == "answer"
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    asyncio.run(_run())
+    assert ctx_kw == {"origin": "app:x"}
+    assert log_kw == {"source": "app:x"}

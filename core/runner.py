@@ -1350,8 +1350,14 @@ class Runner:
             if (_pid_alive(int(w.get("pid", 0))) and not procid.reused(w)) or _has_result(Path(w.get("log", ""))):
                 adopted = True
         elif w and w_host in (*_remote_hosts(), "mac"):   # any primary follows its workers on the other nodes
-            with contextlib.suppress(Exception):
+            try:
                 st = await _poll_for_recover(w_host, t.ref)
+            except Exception as e:
+                # Unreachable is not gone (ticket b3cb4d6b): its worker probably still runs, so follow it.
+                # _follow_remote keeps retrying and its stall rule re-queues the ticket if the node never returns.
+                log.warning("%s: node %s did not answer at recovery (%s); adopting its worker anyway", t.ref, w_host, e)
+                adopted = True
+            else:
                 has_remote_tail = int(st.get("file_size") or 0) > int(w.get("remote_offset") or 0)
                 if st.get("known") and (st.get("alive") or has_remote_tail or _has_result(Path(w.get("log", "")))):
                     w = {**w, "remote_mtime": float(st.get("log_mtime") or 0.0)}
@@ -2535,6 +2541,7 @@ class Runner:
             if self.in_main.get(card.project) == card.ref:
                 self.in_main.pop(card.project, None)
             stopped = self.stop_reasons.pop(card.ref, None)
+            requeued = False
             quiet_stop = card.ref in self.quiet_stops
             was_paused = card.ref in self.paused_refs
             self.paused_refs.discard(card.ref)
@@ -2578,10 +2585,24 @@ class Runner:
                 if counts.pop(card.ref, None) is not None:
                     with contextlib.suppress(OSError):
                         STALL_RECOVERIES.write_text(json.dumps(counts))
-                with contextlib.suppress(Exception):
-                    await board.unqueue(card, f"stopped: {stopped}")
+                try:
+                    # Queue pressed while the cleanup above was still running: the app allowed it (the worker had
+                    # left the running list), and unqueueing now would erase it (ticket ddbe72aa)
+                    live = await board.find(card.ref)
+                    if live and (live.jarvis or "").lower() == "queued":
+                        requeued = True
+                    else:
+                        await board.unqueue(card, f"stopped: {stopped}")
+                except Exception:
+                    pass          # the board may still read Queued: the "just finished" mark keeps holding it
+                else:
+                    # it is off the queue for real, so queueing it again is Sanjar's choice: start at once, not
+                    # after the 120 s "just finished" guard (ticket 49e69825)
+                    self.finished.pop(card.ref, None)
         if stopped is not None:
-            log.info("%s stopped: %s", card.ref, stopped)
+            log.info("%s stopped: %s%s", card.ref, stopped, " (queued again meanwhile: kept)" if requeued else "")
+            if requeued:
+                return                    # Sanjar's own Queue press stands; it starts at once (finished mark cleared)
             if quiet_stop:      # the tool result already tells the brain, and its reply is Sanjar's one answer
                 return
             if was_paused:

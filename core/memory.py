@@ -492,8 +492,26 @@ async def recall_text(query: str, min_score: float = 0.60) -> str:
 def _own_chat(it: dict, origin: str) -> bool:
     """An exchange belongs to one conversation (its `source`: "app:<chat id>"). A brain bound to one app chat
     (origin) must not be handed another chat's exchanges as "earlier notes": "is it done?" would then be
-    answered about work from there (ticket 33f95b67). Facts, calls and untagged old items have no owner."""
-    return not origin or it.get("kind") != "chat" or it.get("source", "") in ("", origin)
+    answered about work from there (ticket 33f95b67). Chat exchanges stored before they were tagged
+    (source "") can't be told apart, so they are left out too. Facts and calls have no owner themselves;
+    what they carry from another chat is the thread they are linked into: see _scope_chain."""
+    return not origin or it.get("kind") != "chat" or it.get("source", "") == origin
+
+
+def _scope_chain(label: str, chain: list[dict], origin: str) -> tuple[str, list[dict]]:
+    """A thread holding another chat's exchanges is that chat's work. Judged on the whole thread, not on
+    the trimmed chain (the foreign exchange may have been trimmed out). Then only this chat's own
+    exchanges and the facts (lasting, for every chat) are given, without the thread's label; calls and
+    the other chat's exchanges are dropped (ticket 4c0f484b, 1dbfab0a)."""
+    if not chain:
+        return label, chain
+    t = chain[0].get("thread") or chain[0]["id"]
+    if all(_own_chat(it, origin) for it in _load() if (it.get("thread") or it["id"]) == t):
+        return label, chain
+    return "", [it for it in chain if it.get("kind") != "call" and _own_chat(it, origin)]
+
+
+_OVERFETCH = 6     # an app chat drops other chats' hits after the search, so fetch more to still fill k
 
 
 async def context_for(
@@ -507,14 +525,15 @@ async def context_for(
     origin: the app chat ("app:<id>") this is for; other chats' exchanges are left out."""
     if _should_skip_auto_context(text):
         return ""
-    hits = _strong(await search(text, k * 6 if origin else k), min_score)
+    hits = _strong(await search(text, k * _OVERFETCH if origin else k), min_score)
     hits = [h for h in hits if _own_chat(h[1], origin)][:k]
     if not hits:
         return ""
     raw_threads = threads_for(hits, max_threads=1, max_related=1, max_items=6)
     filtered: list[tuple[str, list[dict]]] = []
     for label, chain in raw_threads:
-        fresh = [it for it in chain if _own_chat(it, origin) and (seen_ids is None or it["id"] not in seen_ids)]
+        label, chain = _scope_chain(label, chain, origin)
+        fresh = [it for it in chain if seen_ids is None or it["id"] not in seen_ids]
         if fresh:
             filtered.append((label, fresh))
     formatted = format_threads(filtered, per_item=280, total=1600)
