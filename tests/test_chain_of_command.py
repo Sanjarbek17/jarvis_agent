@@ -71,7 +71,7 @@ def test_work_outside_an_employees_part_reaches_the_lead_and_is_filed(monkeypatc
     add = AsyncMock(return_value=NS(ref="new1"))
     monkeypatch.setattr(runner.board, "add_ticket", add)
     made = asyncio.run(r._file_handoffs(CARD, items))
-    assert len(made) == 1 and add.call_args.kwargs["queued"] is True and "employee" not in add.call_args.kwargs
+    assert len(made) == 1 and add.call_args.kwargs["queued"] is True and add.call_args.kwargs["employee"] == "builder"
 
 
 def test_profile_rules_and_prompt_say_who_the_owner_is(monkeypatch):
@@ -190,3 +190,25 @@ def test_a_short_item_is_not_swallowed_by_a_long_title():
     # a long item that merely contains a short title's words is new work (the old min() divisor matched it)
     assert not employees.repeats("Rewrite the spark crash movements exporter with caching and new pagination", ["Spark crash movements"])
     assert employees.repeats("Retest spark crash movements", ["Tester: retest spark crash movements after merge"])
+
+
+def test_a_researchers_code_handoff_goes_to_the_builder_not_back_to_the_researcher(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    card = NS(project="Jarvis", ref="abc", title="Do a thing", url="u", employee="researcher")
+    asyncio.run(r._file_handoffs(card, ["Fix the code in core/x.py"]))
+    assert add.call_args.kwargs["employee"] == "builder"
+    assert employees.pick("Research it", "research options", exclude="researcher") != "researcher"
+
+
+def test_a_handoff_naming_another_project_goes_to_its_board(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    monkeypatch.setattr(runner.board, "boards", lambda: {"Jarvis": "local", "Haydovchi darslari": "x"})
+    card = NS(project="Haydovchi darslari", ref="abc", title="Do a thing", url="u", employee="builder")
+    asyncio.run(r._file_handoffs(card, ["In the Jarvis project, fix the retry in core/x.py"]))
+    assert add.call_args.args[0] == "Jarvis"
