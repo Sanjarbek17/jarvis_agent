@@ -137,7 +137,7 @@ def test_relay_answers_where_he_asked(tmp_path, monkeypatch):
     async def reply(t):
         return "Done: the runner fix is merged."
 
-    relay = _relay(chat=NS(reply=reply), tg=None, OWNER_ID=1, is_silent=is_silent, appserver=appserver,
+    relay = _relay(chat=NS(final_reply=reply), tg=None, OWNER_ID=1, is_silent=is_silent, appserver=appserver,
                    tgfmt=NS(send=send, md=lambda t: t), app_push=lambda t, c="", ph=(): app.append((t, c, len(ph))),
                    send_photos=send_photos, log=logging.getLogger(), Path=Path)
     asyncio.run(relay("Ticket j-1 is done.", app_chat=chat["id"]))

@@ -365,7 +365,7 @@ async def daily_at(hhmm, job):
 
 
 async def daily_summary_text():
-    reply = await chat.reply("[DAILY SUMMARY] Write Sanjar a short summary of today for Telegram: use "
+    reply = await chat.final_reply("[DAILY SUMMARY] Write Sanjar a short summary of today for Telegram: use "
                              "get_status for all projects; what got done, what's still running, and "
                              "anything that needs him. A few lines.")
     if reply.strip():
@@ -747,7 +747,7 @@ async def relay(report: str, photos: list[Path] = (), label: str = "", must: boo
         app_chat = ""                          # that chat is gone: Telegram as before
     fallback = report.splitlines()[0][:200] + "\n" + "\n".join(report.splitlines()[1:3])[:300]
     try:
-        reply = (await chat.reply(prompt or (REPORT_PROMPT.format(report=report[:4000]) + (MUST_TELL if must else "")))).strip()
+        reply = (await chat.final_reply(prompt or (REPORT_PROMPT.format(report=report[:4000]) + (MUST_TELL if must else "")))).strip()
     except Exception:
         log.exception("relaying a worker report failed")
         reply = fallback if must else ""
@@ -1491,7 +1491,7 @@ async def main():
                   asyncio.create_task(daily_at((3, 0), coremem.consolidate)),   # nightly core-memory pass
                   asyncio.create_task(google.serve_callback()),      # Google sign-ins done on this Mac
                   asyncio.create_task(selfcheck.run_forever(
-                      runner, lambda: not runner_task["t"].done(), restart_runner, chat.reply,
+                      runner, lambda: not runner_task["t"].done(), restart_runner, chat.final_reply,
                       lambda text: tgfmt.send(tg, OWNER_ID, "🔎 " + tgfmt.md(text), silent=True)))]
     if IS_MAC and tools.hooks.guard is not None:
         background.append(asyncio.create_task(tools.hooks.guard.run_forever()))

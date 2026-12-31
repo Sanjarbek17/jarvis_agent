@@ -307,6 +307,13 @@ _SILENT = {"", "no_reply", "no reply", "noreply", "nothing", "none", "silence", 
            "no response", "empty", "skip", "-", "..."}
 
 
+class ToolBreak(str):
+    """The "\n" a brain turn yields when it calls a tool: text before it is a working note, not the answer."""
+
+
+TOOL_BREAK = ToolBreak("\n")
+
+
 def is_silent(text: str) -> bool:
     """True if a brain reply means "say nothing": empty, the NO_REPLY sentinel, or a placeholder
     like "(no reply)" / "[nothing]" the model sometimes writes instead. Never post or forward those."""
@@ -793,7 +800,7 @@ class Brain:
                                     got_output = True
                                     if act := _action_text(step):
                                         self.turn_actions.append(act)
-                                    yield "\n"
+                                    yield TOOL_BREAK
                                     if on_step:
                                         txt = _step_text(step)
                                         if txt:
@@ -843,7 +850,7 @@ class Brain:
                             if tools:
                                 got_output = True
                                 self.turn_actions.extend(a for b in tools if (a := _action_text(b)))
-                                yield "\n"
+                                yield TOOL_BREAK
                                 if on_step:
                                     for b in tools:
                                         txt = _step_text(b)
@@ -917,6 +924,15 @@ class Brain:
 
     async def reply(self, text: str, on_step: Callable[[str], None] | None = None) -> str:
         return "".join([chunk async for chunk in self.ask(text, on_step=on_step)]).strip()
+
+    async def final_reply(self, text: str, on_step: Callable[[str], None] | None = None) -> str:
+        """For turns nobody asked a question in (worker/runner reports, summaries, the self-check): only the text
+        after the last tool call is the answer. What the brain wrote between tool calls is its working notes and
+        never goes out; a final NO_REPLY after them therefore stays silent (ticket 9d6d3c0b)."""
+        last = ""
+        async for chunk in self.ask(text, on_step=on_step):
+            last = "" if isinstance(chunk, ToolBreak) else last + chunk
+        return last.strip()
 
     async def clear(self):
         """Forget the conversation so far: stop the process and drop the resume session, so the
