@@ -45,6 +45,17 @@ def sign_in(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_claude_search(monkeypatch):
+    """websearch's `claude -p` fallback would use the shared Claude login: blocked unless a test stubs it (ticket b971ba26)."""
+    from core import websearch
+
+    async def blocked(*a, **k):
+        pytest.fail("test started a real `claude` web search: stub websearch._claude_search")  # not an Exception: search() would swallow it
+
+    monkeypatch.setattr(websearch, "_claude_search", blocked)
+
+
+@pytest.fixture(autouse=True)
 def isolated_runner_state(tmp_path, monkeypatch):
     """Tests never see Jarvis's real state files (a real requeue list made the runner call Notion)."""
     monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")

@@ -68,6 +68,8 @@ def test_search_uses_ssh_host_first(monkeypatch):
     async def fake(url, params=None):
         seen["url"], seen["params"] = url, params
         return 200, page
+    async def no_claude(*a, **k): return []
+    monkeypatch.setattr(websearch, "_claude_search", no_claude)  # no real claude on the shared login (ticket b971ba26)
     monkeypatch.setattr(websearch, "_via_host", fake)
     monkeypatch.delenv("BRAVE_API_KEY", raising=False)
     out = asyncio.run(websearch.search("open source image to video model"))
