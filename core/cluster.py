@@ -317,7 +317,11 @@ def other_peers(node: str | None = None) -> list[tuple[str, str]]:
     higher-priority node knows who holds Jarvis and has fresh state to take back."""
     me = (node or NODE_NAME).lower()
     urls = node_urls()
-    return [(n, urls[n]) for n in tier_order() if n != me and n in urls]
+    order = tier_order()
+    # servers left out of the failover order (config/failover.json "skip") still get heartbeats and syncs
+    skipped = [n for n, v in config.NODES.items()
+               if v.get("enabled", True) and n != "mac" and n not in order]
+    return [(n, urls[n]) for n in (*order, *skipped) if n != me and n in urls]
 
 
 def auth_headers() -> dict[str, str]:

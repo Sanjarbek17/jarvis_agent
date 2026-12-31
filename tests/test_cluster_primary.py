@@ -588,3 +588,17 @@ def test_mac_that_was_offline_does_not_take_over_when_back(tmp_path, monkeypatch
 
     with pytest.raises(asyncio.TimeoutError):
         asyncio.run(run())
+
+
+def test_other_peers_include_servers_skipped_from_failover(monkeypatch):
+    monkeypatch.delenv("JARVIS_PRIMARY", raising=False)
+    monkeypatch.delenv("JARVIS_CLUSTER_NODES", raising=False)
+    from core import config
+    monkeypatch.setattr(config, "reload_nodes", lambda: None)
+    monkeypatch.setattr(config, "NODES", {"namangan": {}, "andijon": {}, "madaniyat": {}, "off": {"enabled": False}})
+    monkeypatch.setattr(cluster, "_failover_rules", lambda: (("madaniyat",), ""))
+    monkeypatch.setattr(cluster, "node_urls", lambda: {**URLS, "madaniyat": "http://mad.test"})
+    assert "madaniyat" not in cluster.tier_order()
+    assert "madaniyat" in [n for n, _ in cluster.other_peers("namangan")]
+    assert "madaniyat" not in [n for n, _ in cluster.lower_peers("namangan")]
+    assert "off" not in [n for n, _ in cluster.other_peers("namangan")]
