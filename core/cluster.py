@@ -70,6 +70,11 @@ def _failover_rules() -> tuple[tuple[str, ...], str]:
         return (), ""
 
 
+def _enabled_servers() -> dict[str, dict]:
+    """Enabled non-Mac servers in config.NODES (call config.reload_nodes() first); the one place that decides it."""
+    return {k: v for k, v in config.NODES.items() if v.get("enabled", True) and k != "mac"}
+
+
 def _configured_servers(skip: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Server list: JARVIS_CLUSTER_NODES as written, else nodes.json without the `skip` names, else the default."""
     if raw := os.environ.get("JARVIS_CLUSTER_NODES", "").strip():
@@ -78,7 +83,7 @@ def _configured_servers(skip: tuple[str, ...] = ()) -> tuple[str, ...]:
             return items
     config.reload_nodes()
     if config.NODES:
-        enabled = tuple(k for k, v in config.NODES.items() if v.get("enabled", True) and v.get("failover", True) and k != "mac" and k not in skip)
+        enabled = tuple(k for k, v in _enabled_servers().items() if v.get("failover", True) and k not in skip)
         if enabled:
             return enabled
     return ("namangan", "andijon")
@@ -325,8 +330,10 @@ def other_peers(node: str | None = None) -> list[tuple[str, str]]:
     urls = node_urls()
     order = tier_order()
     # servers left out of the failover order (config/failover.json "skip") still get heartbeats and syncs
-    skipped = [n for n, v in config.NODES.items()
-               if v.get("enabled", True) and n != "mac" and n not in order]
+    # (only those: nodes that JARVIS_CLUSTER_NODES merely left out stay out)
+    config.reload_nodes()
+    skip = _failover_rules()[0]
+    skipped = [n for n, v in _enabled_servers().items() if (n in skip or not v.get("failover", True)) and n not in order]
     return [(n, urls[n]) for n in (*order, *skipped) if n != me and n in urls]
 
 
