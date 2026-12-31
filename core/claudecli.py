@@ -17,6 +17,7 @@ from . import accounts
 log = logging.getLogger("jarvis.claudecli")
 
 UPDATE_EVERY = 6 * 3600        # how often a node asks the CLI for a newer release
+UPDATE_TIMEOUT = 3600           # the 300 MB download takes 15+ minutes on a slow node (milliy ~0.4 MB/s); a shorter cut-off never finished
 STAMP = Path.home() / ".claude" / "jarvis_update_stamp"   # per machine: var/state is synced between nodes
 _lock = threading.Lock()
 
@@ -41,27 +42,36 @@ def version() -> str:
 def update(force: bool = False) -> dict:
     """Run `claude update` (installs the newest release; running workers keep the old binary until they end).
     At most once per UPDATE_EVERY unless forced. Returns {"before", "after", "ran", "output"}."""
-    with _lock:
-        before = version()
-        try:
-            fresh = time.time() - float(STAMP.read_text().strip()) < UPDATE_EVERY
-        except (OSError, ValueError):
-            fresh = False
-        binary = accounts.claude_cli()
-        if not binary or (fresh and not force):
-            return {"before": before, "after": before, "ran": False, "output": ""}
-        try:
-            out = subprocess.run([binary, "update"], capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL).stdout[-500:]
-        except (OSError, subprocess.SubprocessError) as e:
-            out = f"update failed: {e}"
-            log.warning("claude update failed: %s", e)
-        else:
-            STAMP.parent.mkdir(parents=True, exist_ok=True)
-            STAMP.write_text(str(time.time()))
-        after = version()
-        if after != before:
-            log.info("claude CLI updated %s -> %s", before, after)
-        return {"before": before, "after": after, "ran": True, "output": out}
+    if not _lock.acquire(blocking=False):      # one update at a time per machine; callers must not stack downloads
+        v = version()
+        return {"before": v, "after": v, "ran": False, "running": True, "output": "an update is already running"}
+    try:
+        return _update_locked(force)
+    finally:
+        _lock.release()
+
+
+def _update_locked(force: bool) -> dict:
+    before = version()
+    try:
+        fresh = time.time() - float(STAMP.read_text().strip()) < UPDATE_EVERY
+    except (OSError, ValueError):
+        fresh = False
+    binary = accounts.claude_cli()
+    if not binary or (fresh and not force):
+        return {"before": before, "after": before, "ran": False, "output": ""}
+    try:
+        out = subprocess.run([binary, "update"], capture_output=True, text=True, timeout=UPDATE_TIMEOUT, stdin=subprocess.DEVNULL).stdout[-500:]
+    except (OSError, subprocess.SubprocessError) as e:
+        out = f"update failed: {e}"
+        log.warning("claude update failed: %s", e)
+    else:
+        STAMP.parent.mkdir(parents=True, exist_ok=True)
+        STAMP.write_text(str(time.time()))
+    after = version()
+    if after != before:
+        log.info("claude CLI updated %s -> %s", before, after)
+    return {"before": before, "after": after, "ran": True, "output": out}
 
 
 def keep_current(interval: int = UPDATE_EVERY) -> threading.Thread:

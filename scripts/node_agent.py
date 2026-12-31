@@ -30,6 +30,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -1410,8 +1411,9 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         """Update this node's Claude CLI now (forced) and say what happened (ticket 00b07e81)."""
         if not _auth_ok(request):
             return _unauthorized()
-        res = await asyncio.to_thread(claudecli.update, True)
-        return JSONResponse({"ok": True, "node": runtime.node_name, **res})
+        # a slow node needs a quarter of an hour: start it and answer, /health shows the version when done
+        threading.Thread(target=claudecli.update, args=(True,), name="claude-update-now", daemon=True).start()
+        return JSONResponse({"ok": True, "node": runtime.node_name, "started": True, "before": claudecli.version()})
 
     async def workers_prepare(request: Request) -> JSONResponse:
         if not _auth_ok(request):
