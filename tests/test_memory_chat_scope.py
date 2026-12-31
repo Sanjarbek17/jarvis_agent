@@ -1,0 +1,41 @@
+"""An app chat must not get another chat's exchanges as memory (ticket 33f95b67)."""
+import asyncio
+
+from core import memory
+
+A, B = "app:926922a06244", "app:452398a2f51d"
+ITEMS = [
+    {"id": "a1", "ts": 1.0, "kind": "chat", "source": A, "thread": "ta", "text": "Sanjar: the Kia comes from its own lane\nJarvis: fix queued"},
+    {"id": "b1", "ts": 2.0, "kind": "chat", "source": B, "thread": "tb", "text": "Sanjar: build the crash-video analysis skill\nJarvis: the skill is built"},
+    {"id": "f1", "ts": 3.0, "kind": "fact", "source": "brain", "thread": "tb", "text": "Fact: the skill lives in skills/crash"},
+]
+
+
+def _setup(monkeypatch):
+    async def fake_search(q, k=4):          # "is it done?" matches the other chat's exchange best
+        return [(0.95, ITEMS[1]), (0.9, ITEMS[0]), (0.85, ITEMS[2])][:k]
+    monkeypatch.setattr(memory, "search", fake_search)
+    monkeypatch.setattr(memory, "_load", lambda: ITEMS)
+    monkeypatch.setattr(memory, "_threads", lambda: {"ta": {"label": "A", "related": []}, "tb": {"label": "B", "related": []}})
+
+
+def test_is_it_done_gets_own_chat_not_the_other(monkeypatch):
+    _setup(monkeypatch)
+    ctx_a = asyncio.run(memory.context_for("is it done?", origin=A))
+    assert "Kia" in ctx_a and "crash-video analysis skill" not in ctx_a
+    ctx_b = asyncio.run(memory.context_for("is it done?", origin=B))
+    assert "crash-video analysis skill" in ctx_b and "Kia" not in ctx_b
+
+
+def test_no_origin_sees_everything(monkeypatch):
+    _setup(monkeypatch)
+    assert "skill is built" in asyncio.run(memory.context_for("is it done?"))
+
+
+def test_log_exchange_tags_source(monkeypatch):
+    got = {}
+    async def fake_add(text, kind, source="", thread="", said=""):
+        got.update(kind=kind, source=source)
+    monkeypatch.setattr(memory, "add", fake_add)
+    asyncio.run(memory.log_exchange("chat", "hi", "yo", source=A))
+    assert got == {"kind": "chat", "source": A}
