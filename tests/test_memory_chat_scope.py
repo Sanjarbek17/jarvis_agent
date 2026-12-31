@@ -50,3 +50,17 @@ def test_untagged_old_chat_items_left_out_of_app_chat(monkeypatch):
     monkeypatch.setattr(memory, "_threads", lambda: {"to": {"label": "O", "related": []}})
     assert asyncio.run(memory.context_for("is it done?", origin=A)) == ""
     assert "old work" in asyncio.run(memory.context_for("is it done?"))
+
+
+def test_linked_fact_and_call_from_other_chat_thread(monkeypatch):
+    items = ITEMS + [{"id": "c1", "ts": 4.0, "kind": "call", "source": "call.txt", "thread": "tb", "text": "(call x) the crash skill is ready"}]
+    async def fake_search(q, k=4):
+        return [(0.95, items[3]), (0.9, items[2])][:k]       # call and fact of B's thread match
+    monkeypatch.setattr(memory, "search", fake_search)
+    monkeypatch.setattr(memory, "_load", lambda: items)
+    monkeypatch.setattr(memory, "_threads", lambda: {"ta": {"label": "A", "related": []}, "tb": {"label": "Crash work", "related": []}})
+    ctx = asyncio.run(memory.context_for("is it done?", origin=A))
+    assert "skills/crash" in ctx                              # lasting fact stays
+    assert "Crash work" not in ctx and "skill is ready" not in ctx and "skill is built" not in ctx
+    full = asyncio.run(memory.context_for("is it done?"))      # no origin: unchanged
+    assert "Crash work" in full and "skill is ready" in full

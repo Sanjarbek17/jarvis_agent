@@ -493,9 +493,18 @@ def _own_chat(it: dict, origin: str) -> bool:
     """An exchange belongs to one conversation (its `source`: "app:<chat id>"). A brain bound to one app chat
     (origin) must not be handed another chat's exchanges as "earlier notes": "is it done?" would then be
     answered about work from there (ticket 33f95b67). Chat exchanges stored before they were tagged
-    (source "") can't be told apart, so they are left out too. Known gap: facts and calls have no owner
-    and still come in when linked into a thread."""
+    (source "") can't be told apart, so they are left out too. Facts and calls have no owner themselves;
+    what they carry from another chat is the thread they are linked into: see _scope_chain."""
     return not origin or it.get("kind") != "chat" or it.get("source", "") == origin
+
+
+def _scope_chain(label: str, chain: list[dict], origin: str) -> tuple[str, list[dict]]:
+    """A thread holding another chat's exchanges is that chat's work. A fact (lasting, for every chat)
+    linked into it is still given, alone and without the thread's label; a call is dropped, as it is
+    only there as part of that thread (ticket 4c0f484b)."""
+    if all(_own_chat(it, origin) for it in chain):
+        return label, chain
+    return "", [it for it in chain if it.get("kind") == "fact"]
 
 
 _OVERFETCH = 6     # an app chat drops other chats' hits after the search, so fetch more to still fill k
@@ -519,6 +528,7 @@ async def context_for(
     raw_threads = threads_for(hits, max_threads=1, max_related=1, max_items=6)
     filtered: list[tuple[str, list[dict]]] = []
     for label, chain in raw_threads:
+        label, chain = _scope_chain(label, chain, origin) if origin else (label, chain)
         fresh = [it for it in chain if _own_chat(it, origin) and (seen_ids is None or it["id"] not in seen_ids)]
         if fresh:
             filtered.append((label, fresh))
