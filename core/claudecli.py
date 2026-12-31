@@ -23,6 +23,8 @@ log = logging.getLogger("jarvis.claudecli")
 UPDATE_EVERY = 6 * 3600        # how often a node asks the CLI for a newer release
 UPDATE_TIMEOUT = 3600           # `claude update` itself gives up a download after about 10 minutes
 SLOW_DOWNLOAD_LIMIT = 4 * 3600 # our own resumable download: 300 MB took 70 minutes on milliy (50-200 KB/s)
+# curl exit codes another try can fix: DNS, connect, cut or stalled transfer, TLS handshake, HTTP/2 stream errors
+CURL_RETRY = {5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92}
 RELEASES = "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases"
 VERSIONS = Path.home() / ".local/share/claude/versions"   # where the native installer keeps its binaries
 LINK = Path.home() / ".local/bin/claude"
@@ -113,14 +115,17 @@ def _install_slowly() -> str:
     for old in PARTS.glob("*.part"):
         if old != part:
             old.unlink()
-    end = time.time() + SLOW_DOWNLOAD_LIMIT
+    end, error = time.time() + SLOW_DOWNLOAD_LIMIT, ""
     while (size := part.stat().st_size if part.exists() else 0) < want["size"]:
         if time.time() > end:
-            raise ValueError(f"download at {size} of {want['size']} bytes, continues next time")
-        rc = subprocess.run(["curl", "-fsS", "-C", "-", "--speed-limit", "1000", "--speed-time", "60", "-m", "1800",
-                             "-o", str(part), f"{RELEASES}/{new}/linux-x64/claude"],
-                            capture_output=True, stdin=subprocess.DEVNULL).returncode
-        if rc:
+            raise ValueError(f"download at {size} of {want['size']} bytes, continues next time {error}".strip())
+        run = subprocess.run(["curl", "-fsS", "-C", "-", "--speed-limit", "1000", "--speed-time", "60", "-m", "1800",
+                              "-o", str(part), f"{RELEASES}/{new}/linux-x64/claude"],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if run.returncode:
+            error = f"(curl exit {run.returncode}: {(run.stderr or '').strip()[-300:]})"
+            if run.returncode not in CURL_RETRY:      # HTTP 404/403, disk full...: the same again for hours
+                raise ValueError(f"download stopped at {size} of {want['size']} bytes {error}")
             time.sleep(10)
     with part.open("rb") as f:
         got = hashlib.file_digest(f, "sha256").hexdigest()

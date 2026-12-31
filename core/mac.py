@@ -17,6 +17,7 @@ from typing import Awaitable, Callable
 
 from .config import AGY_CLI, AGY_WORKER_MODEL, HERE, INBOX, JARVIS_ENGINE, LOGS, MAC_NEVER_DO, SHOTS, STATE
 from . import accounts, hands, hookset, logmask, usagewatch
+from .brain import BRAIN_MODEL
 from .runner import NEEDS_ME, progress_text
 
 log = logging.getLogger("jarvis.mac")
@@ -150,7 +151,8 @@ class MacWorker:
                     if session := self._session("antigravity"):
                         cmd += ["--conversation", session]
                 else:
-                    cmd = ["claude", "-p", _prompt(task, words, shots), "--settings", hookset.SETTINGS,
+                    cmd = ["claude", "-p", _prompt(task, words, shots), "--model", BRAIN_MODEL,
+                           "--settings", hookset.SETTINGS,
                            "--setting-sources", "", "--strict-mcp-config",
                            "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions",
                            "--add-dir", str(Path.home()),
