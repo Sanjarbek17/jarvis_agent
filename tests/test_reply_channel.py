@@ -59,16 +59,16 @@ def test_tools_record_the_origin_over_real_http(monkeypatch):
         return NS(ref="j-1")
 
     async def find_open(project, words):
-        return [NS(ref="j-2", title="x", jarvis="", page_id="p")]
+        return [NS(ref="j-2", title="x", jarvis="", page_id="p", project="Jarvis")]
 
     async def update(t, **kw):
         added.append(kw["note"])
 
-    monkeypatch.setattr(board, "boards", lambda: {"Jarvis": "b"})
-    monkeypatch.setattr(board, "add_ticket", add_ticket)
     async def all_tickets(project):
         return []
 
+    monkeypatch.setattr(board, "boards", lambda: {"Jarvis": "b"})
+    monkeypatch.setattr(board, "add_ticket", add_ticket)
     monkeypatch.setattr(board, "find_open", find_open)
     monkeypatch.setattr(board, "all_tickets", all_tickets)
     monkeypatch.setattr(board, "update", update)

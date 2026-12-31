@@ -122,6 +122,12 @@ def details(ref: str) -> dict:
             "log": [dict(r) for r in log]}
 
 
+def bodies(project: str) -> dict:
+    """Every ticket's text on a project's board, in one query: {ref: body}."""
+    with _db() as con:
+        return {r["ref"]: r["body"] or "" for r in con.execute("SELECT ref, body FROM tickets WHERE project = ?", (project,))}
+
+
 def add_ticket(project: str, title: str, body: str, queued: bool = True, status: str = "", sprint: str = "",
                note: str = "", start_after: str = "", after: str = "", host: str = "", employee: str = "", prev: str = "",
                by_sanjar: bool = False):

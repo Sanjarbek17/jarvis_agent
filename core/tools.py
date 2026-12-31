@@ -386,7 +386,8 @@ def make_server(source: str) -> MCPServer:
             if not localboard.is_local(project):
                 return f"{project}'s board isn't on the Mac, so its tickets can't be pinned to a machine one by one."
             localboard.set_fields(t.ref, host=target_host)
-        if cover := await covered.open_cover(t, project):
+        if cover := await covered.open_cover(t):
+            cover = cover.ref
             return (f"{t.ref} NOT queued: open ticket {cover} already names it (a follow-up for the same work). "
                     f"Check that ticket instead of redoing the step: {t.title}")
         if held := await _park_if_held(t):
@@ -436,9 +437,12 @@ def make_server(source: str) -> MCPServer:
         if t.jarvis in ("Needs me", "Done", "Failed"):
             if why := project_stopped(t.project):
                 return f"Added to {t.ref}, but {t.project} is stopped ({why}), so it isn't queued again."
-            if cover := await covered.open_cover(t, project):
-                return (f"Added to {t.ref} ({t.title}), but it isn't queued again: open ticket {cover} already "
-                        "names it (a follow-up for the same work).")
+            if cover := await covered.open_cover(t):
+                await board.append_log(cover.page_id, [text])      # the covering ticket's worker sees it too
+                if cover.ref in hooks.runner.current or cover.jarvis == "Working":
+                    r.add_to_ticket(cover.ref, text)
+                return (f"Added to {t.ref} ({t.title}) and passed on to open ticket {cover.ref}, which already carries "
+                        f"its follow-up (the same work), so {t.ref} isn't queued again.")
             if held := await _park_if_held(t):
                 return f"Added to {t.ref} ({t.title}); it isn't queued again until Sanjar replies to ticket {held}."
             await board.update(t, jarvis="Queued", note=f"queued again with Sanjar's addition: {request}"[:1900])
