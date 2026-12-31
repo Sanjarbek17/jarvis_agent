@@ -70,3 +70,27 @@ def test_failed_recheck_keeps_first_answer(tmp_path, monkeypatch, sign_in):
     brain.reply = reply
     r = client.post(f"/api/chats/{chat}/messages", json={"text": "how is ticket X?"}, headers=AUTH).json()
     assert r["text"] == "answer 1"
+
+
+def test_failed_recheck_leaves_the_push_unseen_for_the_next_ask(tmp_path, monkeypatch, sign_in):
+    """Ticket b59f1a09: the brain never saw the report, so the next message must still include it."""
+    client, seen, chat = _setup(tmp_path, monkeypatch, sign_in, True)
+    brain = appserver._brain(None)
+    first = brain.reply
+    fail = [True]
+
+    async def reply(text):
+        if len(seen) == 1 and fail[0]:
+            seen.append(text)
+            raise RuntimeError("boom")
+        return await first(text)
+    brain.reply = reply
+    url = f"/api/chats/{chat}/messages"
+    client.post(url, json={"text": "how is ticket X?"}, headers=AUTH)
+    c = appserver.load_chat(chat)
+    push_ts = [m["ts"] for m in c["messages"] if m.get("pushed")][0]
+    assert c["seen_pushes"] < push_ts
+    fail[0] = False
+    client.post(url, json={"text": "and now?"}, headers=AUTH)
+    assert "REPORT: ticket X failed" in seen[-1]
+    assert appserver.load_chat(chat)["seen_pushes"] >= push_ts
