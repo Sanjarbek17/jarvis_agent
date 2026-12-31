@@ -5,7 +5,7 @@ instead of anonymous workers. Employees work across ALL projects.
 
 ## Staff
 `config/employees.json`: `{id: {name, job, rules: [..]}}`. Edit it to hire, fire or retune. Starting staff: `designer`, `game-designer`, `artist-3d`, `japanese-teacher` (game work: Game Designer owns play, puzzles, kanji order and pacing; the Designer keeps menus, journal and other screens),
-`builder`, `builder-2`, `tester`, `researcher`, `code-reviewer` (reviews code quality and file/folder structure of other employees' work, reports findings naming files, never edits; also reviews on its own, see core/autoreview.py and below). List: `scripts/employee.py list`.
+`builder`, `builder-2`, `tester`, `researcher`, `investigator` (analyses crash videos first with the crash-video-report skill, report only, no 3D work), `code-reviewer` (reviews code quality and file/folder structure of other employees' work, reports findings naming files, never edits; also reviews on its own, see core/autoreview.py and below). List: `scripts/employee.py list`.
 
 ## Assigning
 - `scripts/board.py add <project> <title> --employee builder --queue`, `board.py edit <ref> --employee tester` (`""` clears).
