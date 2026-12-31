@@ -349,7 +349,7 @@ async def with_jarvis(state: str) -> list[Ticket]:
 
 
 async def add_ticket(project: str, title: str, text: str, source: str, queued: bool = True,
-                     host: str = "", employee: str = "") -> Ticket:
+                     host: str = "", employee: str = "", prev: str = "") -> Ticket:
     """A new ticket on the project's board, queued for Jarvis unless queued=False. text: the whole ticket text
     (core/tickettext.py writes it for a request from Sanjar). source: where he asked. host: the machine this one
     ticket must run on (boards on the Mac only; others take their project's host). employee: the one it is for;
@@ -358,7 +358,7 @@ async def add_ticket(project: str, title: str, text: str, source: str, queued: b
         text = f"For employee: {employee}\n\n{text}"
     if localboard.is_local(project):
         return localboard.add_ticket(project, title, text, queued=queued,
-                                     note=f"added from {source}", host=clean_host(host), employee=employee)
+                                     note=f"added from {source}", host=clean_host(host), employee=employee, prev=prev)
     if ghboard.is_gh(project):
         return await ghboard.add_ticket(project, title, text, queued=queued)
     db = boards()[project]

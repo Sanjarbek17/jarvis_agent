@@ -123,7 +123,7 @@ function clock(seconds) {
 const chatLink = (project, id) => `#/c/${encodeURIComponent(project)}/${encodeURIComponent(id)}`;
 const projectLink = project => `#/p/${encodeURIComponent(project)}`;
 const boardLink = project => `#/b/${encodeURIComponent(project)}`;
-const ticketLink = (project, ref) => `#/t/${encodeURIComponent(project)}/${encodeURIComponent(ref)}`;
+const ticketLink = (project, ref) => `#/b/${encodeURIComponent(project)}/${encodeURIComponent(ref)}`;   // a ticket opens inside its project's board
 const about = name => projects.find(p => p.name === name)?.about || "";
 
 function device() {
@@ -398,8 +398,7 @@ function parseRoute() {
     if (kind === "c" && one && two) return { view: "main", project: one, chat: two, answering: three || "" };
     if (kind === "workers") return { view: "main", workers: true, worker: one || "" };
     if (kind === "mac") return { view: "main", mac: true };
-    if (kind === "b" && one) return { view: "main", project: one, board: true };
-    if (kind === "t" && one && two) return { view: "main", project: one, ticket: two };
+    if ((kind === "b" || kind === "t") && one) return { view: "main", project: one, board: true, ticket: two || "" };   // #/t/ is the old link to a ticket
   } catch { /* a broken link: go home */ }
   return { view: "home" };
 }
@@ -407,23 +406,19 @@ function parseRoute() {
 const activeProject = () => parseRoute().project || GENERAL;
 
 let lastHash = "";
-let ticketBackTo = "";
 
 function route() {
   const shell = document.getElementById("shell");
   if (!shell) return;
   const where = parseRoute();
-  // a ticket opened from the Workers page goes back there, not to the board (ticket d0fc36d9)
-  if (where.ticket && location.hash !== lastHash) ticketBackTo = lastHash.startsWith("#/workers") ? lastHash : "";
   lastHash = location.hash;
   shell.dataset.view = where.view;
-  shell.dataset.page = where.workers ? (where.worker ? "workers-open" : "workers") : "";
+  shell.dataset.page = where.workers ? (where.worker ? "workers-open" : "workers") : where.board ? (where.ticket ? "board-open" : "board") : "";
   renderSide();
   renderChats(where.project || GENERAL);
   if (where.mac) showMac();
   else if (where.workers) showWorkers();
-  else if (where.board) showBoard(where.project);
-  else if (where.ticket) showTicket(where.project, where.ticket);
+  else if (where.board) showBoard(where.project, where.ticket);
   else if (where.chat) showChat(where.project, where.chat, where.answering);
   else showNothing();
 }
@@ -2052,23 +2047,41 @@ function pill(jarvis) {
   return h("span", { class: `pill ${jarvis.toLowerCase().replace(/\s/g, "-")}`, text: jarvis });
 }
 
-function showBoard(project) {
+// The project's board page: the list on the left, the pressed ticket on the right, both inside the project (ticket c66eff13).
+// #/b/<project> is the list; #/b/<project>/<ref> opens a ticket in the panel. Old #/t/<project>/<ref> links open the same.
+function showBoard(project, ref = "") {
   open = null;
-  if (boardOn?.project !== project) boardOn = { project, find: "", adding: false };
-  const back = h("button", { class: "back", "aria-label": "Back to chats", text: "‹", onclick: () => { location.hash = projectLink(project); } });
+  if (boardOn?.project !== project) boardOn = { project, find: "", adding: false, ref: "" };
+  boardOn.ref = ref;
+  const split = document.getElementById("bsplit");
+  if (split && split.dataset.project === project) {          // same board: only the panel changes, the list keeps its scroll
+    split.dataset.open = ref ? "1" : "";
+    drawBoard();
+    drawTicketPane();
+    return;
+  }
+  const chatsTab = h("a", { class: "tabbtn", href: projectLink(project), text: "Chats" });
   document.getElementById("main").replaceChildren(
-    h("header", { class: "top" }, back,
-      h("div", { class: "grow" }, h("h2", { text: `${project} board` }), h("div", { class: "sub", id: "board-sub" })),
+    h("header", { class: "top bar" },
+      h("a", { class: "backhome", href: "#/", text: "‹ Jarvis" }), h("span", { class: "sep", text: "|" }),
+      h("div", { class: "grow" }, h("h2", { text: project })),
+      h("nav", { class: "seg viewtabs", "aria-label": "Project" }, chatsTab, h("a", { class: "tabbtn on", href: boardLink(project), "aria-current": "page", text: "Board" })),
       h("button", { class: "new", title: "New ticket", "aria-label": "New ticket", text: "+", onclick: () => { boardOn.adding = !boardOn.adding; drawBoardForm(); } })),
-    h("div", { class: "board-bar" },
-      h("input", { class: "field", type: "search", placeholder: "Find a ticket", "aria-label": "Find a ticket", value: boardOn.find,
-        oninput: e => { boardOn.find = e.target.value; drawBoard(); } }),
-      h("div", { class: "seg", id: "board-views", role: "group", "aria-label": "Board view" })),
-    h("div", { id: "board-form" }),
-    h("div", { class: "board", id: "board" }));
+    h("div", { class: "bsplit", id: "bsplit", "data-project": project, "data-open": ref ? "1" : "" },
+      h("div", { class: "blist" },
+        h("div", { class: "board-sub muted small", id: "board-sub" }),
+        h("div", { class: "board-bar" },
+          h("input", { class: "field", type: "search", placeholder: "Find a ticket", "aria-label": "Find a ticket", value: boardOn.find,
+            oninput: e => { boardOn.find = e.target.value; drawBoard(); } }),
+          h("div", { class: "seg", id: "board-views", role: "group", "aria-label": "Board view" })),
+        h("div", { id: "board-form" }),
+        h("div", { class: "board", id: "board" })),
+      h("div", { class: "tpane", id: "tpane" })));
   drawBoardForm();
   drawBoard();
+  drawTicketPane();
   loadBoard(project);
+  if (!employees) pollWorkers();
 }
 
 async function loadBoard(project) {
@@ -2131,9 +2144,10 @@ function drawBoard() {
   const folds = JSON.parse(store.get(`jarvis.folds.${boardOn.project}.${view}`) || store.get(`jarvis.folds.${boardOn.project}`) || "{}");
   const card = t => {
     const edited = view === "recent" && t.edited ? `edited ${ago(Date.parse(t.edited) / 1000)}` : "";
-    return h("a", { class: "card", href: ticketLink(boardOn.project, t.ref) },
+    const staff = employees ? employees.employees : [];
+    return h("a", { class: `card${t.ref === boardOn.ref ? " on" : ""}`, href: ticketLink(boardOn.project, t.ref), "data-ref": t.ref, "aria-current": t.ref === boardOn.ref ? "true" : "false" },
       h("div", { class: "title", text: t.title || "Untitled" }),
-      h("div", { class: "meta" }, pill(t.jarvis), h("span", { class: "muted", text:
+      h("div", { class: "meta" }, pill(t.jarvis), t.employee ? h("span", { class: "muted", text: empName(t.employee, staff) }) : null, h("span", { class: "muted ref", text:
         [edited, view !== "status" && t.status, t.waits && `waits for ${t.waits}`, t.sprint, t.due && `due ${t.due.slice(0, 10)}`, t.ref].filter(Boolean).join(" · ") })));
   };
   const top = box.scrollTop;
@@ -2176,22 +2190,149 @@ function drawBoardForm() {
   title.focus();
 }
 
-async function showTicket(project, ref) {
-  open = null;
-  const main = document.getElementById("main");
-  const backToBoard = () => { location.hash = ticketBackTo || boardLink(project); };
-  main.replaceChildren(
-    h("header", { class: "top" },
-      h("button", { class: "back", "aria-label": ticketBackTo ? "Back to the employees" : "Back to the board", text: "‹", onclick: backToBoard }),
-      h("div", { class: "grow" }, h("h2", { id: "ticket-head", text: ref }), h("div", { class: "sub" }, ticketBackTo ? h("a", { href: ticketBackTo, text: "Employees" }) : h("a", { href: boardLink(project), text: `${project} board` })))),
-    h("div", { class: "ticket", id: "ticket" }, h("p", { class: "empty", text: "Loading…" })));
-  try {
-    const data = await api(`/api/tickets/${encodeURIComponent(ref)}`);
-    if (location.hash === ticketLink(project, ref)) drawTicket(data);
-  } catch (e) {
-    const box = document.getElementById("ticket");
-    if ((e.status !== 401 || session) && box) box.replaceChildren(h("p", { class: "empty", text: e.message }));
+/** The ticket's acceptance criteria ("Done when: ..."), up to the next blank line or the Jarvis notes. */
+function doneWhen(text) {
+  const m = /^\s*(?:\*\*)?done when(?:\*\*)?:?\s*([\s\S]*?)(?:\n\s*\n|\nAssumed by Jarvis|\nSanjar's original|$)/im.exec(text || "");
+  return m ? m[1].trim() : "";
+}
+
+function ticketTimes(data) {
+  const t = data.ticket;
+  const first = data.log?.[0]?.at || 0;
+  const edited = Date.parse(t.edited || "") / 1000 || 0;
+  if (t.jarvis === "Working") return first ? `started ${sinceText(first)} ago` : "just started";
+  if (t.jarvis === "Done" && edited) return `finished ${new Date(edited * 1000).toLocaleDateString([], { weekday: "short" })} ${clockOf(edited)}${first ? ` · ${spanText(edited - first)} of work` : ""}`;
+  return edited ? `edited ${ago(edited) === "now" ? "just now" : ago(edited) + " ago"}` : "";
+}
+
+function whoCard(t, st, staff) {
+  const steps = st?.steps || [];
+  const at = steps.findIndex(s => s.ref === t.ref);
+  const prev = at > 0 ? steps[at - 1] : null, next = at >= 0 ? steps[at + 1] : null;
+  const name = empName(t.employee, staff);
+  const nm = s => `the ${empName(s.employee, staff)}`;
+  let line = "";
+  if (t.jarvis === "Working") line = "Is working on this ticket now";
+  else if (t.jarvis === "Queued") line = "Will take this ticket";
+  else if (t.jarvis === "Done") line = "Finished this ticket";
+  else if (t.jarvis === "Needs me") line = "Is waiting for your answer";
+  else if (t.jarvis === "Failed") line = "Could not finish this ticket";
+  else line = t.employee ? "Is assigned to this ticket" : "";
+  const extra = t.jarvis === "Done" && next ? h("div", { class: "muted small" }, `Handed on to ${nm(next)}: “${next.title}” ${next.ref}`)
+    : prev ? h("div", { class: "muted small" }, `Linked after ${nm(prev)}'s ticket ${prev.ref}`) : null;
+  return h("section", { class: "card-block who" }, empAvatar(t.employee, staff, "big"),
+    h("div", { class: "grow" }, h("b", { class: "wd-ename", text: t.employee ? name : "No employee assigned" }), line ? h("div", { class: "muted", text: line }) : null, extra),
+    t.jarvis === "Working" ? h("span", { class: "livebadge" }, h("i", { class: "live" }), "LIVE") : null);
+}
+
+function drawTicketPane() {
+  const box = document.getElementById("tpane");
+  if (!box || !boardOn) return;
+  const ref = boardOn.ref;
+  if (!ref) { delete box.dataset.sig; box.replaceChildren(h("div", { class: "empty", text: "Pick a ticket." })); return; }
+  const data = ticketLog(ref, drawTicketPane, 4000);
+  if (!data || data.ticket.ref !== ref) {
+    delete box.dataset.sig;
+    box.replaceChildren(h("div", { class: "pane-in" }, backLink(boardOn.project), h("p", { class: "empty", text: ticketLogs.get(ref)?.busy === false && ticketLogs.get(ref)?.at && !data ? "Couldn't open this ticket." : "Loading…" })));
+    return;
   }
+  if (boardOn.editing === ref) { drawTicketForm(box, data); return; }
+  const t = data.ticket;
+  const st = ticketStory(ref, drawTicketPane);
+  const staff = employees ? employees.employees : [];
+  const sig = JSON.stringify([data.ticket, data.text, data.log.length, data.log[data.log.length - 1], data.pictures, st, staff.length, boardOn.logOpen]);
+  if (box.dataset.sig === sig && box.firstChild) return;
+  box.dataset.sig = sig;
+  rebuild(box, [h("div", { class: "pane-in" }, ...ticketPaneNodes(data, st, staff))]);
+}
+
+const backLink = project => h("a", { class: "wd-back", href: boardLink(project), text: `‹ ${project} board` });
+
+function ticketPaneNodes(data, st, staff) {
+  const t = data.ticket;
+  const local = data.notion_url !== undefined;
+  const again = () => { boards.delete(t.project); ticketLogs.delete(t.ref); loadBoard(t.project); drawTicketPane(); };
+  const act = (label, action, cls = "btn", ask = "") => h("button", { class: cls, type: "button", text: label, onclick: async () => {
+    if (ask && !confirm(ask)) return;
+    if (await ticketAction(t.ref, { action })) again();
+  } });
+  const working = t.jarvis === "Working", queued = t.jarvis === "Queued", done = t.jarvis === "Done";
+  const entries = feedEntries(data.log);
+  const step = st?.steps.find(s => s.ref === t.ref);
+  const pics = data.pictures?.length ? data.pictures : step?.pictures || [];
+  let status = h("span", { class: "chip", text: t.status || "No status" });
+  if (local) {
+    const names = [...new Set([...(boards.get(t.project)?.columns || []), ...STATUSES, t.status].filter(Boolean))];
+    status = h("select", { class: "chip", "aria-label": "Status", onchange: async e => { if (await ticketAction(t.ref, { action: "edit", status: e.target.value })) again(); } },
+      ...names.map(name => h("option", { value: name, selected: name === t.status, text: name })));
+  }
+  const asking = t.jarvis === "Needs me" && t.chat
+    ? h("a", { class: "needs-card", href: `#/c/${encodeURIComponent(t.project)}/${encodeURIComponent(t.chat)}/${encodeURIComponent(t.ref)}` },
+      h("span", { class: "needs-tag", text: "Waiting for your answer" }),
+      h("span", { class: "needs-q", text: t.question || t.note || "Jarvis needs a decision from you." }),
+      h("span", { class: "needs-go", text: "Answer in the chat ›" })) : null;
+  const rawLog = () => h("details", { class: "log", open: boardOn.logOpen === t.ref, ontoggle: ev => { boardOn.logOpen = ev.target.open ? t.ref : ""; } },
+    h("summary", { text: `Full log (${data.log.length})` }),
+    ...data.log.map(l => l.line.startsWith("• said: ") ? h("p", { class: "said", text: l.line.slice(8) })
+      : h("div", { class: l.line.startsWith("• ") ? "muted small step-line" : "", text: l.line.startsWith("• ") ? "↳ " + cap1(l.line.slice(2).replace(/^running:\s*/i, "")) : l.line })));
+  const openLog = () => { boardOn.logOpen = t.ref; drawTicketPane(); setTimeout(() => document.querySelector("#tpane details.log")?.scrollIntoView({ block: "start" }), 0); };
+  const nodes = [h("div", { class: "phonebar" }, backLink(t.project), pill(t.jarvis || "")),
+    h("div", { class: "crumb deskonly" }, h("a", { href: boardLink(t.project), text: `‹ ${t.project} board` }), " › ", t.ref),
+    h("h2", { class: "tp-title", text: t.title || t.ref }),
+    h("div", { class: "meta" }, pill(t.jarvis) || status, pill(t.jarvis) ? status : null, h("span", { class: "muted small", text: [t.ref, ticketTimes(data), t.waits && `waits for ${t.waits}`, t.sprint, t.due && `due ${t.due.slice(0, 10)}`].filter(Boolean).join(" · ") })),
+    asking, whoCard(t, st, staff)];
+  const story = storyCard(st, t.ref, staff);
+  if (working) {
+    nodes.push(story, h("section", { class: "card-block live-card" },
+      h("div", { class: "livehead" }, h("h3", { text: "Live messages" }), h("span", { class: "livebadge" }, h("i", { class: "live" }), "LIVE")),
+      h("div", { class: "muted small", text: `${ticketTimes(data)} · ${entries.filter(e => e.said).length} messages` }),
+      feedBlock(entries, empName(t.employee, staff), true),
+      h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "Full log", onclick: openLog }))));
+  } else if (queued) {
+    const w = st?.steps.find(s => s.ref === step?.waits_for);
+    const need = doneWhen(data.text);
+    nodes.push(h("section", { class: "card-block" }, h("h3", { text: "Not started yet" }),
+      h("div", { class: "waitline", text: w ? `Waiting for: ${w.title} · ${w.ref}` : t.waits ? `Waiting for: ${t.waits}` : "Next in the queue" }),
+      h("p", { class: "muted small", text: "Its messages appear here live when it starts." }),
+      h("div", { class: "actions" }, local ? h("button", { class: "btn", type: "button", text: "Edit ticket", onclick: () => { boardOn.editing = t.ref; drawTicketPane(); } }) : null,
+        act("Remove from queue", "unqueue"))),
+      need ? h("section", { class: "card-block" }, h("div", { class: "slab", text: "What it has to do" }), h("div", { class: "ticket-text md" }, rich(need))) : null, story);
+  } else if (done) {
+    const result = (step?.summary || t.note || "").replace(/^done:\s*/i, "");
+    nodes.push(h("section", { class: "card-block" }, h("div", { class: "slab", text: "Result" }),
+      result ? h("div", { class: "result", text: result }) : h("p", { class: "muted", text: "No result text was saved for this ticket." }),
+      pics.length ? h("div", { class: "slab", text: "Pictures" }) : null, thumbs(t.ref, pics)), story,
+      h("section", { class: "card-block" }, h("div", { class: "slab", text: "Messages while it ran" }),
+        h("div", { class: "small" }, `${entries.filter(e => e.said).length} messages · `, h("a", { href: "#", text: "Open full log", onclick: ev => { ev.preventDefault(); openLog(); } }))));
+  } else {
+    nodes.push(t.jarvis === "Needs me" ? null : t.note ? h("p", { class: "note", text: t.note }) : null, story);
+  }
+  const mayAct = !working;
+  nodes.push(h("div", { class: "actions" },
+    queued || working ? null : act("Queue for Jarvis", "queue", "btn primary"),
+    mayAct && !queued && t.jarvis && !done ? act("Take off queue", "unqueue") : null,
+    CLOSED.test(t.status) || working ? null : act("Mark done", "done"),
+    local && !queued ? h("button", { class: "btn", type: "button", text: "Edit", onclick: () => { boardOn.editing = t.ref; drawTicketPane(); } }) : null,
+    CLOSED.test(t.status) || working ? null : act("Drop", "drop", "btn", `Drop "${t.title}"?`)));
+  nodes.push(data.text ? h("details", { class: "ticket-text-box", open: !working && !queued && !done }, h("summary", { text: "Ticket text" }), h("div", { class: "ticket-text md" }, rich(data.text)))
+    : h("p", { class: "muted", text: "This ticket has no text." }));
+  if (!working || boardOn.logOpen === t.ref) nodes.push(data.log.length ? rawLog() : null);
+  nodes.push(data.notion_url || !local ? h("a", { class: "small", href: data.notion_url || t.url, target: "_blank", rel: "noopener noreferrer", text: "Open the original page" }) : null);
+  return nodes;
+}
+
+function drawTicketForm(box, data) {
+  const t = data.ticket;
+  delete box.dataset.sig;
+  const title = h("input", { class: "field", value: t.title, "aria-label": "Title", maxlength: "200" });
+  const text = h("textarea", { class: "field", rows: "16", "aria-label": "Text" });
+  text.value = data.text;
+  box.replaceChildren(h("div", { class: "pane-in" }, backLink(t.project), h("form", { class: "ticket-form", onsubmit: async e => {
+    e.preventDefault();
+    if (await ticketAction(t.ref, { action: "edit", title: title.value, text: text.value })) { boardOn.editing = ""; boards.delete(t.project); ticketLogs.delete(t.ref); loadBoard(t.project); drawTicketPane(); }
+  } }, title, text, h("div", { class: "actions" },
+    h("button", { class: "btn primary", type: "submit", text: "Save" }),
+    h("button", { class: "btn", type: "button", text: "Cancel", onclick: () => { boardOn.editing = ""; drawTicketPane(); } })))));
 }
 
 async function ticketAction(ref, json) {
@@ -2202,63 +2343,6 @@ async function ticketAction(ref, json) {
     if (e.status !== 401 || session) toast(e.message);
     return false;
   }
-}
-
-function drawTicket(data, editing = false) {
-  const t = data.ticket;
-  const box = document.getElementById("ticket");
-  if (!box) return;
-  const local = data.notion_url !== undefined;
-  const again = () => { boards.delete(t.project); showTicket(t.project, t.ref); };
-  const act = (label, action, cls = "btn", ask = "") => h("button", { class: cls, text: label, onclick: async () => {
-    if (ask && !confirm(ask)) return;
-    if (await ticketAction(t.ref, { action })) again();
-  } });
-  document.getElementById("ticket-head").textContent = t.title || t.ref;
-  if (editing) {
-    const title = h("input", { class: "field", value: t.title, "aria-label": "Title", maxlength: "200" });
-    const text = h("textarea", { class: "field", rows: "16", "aria-label": "Text" });
-    text.value = data.text;
-    box.replaceChildren(h("form", { class: "ticket-form", onsubmit: async e => {
-      e.preventDefault();
-      if (await ticketAction(t.ref, { action: "edit", title: title.value, text: text.value })) again();
-    } }, title, text, h("div", { class: "actions" },
-      h("button", { class: "btn primary", type: "submit", text: "Save" }),
-      h("button", { class: "btn", type: "button", text: "Cancel", onclick: () => drawTicket(data) }))));
-    return;
-  }
-  let status = h("span", { class: "chip", text: t.status || "No status" });
-  if (local) {
-    const names = [...new Set([...(boards.get(t.project)?.columns || []), ...STATUSES, t.status].filter(Boolean))];
-    status = h("select", { class: "chip", "aria-label": "Status", onchange: async e => {
-      if (await ticketAction(t.ref, { action: "edit", status: e.target.value })) again();
-    } }, ...names.map(name => h("option", { value: name, selected: name === t.status, text: name })));
-  }
-  const working = t.jarvis === "Working";
-  const steps = data.log.filter(l => !l.line.startsWith("• "));
-  const asking = t.jarvis === "Needs me" && t.chat
-    ? h("a", { class: "needs-card", href: `#/c/${encodeURIComponent(t.project)}/${encodeURIComponent(t.chat)}/${encodeURIComponent(t.ref)}` },
-      h("span", { class: "needs-tag", text: "Waiting for your answer" }),
-      h("span", { class: "needs-q", text: t.question || t.note || "Jarvis needs a decision from you." }),
-      h("span", { class: "needs-go", text: "Answer in the chat ›" }))
-    : null;
-  box.replaceChildren(...[
-    asking,
-    h("div", { class: "meta" }, status, pill(t.jarvis), h("span", { class: "muted small", text: [t.waits && `waits for ${t.waits}`, t.sprint, t.due && `due ${t.due.slice(0, 10)}`, t.ref].filter(Boolean).join(" · ") })),
-    t.jarvis === "Needs me" ? null : t.note ? h("p", { class: "note", text: t.note }) : null,
-    h("div", { class: "actions" },
-      t.jarvis === "Queued" || working ? null : act("Queue for Jarvis", "queue", "btn primary"),
-      working ? null : t.jarvis && t.jarvis !== "Done" ? act("Take off queue", "unqueue") : null,
-      CLOSED.test(t.status) || working ? null : act("Mark done", "done"),
-      local ? h("button", { class: "btn", text: "Edit", onclick: () => drawTicket(data, true) }) : null,
-      CLOSED.test(t.status) || working ? null : act("Drop", "drop", "btn", `Drop "${t.title}"?`)),
-    data.text ? h("div", { class: "ticket-text md" }, rich(data.text)) : h("p", { class: "muted", text: "This ticket has no text." }),
-    data.log.length ? h("details", { class: "log", open: steps.length > 0 },
-      h("summary", { text: `Jarvis's log (${data.log.length})` }),
-      ...data.log.map(l => l.line.startsWith("• said: ") ? h("p", { class: "said", text: l.line.slice(8) })
-        : h("div", { class: l.line.startsWith("• ") ? "muted small step-line" : "", text: l.line.startsWith("• ") ? "↳ " + cap1(l.line.slice(2).replace(/^running:\s*/i, "")) : l.line }))) : null,
-    data.notion_url || !local ? h("a", { class: "small", href: data.notion_url || t.url, target: "_blank", rel: "noopener noreferrer", text: "Open the original page" }) : null,
-  ].filter(Boolean));
 }
 
 // --- the Mac, remotely (ticket 436ccc83) -----------------------------------------------------
@@ -2439,14 +2523,165 @@ function macLive(pic, pointer, status, view) {
   }, 500);
 }
 
-// The Workers page: list on the left, the opened worker on the right; on a phone one at a time (ticket c70a5f70).
-// #/workers shows the list, #/workers/<ref> opens a worker inside the page.
 const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1);
-const workerSteps = new Map();     // ref -> the ticket's log lines, fetched when a worker is opened
+// --- shared by the Employees page and the project board: pictures, the live feed, the story of a piece of work ---
+// (ticket c66eff13; the design is ticket 2fae375e)
+
+function shot(ref, name) {
+  const key = `shot:${ref}/${name}`;
+  if (!images.has(key)) {
+    const url = request(`/api/shots/${encodeURIComponent(ref)}/${encodeURIComponent(name)}`).then(async res => {
+      if (!res.ok) throw new ApiError("no picture", res.status);
+      return URL.createObjectURL(await res.blob());
+    });
+    url.catch(() => images.delete(key));
+    images.set(key, url);
+  }
+  return images.get(key);
+}
+
+function thumbs(ref, pics, max = 3) {
+  if (!pics?.length) return null;
+  const urls = pics.map(p => shot(ref, p.name));
+  const tile = (p, i) => {
+    const img = h("img", { alt: p.label || p.name, loading: "lazy" });
+    urls[i].then(u => { img.src = u; }, () => {});
+    return h("button", { class: "thumb", type: "button", "aria-label": `Open picture: ${p.label || p.name}`, onclick: () => slideshow(urls, i) },
+      img, h("span", { class: "cap", text: p.label || p.name }));
+  };
+  const more = pics.length - max;
+  return h("div", { class: "thumbs" }, ...pics.slice(0, max).map(tile),
+    more > 0 ? h("button", { class: "thumb more", type: "button", "aria-label": `${more} more pictures`, text: `+${more}`, onclick: () => slideshow(urls, max) }) : null);
+}
+
+const clockOf = ts => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+function spanText(sec) {
+  if (!sec || sec < 0) return "";
+  if (sec < 90) return "1 min";
+  if (sec < 3600) return `${Math.round(sec / 60)} min`;
+  if (sec < 86400) return `${Math.round(sec / 3600)} h`;
+  return `${Math.round(sec / 86400)} d`;
+}
+const sinceText = ts => ts ? (ago(ts) === "now" ? "just now" : spanText(Date.now() / 1000 - ts)) : "";
+
+// A ticket's log, fetched once and refreshed; `redraw` runs after each answer.
+const ticketLogs = new Map();      // ref -> { data, at, busy }
+function ticketLog(ref, redraw, maxAge = 5000) {
+  let c = ticketLogs.get(ref);
+  if (!c) ticketLogs.set(ref, c = { data: null, at: 0, busy: false });
+  if (!c.busy && Date.now() - c.at > maxAge) {
+    c.busy = true;
+    api(`/api/tickets/${encodeURIComponent(ref)}`).then(d => { c.data = d; }, () => {})
+      .finally(() => { c.busy = false; c.at = Date.now(); redraw(); });
+  }
+  return c.data;
+}
+
+// The story of the piece of work a ticket belongs to (core/story.py); null when it stands alone.
+const stories = new Map();         // ref -> { data, at, busy }
+function ticketStory(ref, redraw, maxAge = 15000) {
+  let c = stories.get(ref);
+  if (!c) stories.set(ref, c = { data: undefined, at: 0, busy: false });
+  if (!c.busy && Date.now() - c.at > maxAge) {
+    c.busy = true;
+    api(`/api/story/${encodeURIComponent(ref)}`).then(d => { c.data = d.story || null; }, () => {})
+      .finally(() => { c.busy = false; c.at = Date.now(); redraw(); });
+  }
+  return c.data;
+}
+
+/** The employee's own sentences with their steps as dashed lines under, newest at the bottom with a green outline. */
+function feedEntries(log) {
+  return (log || []).filter(l => l.line.startsWith("• ")).slice(-40).map(l => l.line.startsWith("• said: ")
+    ? { at: l.at, said: l.line.slice(8) } : { at: l.at, step: cap1(l.line.slice(2).replace(/^running:\s*/i, "")) });
+}
+
+function feedBlock(entries, name, live) {
+  const last = entries.length - 1;
+  return h("div", { class: "feed", role: "log", "aria-live": "off", tabindex: "0" },
+    ...(entries.length ? entries.map((e, i) => h("div", { class: "fe" },
+      h("span", { class: "ft", text: clockOf(e.at) }, i === last && live ? h("small", { text: "now" }) : null),
+      e.said ? h("div", { class: `fb${i === last && live ? " newest" : ""}`, text: e.said }) : h("div", { class: "fs", text: "› " + e.step })))
+      : [h("p", { class: "muted small", text: live ? "No messages yet." : "No messages were saved for this ticket." })]),
+    live && entries.length ? h("div", { class: "writing", text: `${name} is writing…` }) : null);
+}
+
+/** Put a freshly built panel in `box` without the refresh moving the reader: the page and the feed keep their scroll,
+ *  and the feed follows the newest message unless the reader scrolled up. */
+function rebuild(box, nodes) {
+  const f = box.querySelector(".feed");
+  const was = f ? { top: f.scrollTop, end: f.scrollHeight - f.scrollTop - f.clientHeight < 40 } : null;
+  const top = box.scrollTop, win = window.scrollY;
+  box.replaceChildren(...nodes.filter(Boolean));
+  const n = box.querySelector(".feed");
+  if (n) n.scrollTop = !was || was.end ? n.scrollHeight : was.top;
+  if (box.scrollTop !== top) box.scrollTop = top;
+  if (window.scrollY !== win) window.scrollTo(0, win);
+}
+
+function stepState(s) {
+  if (s.jarvis === "Done") return ["done", "done"];
+  if (s.jarvis === "Working") return ["working", "working now"];
+  if (s.jarvis === "Queued") return ["queued", "queued"];
+  if (s.jarvis === "Needs me") return ["other", "needs you"];
+  if (s.jarvis === "Failed") return ["other", "failed"];
+  return ["other", /^(dropped|cancel)/i.test(s.status || "") ? "dropped" : "not started"];
+}
+
+/** "Story of this work": who worked on it in order, what each produced, what was decided (Revisions 4 and 5). */
+function storyCard(st, cur, staff, tag = true) {
+  if (!st || st.steps.length < 2) return null;
+  const steps = st.steps;
+  const nameOf = s => empName(s.employee, staff);
+  const lastDone = steps.map(s => s.jarvis).lastIndexOf("Done");
+  const collapse = steps.length >= 3;
+  const chips = [];
+  steps.forEach((s, i) => {
+    const [cls, word] = stepState(s);
+    if (i) chips.push(h("span", { class: "arrow", text: "→", "aria-hidden": "true" }));
+    chips.push(h("span", { class: `chip-step ${cls}` }, empAvatar(s.employee, staff, "tiny"), h("b", { text: nameOf(s) }),
+      h("span", { text: cls === "done" ? "✓ done" : word })));
+  });
+  const stepEl = (s, i) => {
+    const [cls, word] = stepState(s);
+    const dur = s.started && s.finished ? spanText(s.finished - s.started) : "";
+    const pillText = cls === "done" ? `Done${dur ? ` · ${dur}` : ""}` : cls === "working" ? `Working now${s.started ? ` · ${sinceText(s.started)}` : ""}` : cap1(word);
+    const open = !collapse || i === lastDone || s.ref === cur;
+    const mark = h("span", { class: `mk ${cls}`, text: cls === "done" ? "✓" : cls === "working" ? "" : String(i + 1) });
+    const head = h("span", { class: "sh" }, h("b", { text: `${i + 1} · ${nameOf(s)}` }), h("span", { class: `spill ${cls}`, text: pillText }),
+      tag && s.ref === cur ? h("span", { class: "thisticket", text: "this ticket" }) : null);
+    const link = h("a", { class: "slink", href: ticketLink(s.project, s.ref) }, `“${s.title}” · ${s.ref}`);
+    const body = [link];
+    if (cls === "done") {
+      if (s.pictures.length) body.push(h("div", { class: "slab", text: "What it produced" }), thumbs(s.ref, s.pictures));
+      if (s.summary) body.push(h("div", { class: "ssum", text: s.summary }));
+      else if (!s.pictures.length) body.push(h("div", { class: "muted small", text: "No result text was saved for this ticket." }));
+    } else if (cls === "working" && i > 0 && steps[i - 1].jarvis === "Done") {
+      body.push(h("div", { class: "swhy" }, h("b", { text: "Builds on: " }), `the finished work of the ${nameOf(steps[i - 1])} above.`));
+    } else if (cls === "queued") {
+      const w = steps.find(x => x.ref === s.waits_for);
+      body.push(h("div", { class: "muted small", text: w ? `Starts when the ${nameOf(w)} is done.` : "Next in the queue." }));
+    }
+    if (s.decisions.length) body.push(h("div", { class: "slab", text: "What was decided" }),
+      ...s.decisions.map(d => h("div", { class: "dec" }, d.at ? h("span", { class: "dt", text: clockOf(d.at) }) : null,
+        h("span", { class: "dx" }, h("i", { class: "dot" }), d.kind === "answered" ? "Sanjar answered: " : "Sanjar added: ", d.text))));
+    return h("details", { class: "step", open }, h("summary", {}, mark, head), h("div", { class: "sbody" }, ...body));
+  };
+  return h("section", { class: "card-block story", "data-story": "1" },
+    h("h3", { text: "Story of this work" }),
+    h("div", { class: "muted small", text: `One piece of work · ${steps.length} linked tickets · ${steps.map(nameOf).join(" → ")}` }),
+    h("div", { class: "chain" }, ...chips),
+    h("div", { class: "steps" }, ...steps.map(stepEl)));
+}
+
+// --- the Employees page -----------------------------------------------------------------------
+// Left: everyone in one list (working first, with the task), found by name or by project. Right: the selected employee
+// only: the selection is the one thing the URL holds (#/workers/@id), and the panel is drawn from that id alone.
+const workerSteps = ticketLogs;
 let workerOpen = "";
-let empOpen = "";                  // the employee whose card is open under the strip; the refresh keeps it
 let drawnWorker = null;
 let usageShown = false;
+const emp = { mode: store.get("jarvis.emp.mode") === "project" ? "project" : "employee", find: "", tab: "now", gave: false };
 
 const WICON = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -2466,13 +2701,13 @@ function wIcon(name) {
 function showWorkers() {
   open = null;
   workerOpen = parseRoute().worker || "";
-  document.getElementById("main").replaceChildren(
-    h("header", { class: "top" },
-      h("button", { class: "back", "aria-label": "Back", text: "‹", onclick: () => { location.hash = workerOpen ? "#/workers" : "#/"; } }),
-      h("div", { class: "grow" }, h("h2", { text: "Employees" }), h("div", { class: "sub", id: "workers-sub" })),
-      h("div", { class: "usage-anchor" },
-        h("div", { class: "usage-chips", id: "usage-chips" }),
-        h("div", { class: "usage-more hide", id: "usage-more" }))),
+  const rootTop = h("header", { class: "top bar" },
+    h("a", { class: "backhome", href: "#/", text: "‹ Jarvis" }), h("span", { class: "sep", text: "|" }),
+    h("div", { class: "grow" }, h("h2", { text: "Employees" }), h("div", { class: "sub", id: "workers-sub" })),
+    h("div", { class: "usage-anchor" },
+      h("div", { class: "usage-chips", id: "usage-chips" }),
+      h("div", { class: "usage-more hide", id: "usage-more" })));
+  document.getElementById("main").replaceChildren(rootTop,
     h("div", { class: "wsplit", id: "workers", "data-open": workerOpen ? "1" : "" },
       h("div", { class: "wlist", id: "wlist" }), h("div", { class: "wdetail", id: "wdetail" })));
   drawWorkers();
@@ -2503,12 +2738,13 @@ function runningFor(w) {
   return !t ? "" : t === "now" ? "just now" : `${t} running`;
 }
 
-// Redraws replace whole blocks; put every scroll position back so reading isn't interrupted by the 6 s refresh.
+// Redraws replace whole blocks; put every scroll position back so reading isn't interrupted by the refresh.
 function drawWorkers() {
+  if (!document.getElementById("workers")) return;
   const keep = ["wlist", "wdetail", "workers"].map(id => document.getElementById(id));
   const tops = keep.map(el => el ? el.scrollTop : 0);
   const winTop = window.scrollY;
-  const same = drawnWorker === workerOpen;      // opening another worker starts at its top
+  const same = drawnWorker === workerOpen;      // opening another employee starts at the top
   drawnWorker = workerOpen;
   drawWorkersNow();
   if (!same) return;
@@ -2516,85 +2752,227 @@ function drawWorkers() {
   if (window.scrollY !== winTop) window.scrollTo(0, winTop);
 }
 
+const busyOf = e => e.state === "busy" && e.ticket;
+const jobOf = (e, items) => (items || []).find(w => w.ref === e.ticket);
+const taskOf = (e, items) => { const j = jobOf(e, items); return (j && (j.plain_title || j.title)) || e.title || e.ticket; };
+const empHistory = new Map();      // id -> { data, at, busy }
+const empProfiles = new Map();     // id -> { data, at, busy, err }
+
+function loadOnce(map, id, url, ttl) {
+  let c = map.get(id);
+  if (!c) map.set(id, c = { data: null, at: 0, busy: false, err: "" });
+  if (c.busy || Date.now() - c.at < ttl) return c;
+  c.busy = true;
+  api(url).then(d => { c.data = d; c.err = ""; }, e => { c.err = e.message || "error"; })
+    .finally(() => { c.busy = false; c.at = Date.now(); drawWorkers(); });
+  return c;
+}
+
+/** Who is selected: from the URL (#/workers/@id, or a ticket ref meaning that ticket's employee), else the first working one. */
+function selectedEmployee(sorted, items) {
+  if (workerOpen.startsWith("@")) return sorted.find(e => e.id === workerOpen.slice(1)) || null;
+  if (workerOpen) {
+    const j = items.find(w => w.ref === workerOpen);
+    return sorted.find(e => e.id === (j?.employee || "")) || null;
+  }
+  return sorted[0] || null;
+}
+
 function drawWorkersNow() {
   const list = document.getElementById("wlist");
   if (!list || !workers) return;
   const n = workers.count;
-  document.getElementById("workers-sub").textContent = n ? `${n} running` : "Nobody is working";
-  drawUsage();
-  const items = workers.workers || [];
-  const shown = workerOpen || items[0]?.ref || "";
-  const note = workers.error || (workers.waiting ? `Next in line: ${workers.waiting}` : n ? "" : "No tickets are being worked on right now.");
   const staff = employees ? employees.employees : [];
-  // Compact strip: one circle per employee, tap one for its card; every running job is listed directly under it (ticket c82b612f).
-  const busyOf = e => e.state === "busy" && e.ticket;
+  const items = workers.workers || [];
   const working = staff.filter(busyOf).length;
-  if (empOpen && !staff.some(e => e.id === empOpen)) empOpen = "";
-  const stripScroll = list.querySelector(".estrip")?.scrollLeft || 0;
-  const chip = e => h("button", { class: `echip${busyOf(e) ? " work" : " idle"}${e.id === empOpen ? " on" : ""}`, type: "button",
-      "data-emp": e.id, "aria-expanded": String(e.id === empOpen), "aria-label": `${e.name || e.id}: ${busyOf(e) ? "working" : "idle"}`,
-      onclick: () => { empOpen = empOpen === e.id ? "" : e.id; drawWorkers(); } },
-    h("span", { class: "wav", style: `background:${avatarColor(e.id)}`, text: (e.name || e.id || "?")[0].toUpperCase() }),
-    h("i", { class: "edot" }), h("span", { class: "ename", text: e.name || e.id }));
-  const cardFor = e => {
-    const busy = busyOf(e);
-    const inner = [
-      h("span", { class: "wline" }, h("b", { text: e.name || e.id }),
-        h("span", { class: `tag emp-state ${busy ? "ok" : "idle"}`, text: busy ? "Working" : "Idle" })),
-      h("span", { class: "muted small", text: e.job || "" }),
-      busy ? h("span", { class: "wtitle", text: `${e.project} · ${e.title || e.ticket}` }) : null,
-      busy ? h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: e.plain_step || "Getting started" })) : null,
-      busy && (e.also || []).length ? h("span", { class: "muted small", text: `Also on ${e.also.length} more` }) : null].filter(Boolean);
-    return busy ? h("a", { class: "ecard", href: `#/workers/${encodeURIComponent(e.ticket)}`, "data-card": e.id }, ...inner)
-      : h("div", { class: "ecard", "data-card": e.id }, ...inner);
-  };
-  const jobRow = w => h("a", { class: `wrow${w.ref === shown ? " on" : ""}`, href: `#/workers/${encodeURIComponent(w.ref)}`, "data-ref": w.ref },
-    empAvatar(w.employee, staff),
-    h("span", { class: "grow" },
-      h("span", { class: "wline" }, h("b", { class: w.employee ? "" : "noemp", text: empName(w.employee, staff) }), h("span", { class: "muted small", text: ago(w.started) === "now" ? "just now" : ago(w.started) })),
-      h("span", { class: "wtitle", text: w.plain_title || w.title }),
-      h("span", { class: "muted small", text: w.project }),
-      h("span", { class: "wnow small" }, h("i", { class: "live" }), h("span", { class: "muted", text: w.plain_step || "Getting started" })),
-      stageDots(w)));
-  const openEmp = staff.find(e => e.id === empOpen);
-  list.replaceChildren(...[
-    staff.length ? h("div", { class: "ehead" },
-      h("div", { class: "estrip" }, ...staff.map(chip)),
-      h("span", { class: "epill", text: `${working} working · ${staff.length - working} idle` })) : null,
-    openEmp ? cardFor(openEmp) : null,
-    openEmp ? h("button", { class: "btn eprofile", type: "button", "data-profile": openEmp.id, text: "Instructions, skills and memory", onclick: () => showEmpProfile(openEmp.id) }) : null,
-    h("div", { class: "wsect", text: `Tasks · ${items.length} running` }),
-    ...items.map(jobRow),
-    note ? h("p", { class: "muted wnote", text: note }) : null].filter(Boolean));
-  const strip = list.querySelector(".estrip");
-  if (strip && stripScroll) strip.scrollLeft = stripScroll;
-  drawWorkerDetail(items.find(w => w.ref === shown));
+  document.getElementById("workers-sub").textContent = staff.length ? `${working} working · ${staff.length - working} idle` : (n ? `${n} running` : "Nobody is working");
+  drawUsage();
+  const sorted = [...staff].sort((x, y) => (busyOf(y) ? 1 : 0) - (busyOf(x) ? 1 : 0) || String(x.name || x.id).localeCompare(String(y.name || y.id)));
+  const sel = selectedEmployee(sorted, items);
+  document.getElementById("workers").dataset.open = workerOpen ? "1" : "";
+  drawRoster(list, sorted, sel, items, staff);
+  drawEmployeePane(sel, sorted, items, staff);
 }
 
-// Read-only profile of an employee in its own full-screen sheet, so long text never pushes the running tasks down (ticket 28a33d62).
-async function showEmpProfile(id) {
-  document.getElementById("eprof")?.remove();
-  const body = h("div", { class: "eprof-body" }, h("p", { class: "muted", text: "Loading…" }));
-  const close = () => sheet.remove();
-  const sheet = h("div", { id: "eprof", class: "eprof", role: "dialog", "aria-modal": "true" },
-    h("div", { class: "eprof-top" }, h("button", { class: "eprof-close", type: "button", "aria-label": "Close", text: "‹ Back", onclick: close }), h("b", { text: "Employee" })), body);
-  document.body.append(sheet);
-  const sect = (title, ...kids) => h("section", {}, h("div", { class: "wsect", text: title }), ...kids);
-  const pre = t => h("pre", { class: "eprof-text", text: t });
-  try {
-    const d = await api(`/api/employees/${encodeURIComponent(id)}`);
-    const projects = d.memory?.projects || [];
-    body.replaceChildren(
-      h("div", { class: "wd-emp" }, empAvatar(d.id, [d], "big"), h("div", {}, h("b", { class: "wd-ename", text: d.name }), h("div", { class: "muted small", text: d.job }))),
-      sect("Instructions", d.rules?.length ? h("ul", { class: "eprof-rules" }, ...d.rules.map(r => h("li", { text: r }))) : h("p", { class: "muted", text: "No instructions of their own." })),
-      sect("Skills", h("p", { text: d.skills?.note || "No skills of their own." })),
-      sect("Memory · general", d.memory?.general ? pre(d.memory.general) : h("p", { class: "muted", text: "Nothing yet." })),
-      ...projects.map(p => sect(`Memory · ${p.project}`, h("details", {}, h("summary", { text: "Show notes" }), pre(p.text)))),
-      ...(projects.length ? [] : [h("p", { class: "muted small", text: "No project notes yet." })]));
-  } catch (e) {
-    body.replaceChildren(h("p", { class: "muted", text: "Couldn't load this employee. " + (e.message || "") }));
+function drawRoster(list, sorted, sel, items, staff) {
+  const words = emp.find.toLowerCase().split(/\s+/).filter(Boolean);
+  const match = (...text) => words.every(w => text.join(" ").toLowerCase().includes(w));
+  const row = (e, task) => {
+    const busy = busyOf(e);
+    return h("a", { class: `wrow erow${sel && e.id === sel.id ? " on" : ""}${busy ? " work" : " idle"}`, href: `#/workers/@${encodeURIComponent(e.id)}`, "data-emp": e.id,
+        "aria-current": sel && e.id === sel.id ? "true" : "false" },
+      h("span", { class: "avwrap" }, empAvatar(e.id, staff), h("i", { class: "edot" })),
+      h("span", { class: "grow" },
+        h("b", { class: "ename", text: e.name || e.id }),
+        busy ? h("span", { class: "etask on", text: task || taskOf(e, items) }) : h("span", { class: "etask", text: "Idle" })));
+  };
+  const nodes = [];
+  nodes.push(h("div", { class: "seg modes", role: "group", "aria-label": "Group the list" },
+    ...[["employee", "By employee"], ["project", "By project"]].map(([key, label]) => h("button", { type: "button", class: key === emp.mode ? "on" : "", text: label,
+      "aria-pressed": String(key === emp.mode), onclick: () => { emp.mode = key; store.set("jarvis.emp.mode", key); drawWorkers(); } }))));
+  const find = h("input", { class: "field efind", type: "search", placeholder: emp.mode === "project" ? "Find a project or task" : "Find an employee",
+    "aria-label": emp.mode === "project" ? "Find a project or task" : "Find an employee", value: emp.find,
+    oninput: ev => { emp.find = ev.target.value; drawWorkers(); const f = document.querySelector(".efind"); f?.focus(); f?.setSelectionRange(emp.find.length, emp.find.length); } });
+  nodes.push(find);
+  if (emp.mode === "project") {
+    const names = [...new Set([...projects.map(p => p.name), ...sorted.filter(busyOf).map(e => e.project)])].filter(p => p && p !== GENERAL);
+    const groups = names.map(p => ({ p, rows: sorted.filter(e => busyOf(e) && e.project === p) }))
+      .filter(g => match(g.p, ...g.rows.map(e => taskOf(e, items))))
+      .sort((a, b) => b.rows.length - a.rows.length || a.p.localeCompare(b.p));
+    for (const g of groups) {
+      nodes.push(h("div", { class: "phead", "data-project": g.p },
+        h("i", { class: "psq", style: `background:${avatarColor(g.p)}` }), h("b", { text: g.p }), h("span", { class: "muted small", text: `${g.rows.length} working` })));
+      if (g.rows.length) nodes.push(...g.rows.map(e => row(e)));
+      else nodes.push(h("div", { class: "pnone muted small" }, "Nobody working · ", h("a", { href: projectLink(g.p), text: "open project" })));
+    }
+    if (!groups.length) nodes.push(h("p", { class: "muted wnote", text: "No project or task matches that." }));
+  } else {
+    const shown = sorted.filter(e => match(e.name || e.id, e.job || "", e.id));
+    const work = shown.filter(busyOf), idle = shown.filter(e => !busyOf(e));
+    if (work.length) nodes.push(h("div", { class: "wsect", text: `Working now · ${work.length}` }), ...work.map(e => row(e)));
+    if (idle.length) nodes.push(h("div", { class: "wsect", text: `Idle · ${idle.length}` }), ...idle.map(e => row(e)));
+    if (!shown.length) nodes.push(h("p", { class: "muted wnote", text: staff.length ? "No employee matches that." : "Loading…" }));
   }
+  const loose = items.filter(w => !w.employee || !staff.some(e => e.id === w.employee));
+  if (loose.length) nodes.push(h("div", { class: "wsect", text: "Tasks with no employee" }), ...loose.map(w =>
+    h("a", { class: "wrow", href: ticketLink(w.project, w.ref) }, h("span", { class: "grow" },
+      h("span", { class: "etask on", text: w.plain_title || w.title }), h("span", { class: "muted small", text: w.project })))));
+  const note = workers.error || (workers.waiting ? `Next in line: ${workers.waiting}` : "");
+  if (note) nodes.push(h("p", { class: "muted wnote", text: note }));
+  const keepFind = document.activeElement?.classList?.contains("efind");
+  const top = list.scrollTop;
+  list.replaceChildren(...nodes);
+  list.scrollTop = top;
+  if (keepFind) { const f = list.querySelector(".efind"); f?.focus(); f?.setSelectionRange(emp.find.length, emp.find.length); }
 }
+
+function drawEmployeePane(sel, sorted, items, staff) {
+  const box = document.getElementById("wdetail");
+  if (!box) return;
+  if (!sel) {
+    box.replaceChildren(h("div", { class: "pane-in" }, h("a", { class: "wd-back", href: "#/workers", text: "‹ Employees" }),
+      h("p", { class: "empty", text: staff.length ? "No such employee." : "Loading…" })));
+    return;
+  }
+  const busy = busyOf(sel);
+  const job = busy ? jobOf(sel, items) : null;
+  const pos = sorted.findIndex(e => e.id === sel.id);
+  const to = i => `#/workers/@${encodeURIComponent(sorted[(i + sorted.length) % sorted.length].id)}`;
+  const log = busy ? ticketLog(sel.ticket, drawWorkers, 5000) : null;
+  const story = busy ? ticketStory(sel.ticket, drawWorkers) : undefined;
+  const hist = loadOnce(empHistory, sel.id, `/api/employees/${encodeURIComponent(sel.id)}/history`, 30000);
+  const prof = emp.tab === "skills" || emp.tab === "memory" ? loadOnce(empProfiles, sel.id, `/api/employees/${encodeURIComponent(sel.id)}`, 60000) : null;
+  const tab = ["now", "skills", "memory", "history"].includes(emp.tab) ? emp.tab : "now";
+  const sig = JSON.stringify([sel, job, tab, log?.log?.length, log?.log?.[log.log.length - 1], story, hist.data, prof && [prof.data, prof.err], pos, sorted.length, emp.gave, busy && sinceText(sel.started)]);
+  if (box.dataset.sig === sig && box.firstChild) return;
+  box.dataset.sig = sig;
+  const phone = h("div", { class: "phonebar" },
+    h("a", { class: "wd-back", href: "#/workers", text: "‹ Employees" }),
+    h("span", { class: "muted small", text: `${pos + 1} of ${sorted.length}` }),
+    h("a", { class: "navbtn", href: to(pos - 1), "aria-label": "Previous employee", text: "‹" }),
+    h("a", { class: "navbtn", href: to(pos + 1), "aria-label": "Next employee", text: "›" }));
+  const crumb = busy ? h("div", { class: "crumb" }, h("a", { href: "#/workers", text: `‹ ${sel.project}`, onclick: ev => {
+      emp.mode = "project"; store.set("jarvis.emp.mode", "project");
+      if (matchMedia("(max-width: 760px)").matches) { ev.preventDefault(); location.hash = "#/workers"; }
+      setTimeout(() => { drawWorkers(); document.querySelector(`.phead[data-project="${CSS.escape(sel.project)}"]`)?.scrollIntoView({ block: "start" }); }, 0);
+    } }), " › ", taskOf(sel, items)) : null;
+  const header = h("div", { class: "wd-emp" }, empAvatar(sel.id, staff, "big"),
+    h("div", {}, h("b", { class: "wd-ename", text: sel.name || sel.id }), h("div", { class: "muted", text: sel.job || "" }),
+      h("span", { class: `tag emp-state ${busy ? "ok" : "idle"}`, text: busy ? `Working · ${sinceText(sel.started) || "just started"}` : "Idle" })));
+  const tabs = h("div", { class: "tabs", role: "tablist" }, ...[["now", "Now"], ["skills", "Instructions & skills"], ["memory", "Memory"], ["history", "History"]].map(([key, label]) =>
+    h("button", { type: "button", role: "tab", class: key === tab ? "on" : "", "aria-selected": String(key === tab), text: label,
+      onclick: () => { emp.tab = key; drawWorkers(); } })));
+  let content;
+  if (tab === "now") content = nowTab(sel, busy, job, log, story, hist, items, staff);
+  else if (tab === "history") content = historyTab(hist, sel);
+  else content = profileTab(prof, tab);
+  rebuild(box, [h("div", { class: "pane-in" }, phone, crumb, header, tabs, ...content)]);
+}
+
+function nowTab(sel, busy, job, log, story, hist, items, staff) {
+  const queued = (hist.data?.tickets || []).filter(t => t.jarvis === "Queued");
+  const queuedCard = queued.length ? h("section", { class: "card-block" }, h("div", { class: "slab", text: `Also queued · ${queued.length}` }),
+    ...queued.slice(0, 5).map(t => h("a", { class: "qrow", href: ticketLink(t.project, t.ref) }, h("span", { text: t.title }), h("span", { class: "muted", text: "waiting" })))) : null;
+  if (!busy) {
+    const done = (hist.data?.tickets || []).filter(t => t.jarvis === "Done");
+    const recent = (hist.data?.tickets || []).filter(t => t.jarvis !== "Queued").slice(0, 5);
+    return [h("section", { class: "card-block idle-card" },
+        h("h3", { text: "Idle" }), h("p", { class: "muted", text: `${sel.name || sel.id} is not working on anything right now.` }),
+        done[0] ? h("div", { class: "small" }, h("span", { class: "muted", text: "Last finished: " }), h("a", { href: ticketLink(done[0].project, done[0].ref), text: done[0].title })) : null,
+        h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", text: emp.gave ? "Close" : "Give a task", onclick: () => { emp.gave = !emp.gave; drawWorkers(); } })),
+        emp.gave ? giveTask(sel) : null),
+      queuedCard,
+      recent.length ? h("section", { class: "card-block" }, h("div", { class: "slab", text: "Recent" }), ...recent.map(histRow)) : null];
+  }
+  const data = log;
+  const entries = feedEntries(data?.log);
+  const w = job || { ref: sel.ticket, project: sel.project };
+  return [storyCard(story, sel.ticket, staff, false),
+    h("section", { class: "card-block live-card" },
+      h("div", { class: "livehead" }, h("span", { class: "muted small" }, h("a", { href: projectLink(sel.project), text: sel.project }), ` › ticket ${sel.ticket}`),
+        h("span", { class: "livebadge" }, h("i", { class: "live" }), "LIVE")),
+      h("h3", { text: taskOf(sel, items) }),
+      h("div", { class: "muted small", text: `started ${sinceText(sel.started) || "just now"}${sel.started ? " ago" : ""} · ${entries.filter(e => e.said).length} messages${stageText(w) ? ` · ${stageText(w)}` : ""}` }),
+      feedBlock(entries, sel.name || sel.id, true),
+      h("div", { class: "actions" },
+        h("a", { class: "btn primary", href: ticketLink(sel.project, sel.ticket), text: "Open ticket" }),
+        h("a", { class: "btn", href: `${ticketLink(sel.project, sel.ticket)}`, text: "Full log" }))),
+    queuedCard];
+}
+
+function giveTask(sel) {
+  const names = projects.map(p => p.name).filter(p => p && p !== GENERAL);
+  const proj = h("select", { class: "field", "aria-label": "Project" }, ...names.map(p => h("option", { value: p, selected: p === sel.project, text: p })));
+  const title = h("input", { class: "field", placeholder: "Title", "aria-label": "Title", maxlength: "200" });
+  const text = h("textarea", { class: "field", rows: "3", placeholder: "What should be done", "aria-label": "What should be done" });
+  return h("form", { class: "ticket-form", onsubmit: async ev => {
+    ev.preventDefault();
+    if (!title.value.trim()) { title.focus(); return; }
+    try {
+      const { ticket } = await api("/api/board", { method: "POST", json: { project: proj.value, title: title.value, text: text.value, queue: true, employee: sel.id } });
+      emp.gave = false; empHistory.delete(sel.id);
+      toast(`Queued for ${sel.name || sel.id}: ${ticket.title}`);
+      drawWorkers();
+    } catch (e) { toast(e.message); }
+  } }, proj, title, text, h("div", { class: "actions" }, h("button", { class: "btn primary", type: "submit", text: "Add and queue" })));
+}
+
+function histRow(t) {
+  return h("a", { class: "qrow", href: ticketLink(t.project, t.ref) },
+    h("span", {}, h("b", { text: t.title }), h("span", { class: "muted small", text: ` · ${t.project}` })),
+    pill(t.jarvis) || h("span", { class: "muted small", text: t.status || "" }));
+}
+
+function historyTab(hist, sel) {
+  const rows = hist.data?.tickets || [];
+  if (!hist.data) return [h("p", { class: "muted", text: hist.err ? `Couldn't load the history. ${hist.err}` : "Loading…" })];
+  return [h("section", { class: "card-block" }, h("div", { class: "slab", text: `Latest tickets of ${sel.name || sel.id}` }),
+    ...(rows.length ? rows.map(histRow) : [h("p", { class: "muted", text: "No tickets yet." })]))];
+}
+
+function profileTab(c, tab) {
+  const sect = (title, ...kids) => h("section", { class: "card-block eprof-sec" }, h("div", { class: "slab", text: title }), ...kids);
+  const pre = t => h("pre", { class: "eprof-text", text: t });
+  if (!c || (!c.data && !c.err)) return [h("p", { class: "muted", text: "Loading…" })];
+  if (!c.data) return [h("p", { class: "muted", text: "Couldn't load the profile. " + c.err })];
+  const d = c.data, projs = d.memory?.projects || [];
+  if (tab === "skills") return [
+    sect("Instructions", d.rules?.length ? h("ul", { class: "eprof-rules" }, ...d.rules.map(r => h("li", { text: r }))) : h("p", { class: "muted", text: "No instructions of their own." })),
+    sect("Skills", h("p", { text: d.skills?.note || "No skills of their own." }))];
+  return [sect("Memory · general", d.memory?.general ? pre(d.memory.general) : h("p", { class: "muted", text: "Nothing yet." })),
+    ...projs.map(p => sect(`Memory · ${p.project}`, h("details", {}, h("summary", { text: "Show notes" }), pre(p.text)))),
+    ...(projs.length ? [] : [h("p", { class: "muted small", text: "No project notes yet." })])];
+}
+
+// Up / down arrows move the selection down the list (desktop).
+document.addEventListener("keydown", ev => {
+  if ((ev.key !== "ArrowDown" && ev.key !== "ArrowUp") || !document.getElementById("workers") || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return;
+  const rows = [...document.querySelectorAll("#wlist .erow")];
+  const at = rows.findIndex(r => r.getAttribute("aria-current") === "true");
+  const next = rows[at + (ev.key === "ArrowDown" ? 1 : -1)];
+  if (next) { ev.preventDefault(); location.hash = next.getAttribute("href"); }
+});
+
 
 function drawUsage() {
   const chips = document.getElementById("usage-chips");
@@ -2630,58 +3008,6 @@ function avatarColor(name) {
   let x = 0;
   for (const c of name || "") x = (x * 31 + c.charCodeAt(0)) >>> 0;
   return ["#8b5cf6", "#f08a3c", "#5b9dff", "#30a46c", "#e5484d", "#d6409f", "#3e9bb5"][x % 7];
-}
-
-function drawWorkerDetail(w) {
-  const box = document.getElementById("wdetail");
-  if (!box) return;
-  document.getElementById("workers").dataset.open = workerOpen ? "1" : "";
-  if (!w) {
-    delete box.dataset.sig;
-    box.replaceChildren(...[h("p", { class: "empty", text: workerOpen ? "This job has finished. Its result is in the ticket." : "" }),
-      workerOpen ? h("a", { class: "btn", href: "#/workers", text: "Back to the employees" }) : null].filter(Boolean));
-    return;
-  }
-  // Keep the last steps on screen while fresh ones load: dropping them shortened the page and the browser clamped the scroll to the top.
-  let cached = workerSteps.get(w.ref);
-  if (!cached) workerSteps.set(w.ref, cached = { data: null, at: 0, busy: false });
-  if (!cached.busy && Date.now() - cached.at > 20000) {
-    cached.busy = true;
-    api(`/api/tickets/${encodeURIComponent(w.ref)}`).then(d => { cached.data = d; cached.at = Date.now(); cached.busy = false; drawWorkers(); }, () => { cached.at = Date.now(); cached.busy = false; });
-  }
-  const data = cached.data;
-  // The worker's own sentences in order, each tool step as a short line beneath (ticket 309586a5).
-  const feed = (data?.log || []).filter(l => l.line.startsWith("• ")).slice(-40)
-    .map(l => l.line.startsWith("• said: ") ? { said: l.line.slice(8) } : { step: cap1(l.line.slice(2).replace(/^running:\s*/i, "")) });
-  const stage = stageText(w);
-  // Nothing new to show: leave the page alone. Rebuilding identical content still resets scroll, selection and the open "Technical details".
-  const sig = JSON.stringify([w, employees?.employees?.map(e => e.name), feed, data?.ticket?.note || "", runningFor(w)]);
-  if (box.dataset.sig === sig && box.firstChild) return;
-  box.dataset.sig = sig;
-  const techOpen = box.querySelector("details.tech")?.open;
-  const tech = [w.ref, w.model_label || w.model, w.account, w.host].filter(Boolean).join(" · ");
-  const staff = employees ? employees.employees : [];
-  box.replaceChildren(h("div", { class: "wd" },
-    h("div", { class: "wd-emp" }, empAvatar(w.employee, staff, "big"),
-      h("div", {}, h("div", { class: "wd-label", text: "Working on it" }), h("b", { class: `wd-ename${w.employee ? "" : " noemp"}`, text: empName(w.employee, staff) }))),
-    h("div", { class: "wd-head" },
-      h("span", { class: "tag", text: w.project }),
-      stage ? h("span", { class: "tag ok", text: stage }) : null,
-      h("span", { class: "muted small wd-time" }, wIcon("clock"), h("span", { text: runningFor(w) }))),
-    h("h3", { class: "wd-title", text: w.plain_title || w.title }),
-    h("div", { class: "wd-now" },
-      h("div", { class: "wd-label", text: "Right now" }),
-      h("div", { class: "wd-step", text: w.plain_step || "Getting started" }),
-      w.stalled ? h("div", { class: "small warn", text: "It seems stuck and is being restarted." }) : null,
-      stageDots(w)),
-    feed.length ? h("div", {},
-      h("div", { class: "wsect", text: "What it did" }),
-      h("div", { class: "wfeed" }, ...feed.map(e => e.said ? h("p", { class: "said", text: e.said })
-        : h("div", { class: "step-line muted small", text: "↳ " + e.step })))) : null,
-    data?.ticket?.note ? h("div", {}, h("div", { class: "wsect", text: "Result so far" }), h("p", { text: data.ticket.note })) : null,
-    h("a", { class: "btn open-ticket", href: ticketLink(w.project, w.ref) }, h("span", { text: "Open the ticket" }), wIcon("ext")),
-    h("details", { class: "tech", open: techOpen }, h("summary", { text: "Technical details" }),
-      h("div", { class: "small muted", text: tech }), h("div", { class: "small muted", text: w.title }))));
 }
 
 // Every account with what it has left, and buttons to switch account or engine (tickets 984496e8, ff9f2959).
@@ -2920,6 +3246,7 @@ function tick() {
   if (ticks % 10 === 0 || (!projects.length && session)) pollProjects();
   if (ticks % 10 === 0) pollNews();
   if (ticks % 5 === 0 && boardOn && document.getElementById("board")) loadBoard(boardOn.project);
+  if (ticks % 2 === 0 && document.getElementById("tpane")) drawTicketPane();
   if (document.hidden) return;
   if (open && (waiting.has(open.id) || thinking.has(open.id) || !open.msgs.length || ticks % (open.id === UPDATES ? 2 : 4) === 0)) loadMessages(open);
   if ((document.getElementById("workers") || authFailCount > 0) ? ticks % 2 === 0 : ticks % 5 === 0) pollWorkers();

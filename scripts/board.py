@@ -77,6 +77,7 @@ def main() -> int:
         p.add_argument("--start-after", help='not started before this local time: "YYYY-MM-DD HH:MM", or HH:MM '
                                              '(today, or tomorrow if that time has passed); "" clears it')
         p.add_argument("--after", help='not started before this other ticket (its ref) is finished; "" clears it')
+        p.add_argument("--prev", help='the ticket this one continues (earlier step of the same piece of work, shown as its story); "" clears it')
         p.add_argument("--employee", help='assign the ticket to an employee (scripts/employee.py list); "" = none')
         p.add_argument("--host", help='the machine this ticket must run on: mac or a server name; "" = its project\'s')
     p = sub.add_parser("log")
@@ -121,7 +122,7 @@ def main() -> int:
         t = localboard.add_ticket(a.project, a.title, _text(a) or "", queued=a.queue, status=a.status or "",
                                   sprint=a.sprint or "", start_after=start_time(a.start_after or ""),
                                   after=(a.after or "").strip().lower(), host=a.host or "",
-                                  employee=a.employee or "")
+                                  employee=a.employee or "", prev=a.prev or "")
         print(t.ref)
         return 0
     t = localboard.get(a.ref)
@@ -155,7 +156,7 @@ def main() -> int:
         fields = {"title": a.new_title or a.title, "body": _text(a), "sprint": a.sprint, "status": a.status,
                   "start_after": None if a.start_after is None else start_time(a.start_after),
                   "after": None if a.after is None else a.after.strip().lower(), "host": a.host,
-                  "employee": a.employee}
+                  "employee": a.employee, "prev": (a.prev or "").strip().lower() if a.prev is not None else None}
         if bad := [r for r in (x.strip() for x in (fields["after"] or "").split(",")) if r and not localboard.get(r)]:
             print(f"No ticket {bad[0]} on the boards on the Mac", file=sys.stderr)
             return 1

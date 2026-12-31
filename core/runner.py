@@ -2736,7 +2736,8 @@ class Runner:
                     f"so the lead files it here{where}.\n\n{item}")
             try:
                 made.append(await board.add_ticket(project, _handoff_title(item), text,
-                                                   f"{card.employee} via the lead", queued=True, employee=who))
+                                                   f"{card.employee} via the lead", queued=True, employee=who,
+                                                   prev=card.ref if project == card.project else ""))
                 filed.setdefault(card.ref, []).append(item)
                 HANDOFFS_FILED.write_text(json.dumps(filed))
                 log.info("%s: handoff filed as %s", card.ref, made[-1].ref)

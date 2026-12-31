@@ -221,8 +221,8 @@ console.log(JSON.stringify({ html, calls, hash, after: ctx.location.hash, toasts
     assert '<code><a href="#" title="Open the ticket" class="ticket-ref">a1b2c3d4</a></code>' in html
     assert "ticket-4dfd84c0" in html and "abcdefab" in html and "12345678a" in html
     assert out["calls"][0] == "/api/tickets/a1b2c3d4"
-    assert out["hash"] == "#/t/Taxi/a1b2c3d4"  # the ticket's own project, not the chat's
-    assert out["after"] == "#/t/Taxi/a1b2c3d4"  # unknown ref opens nothing
+    assert out["hash"] == "#/b/Taxi/a1b2c3d4"  # the ticket's own project (opens in its board), not the chat's
+    assert out["after"] == "#/b/Taxi/a1b2c3d4"  # unknown ref opens nothing
     assert "deadbee1 isn&#39;t a ticket" in out["toasts"] or "deadbee1 isn't a ticket" in out["toasts"]
 
 

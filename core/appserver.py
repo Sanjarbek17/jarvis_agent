@@ -49,6 +49,9 @@ is readable by whoever has the file (ticket 31ed52a7).
     POST /api/accounts/switch {account?|engine?}  switches account / engine like the chat commands; {reply, ok}
     GET  /api/workers                        {count, workers: [{project, ref, title, url, started, step,
                                              active}], waiting}: the ticket workers running right now
+    GET  /api/employees/{id}/history         {tickets: [{ref, project, title, jarvis, status, edited}]} newest first
+    GET  /api/story/{ref}                    {story: {steps: [{ref, employee, jarvis, summary, pictures, decisions...}]} | null}
+    GET  /api/shots/{ref}/{name}             a picture saved in var/shots/<ref>/
     GET  /api/employees/{id}                 {id, name, job, rules, skills: {own, note}, memory: {general, projects: [{project, text}]}}
     GET  /api/employees                      {employees: [{id, name, job, state: busy|idle, project, ticket, title, step,
                                              plain_step, started, host, also?}], busy, idle, at}: who works on what
@@ -95,9 +98,9 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import accounts, answering, employees, projectguide, board, chatcmd, cluster, livestats, localboard, macremote, origin, tickettext, usagewatch, workerview
+from . import accounts, answering, employees, projectguide, board, chatcmd, cluster, livestats, localboard, macremote, origin, story, tickettext, usagewatch, workerview
 from .brain import Brain, is_silent
-from .config import IS_MAC, NODE_NAME, PROJECTS, STATE, reload_projects
+from .config import IS_MAC, NODE_NAME, PROJECTS, SHOTS, STATE, reload_projects
 from .voice import TranscriptionFailed, transcribe_audio
 
 log = logging.getLogger("jarvis.app")
@@ -1732,6 +1735,38 @@ async def employee_detail(req: Request):
     return JSONResponse(d) if d else JSONResponse({"error": "No such employee."}, status_code=404)
 
 
+async def employee_history(req: Request):
+    """GET /api/employees/{id}/history: the employee's latest tickets, newest first (History tab, ticket c66eff13)."""
+    if not _authorized(req):
+        return _deny(req)
+    emp = req.path_params["id"]
+    if not employees.get(emp):
+        return JSONResponse({"error": "No such employee."}, status_code=404)
+    return JSONResponse({"tickets": await asyncio.to_thread(story.history, employees.resolve(emp))})
+
+
+async def ticket_story(req: Request):
+    """GET /api/story/{ref}: the linked tickets of one piece of work with results, pictures and decisions
+    ({story: null} when the ticket stands alone; core/story.py)."""
+    if not _authorized(req):
+        return _deny(req)
+    ref = req.path_params["ref"].strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{8}", ref):
+        return JSONResponse({"error": "no such ticket"}, status_code=404)
+    return JSONResponse({"story": await asyncio.to_thread(story.story, ref)})
+
+
+async def ticket_shot(req: Request):
+    """GET /api/shots/{ref}/{name}: a picture a worker saved for the ticket (var/shots/<ref>/)."""
+    if not _authorized(req):
+        return _deny(req)
+    ref, name = req.path_params["ref"].strip().lower(), req.path_params["name"]
+    path = SHOTS / ref / name
+    if not re.fullmatch(r"[0-9a-f]{8}", ref) or not story.PIC.match(name) or not path.is_file():
+        return JSONResponse({"error": "no such picture"}, status_code=404)
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
+
+
 async def accounts_switch(req: Request):
     """POST /api/accounts/switch {account?: email|#, engine?: claude|gemini|auto}: the same switch as the
     /account, /claude, /gemini, /engine chat commands (synced to every node); {reply} is the chat-style result."""
@@ -1774,7 +1809,7 @@ def ticket_chat(t: board.Ticket, create: bool = False) -> str:
 def _ticket_json(t: board.Ticket, with_chat: bool = False) -> dict:
     out = {"ref": t.ref, "project": t.project, "title": t.title, "status": t.status, "jarvis": t.jarvis,
            "note": t.note, "sprint": t.sprint, "due": t.due, "url": t.url, "edited": t.edited,
-           "waits": board.waits_for(t) if t.jarvis == "Queued" else ""}
+           "waits": board.waits_for(t) if t.jarvis == "Queued" else "", "employee": t.employee}
     if t.jarvis == "Needs me":
         out["question"] = t.note        # the question waiting for his answer (the runner keeps it in the note)
         if with_chat:
@@ -1799,8 +1834,9 @@ async def board_view(req: Request):
         project, title = data.get("project", ""), (data.get("title") or "").strip()
         if project not in board.boards() or not title:
             return JSONResponse({"error": "needs a known project and a title"}, status_code=400)
+        who = employees.get(str(data.get("employee") or "")) if data.get("employee") else None
         t = await board.add_ticket(project, title, tickettext.typed_by_him(data.get("text") or "", "the app"), "the app",
-                                   queued=bool(data.get("queue")))
+                                   queued=bool(data.get("queue")), employee=who["id"] if who else "")
         return JSONResponse({"ticket": _ticket_json(t)})
     project = req.query_params.get("project", "")
     if project not in board.boards():
@@ -1826,6 +1862,7 @@ async def ticket_view(req: Request):
         if localboard.is_local_page(t.page_id):
             d = localboard.details(ref)
             d["log"] = [{**l, "line": workerview.log_line(l["line"])} for l in d["log"]]   # no raw commands (ticket 309586a5)
+            d["pictures"] = [{"name": n, "label": story.pic_label(n)} for n in story.pictures(ref)]
             return JSONResponse({"ticket": _ticket_json(t, True), **d})
         return JSONResponse({"ticket": _ticket_json(t, True), "text": "\n".join(await board.body_lines(t.page_id)), "log": []})
     data = await req.json()
@@ -1893,6 +1930,9 @@ app = Starlette(routes=[
     Route("/api/workers", workers),
     Route("/api/employees", employees_status),
     Route("/api/employees/{id}", employee_detail),
+    Route("/api/employees/{id}/history", employee_history),
+    Route("/api/story/{ref}", ticket_story),
+    Route("/api/shots/{ref}/{name}", ticket_shot),
     Route("/api/accounts/switch", accounts_switch, methods=["POST"]),
     Route("/api/app/latest", app_latest),
     Route("/api/app/apk", app_apk),
