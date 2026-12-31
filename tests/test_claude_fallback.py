@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from starlette.testclient import TestClient
 
-from core import accounts, autoanswer, brain as brain_mod, cluster, expenses, mac as mac_mod, memory, runner, usagewatch
+from core import accounts, autoanswer, brain as brain_mod, cluster, expenses, mac as mac_mod, logmask, memory, runner, usagewatch
 from core.board import Ticket
 from scripts import node_agent
 
@@ -329,8 +329,7 @@ def test_runner_worker_falls_back_to_claude_and_tick_switches_back(tmp_path, mon
             return self.returncode
 
     async def exec_(*cmd, **kw):
-        if "--" in cmd[:3]:             # the worker runs through the log-masking pipe: python mask_pipe.py -- <cmd>
-            cmd = cmd[cmd.index("--") + 1:]
+        cmd = logmask.unwrap(cmd)       # the worker runs through the log-masking pipe
         cmds.append(cmd)
         if cmd[0] != "claude":
             events = [
