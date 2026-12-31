@@ -10,6 +10,11 @@ os.environ.setdefault("HEAVY_LOCK", os.path.join(os.environ["JARVIS_VAR"], "heav
 # ...and never hands a request to the real node running Jarvis (core/relay.py): with Jarvis on a server, scripts and
 # tests on the Mac relay to it, so a test message or ticket would really reach Sanjar (ticket 14b8850d)
 os.environ["JARVIS_NO_RELAY"] = "1"
+# ...and git's global config is a temp file, so `git config --global safe.directory` (core/folderlinks._trust) never
+# touches the real one (ticket b4d809c6)
+_GITCONFIG = Path(os.environ["JARVIS_VAR"]) / "gitconfig"
+_GITCONFIG.write_text("[user]\n\tname = Jarvis Test\n\temail = test@example.invalid\n")
+os.environ["GIT_CONFIG_GLOBAL"] = str(_GITCONFIG)
 
 import pytest
 
@@ -43,6 +48,9 @@ def sign_in(monkeypatch):
 def isolated_runner_state(tmp_path, monkeypatch):
     """Tests never see Jarvis's real state files (a real requeue list made the runner call Notion)."""
     monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")
+    # the machine's real folder links (satira has one) must not change what tests see (ticket b4d809c6)
+    from core import folderlinks
+    monkeypatch.setattr(folderlinks, "LINKS_FILE", tmp_path / "folder_links.json")
     # tests see no real processes: their made-up worker pids (123, 1234) are real ones here (ticket 1f6f9959)
     monkeypatch.setattr(hands.procs, "snapshot", dict)
     monkeypatch.setattr(runner, "REQUEUE_AFTER", tmp_path / "requeue_after.json")
