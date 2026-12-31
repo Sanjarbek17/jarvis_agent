@@ -2606,11 +2606,13 @@ async function showReviews() {
   document.body.append(sheet);
   const when = at => new Date(at * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const verdict = r => r.result === "clean" ? "✅ Clean" : r.result === "problems" ? `⚠️ ${r.findings} finding${r.findings === 1 ? "" : "s"}` : "Result not recorded";
+  const kindOf = r => r.kind === "check" ? "fix check" : "review";
+  const backRow = () => h("div", { class: "eprof-back" }, h("button", { class: "eprof-close", type: "button", text: "‹ All reviews", onclick: list }));
   const list = async () => {
     try {
       const d = await api("/api/reviews");
       body.replaceChildren(...(d.reviews.length ? d.reviews.map(r => h("button", { class: "btn eprofile", type: "button", "data-review": r.ref, onclick: () => open(r.ref) },
-        h("b", { text: r.title }), h("div", { class: "muted small", text: `${r.project} · ${when(r.at)} · ${verdict(r)}${r.kind === "check" ? " · fix check" : ""}` })))
+        h("b", { text: r.title }), h("div", { class: "muted small", text: `${r.project} · ${when(r.at)} · ${verdict(r)} · ${kindOf(r)}` })))
         : [h("p", { class: "muted", text: "No finished reviews yet." })]));
     } catch (e) { body.replaceChildren(h("p", { class: "muted", text: "Couldn't load the reviews. " + (e.message || "") })); }
   };
@@ -2618,11 +2620,11 @@ async function showReviews() {
     body.replaceChildren(h("p", { class: "muted", text: "Loading…" }));
     try {
       const d = await api(`/api/reviews/${encodeURIComponent(ref)}`);
-      body.replaceChildren(h("button", { class: "eprof-close", type: "button", text: "‹ All reviews", onclick: list }),
-        h("b", { text: d.title }), h("div", { class: "muted small", text: `${d.project} · ${when(d.at)} · ${verdict(d)}` }),
+      body.replaceChildren(backRow(),
+        h("b", { text: d.title }), h("div", { class: "muted small", text: `${d.project} · ${when(d.at)} · ${verdict(d)} · ${kindOf(d)}` }),
         d.partial ? h("p", { class: "muted small", text: "Older review: only the end of the report was kept." }) : null,
         h("pre", { class: "eprof-text", text: d.report }));
-    } catch (e) { body.replaceChildren(h("button", { class: "eprof-close", type: "button", text: "‹ All reviews", onclick: list }), h("p", { class: "muted", text: "Couldn't load this review. " + (e.message || "") })); }
+    } catch (e) { body.replaceChildren(backRow(), h("p", { class: "muted", text: "Couldn't load this review. " + (e.message || "") })); }
   };
   list();
 }
