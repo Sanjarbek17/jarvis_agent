@@ -3068,7 +3068,15 @@ function empName(id, staff) {
 }
 function empAvatar(id, staff, cls = "") {
   if (!id) return h("span", { class: `wav none ${cls}`.trim(), "aria-hidden": "true", text: "?" });
-  return h("span", { class: `wav ${cls}`.trim(), "data-emp-av": id, style: `background:${avatarColor(id)}`, text: empName(id, staff)[0].toUpperCase() });
+  const av = h("span", { class: `wav ${cls}`.trim(), "data-emp-av": id, style: `background:${avatarColor(id)}`, text: empName(id, staff)[0].toUpperCase() });
+  // Their own picture over the letter; if the file is missing the letter stays (ticket c9d74ae7).
+  if (/^[a-z0-9-]+$/.test(id)) {
+    const img = h("img", { src: `/avatars/${id}.svg`, alt: "", draggable: "false" });
+    img.onerror = () => img.remove();
+    av.append(img);
+    av.classList.add("pic");
+  }
+  return av;
 }
 
 function avatarColor(name) {
