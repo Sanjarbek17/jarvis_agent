@@ -50,7 +50,7 @@ if str(HERE) not in sys.path:
 from core.paths import ROOT  # noqa: E402  (a worktree has no .env: use the main checkout's)
 load_dotenv(ROOT / ".env")
 
-from core import accounts, appserver, cluster, codewatch, filesync, folderlinks, gitsync, hands, logmask, maclink, outbox, procid, relay, workerscope  # noqa: E402
+from core import accounts, appserver, cluster, codewatch, filesync, folderlinks, gitsync, hands, logmask, maclink, outbox, parkwork, procid, relay, workerscope  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service, theater_preview  # noqa: E402
 
@@ -962,7 +962,8 @@ def _remove_worktrees(ref: str, w: dict) -> list[str]:
     return kept
 
 
-def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = False, pid: int = 0) -> dict:
+def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = False, pid: int = 0,
+                   park: bool = False) -> dict:
     """The runner is done with this worker: optionally stop it, then drop its worktrees and its entry.
 
     `pid` says which worker it means: a cleanup that arrives late (the node was unreachable, ticket ce881bd7) must not
@@ -982,13 +983,18 @@ def worker_cleanup(ref: str, remove_worktrees: bool = True, stop_proc: bool = Fa
         _run_cmd([sys.executable, str(HERE / "scripts" / "real_chrome.py"), "close", "--owner", ref], timeout=60.0)
 
     kept: list[str] = []
+    if park and w and not w.get("worktrees") and w.get("cwd") and not _entry_alive(w):
+        # it ran in the main checkout and was stopped: its edits must not block every later merge (ticket b874cfda)
+        if repo := _git_root(Path(str(w["cwd"]))):
+            if note := parkwork.park_unfinished(repo, ref):
+                kept.append(note)
     if remove_worktrees and w:
         if _entry_alive(w):
             with _workers_file() as workers:
                 if (workers.get(ref) or {}).get("pid") == w.get("pid"):
                     workers[ref]["unwanted"] = True
             return {"ok": True, "stopped": stopped, "kept": kept, "host": NODE_NAME, "running": True}
-        kept = _remove_worktrees(ref, w)
+        kept += _remove_worktrees(ref, w)
         _drop_entry(ref, w)
     return {"ok": True, "stopped": stopped, "kept": kept, "host": NODE_NAME}
 
@@ -1448,7 +1454,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         with contextlib.suppress(Exception):
             body = await request.json()
         return JSONResponse(await asyncio.to_thread(worker_cleanup, ref, bool(body.get("remove_worktrees", True)), True,
-                                                    int(body.get("pid") or 0)))
+                                                    int(body.get("pid") or 0), bool(body.get("park"))))
 
     async def workers_cleanup(request: Request) -> JSONResponse:
         if not _auth_ok(request):
@@ -1458,7 +1464,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         with contextlib.suppress(Exception):
             body = await request.json()
         return JSONResponse(await asyncio.to_thread(worker_cleanup, ref, bool(body.get("remove_worktrees", True)), False,
-                                                    int(body.get("pid") or 0)))
+                                                    int(body.get("pid") or 0), bool(body.get("park"))))
 
     async def workers_shot(request: Request) -> Response:
         if not _auth_ok(request):
@@ -1723,11 +1729,11 @@ async def rpc_cli(method: str, path: str, body_raw: bytes) -> dict:
     if p.startswith("/workers/stop/") and method == "POST":
         ref = p.removeprefix("/workers/stop/")
         return await asyncio.to_thread(worker_cleanup, ref, bool(data.get("remove_worktrees", True)), True,
-                                       int(data.get("pid") or 0))
+                                       int(data.get("pid") or 0), bool(data.get("park")))
     if p.startswith("/workers/cleanup/") and method == "POST":
         ref = p.removeprefix("/workers/cleanup/")
         return await asyncio.to_thread(worker_cleanup, ref, bool(data.get("remove_worktrees", True)), False,
-                                       int(data.get("pid") or 0))
+                                       int(data.get("pid") or 0), bool(data.get("park")))
     if p.startswith("/workers/shot/") and method == "GET":
         rest = p.removeprefix("/workers/shot/")
         ref, _, name = rest.partition("/")

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, logmask, maclink, origin, procid, ramguard, remote, reports, restartwait, reviewlog, serverdocs, showfirst, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, logmask, maclink, origin, parkwork, procid, ramguard, remote, reports, restartwait, reviewlog, serverdocs, showfirst, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -511,11 +511,11 @@ def _settle_owed(host: str, ref: str, pid: int | None = None) -> None:
         _save_owed(data)
 
 
-async def _release_remote(host: str, ref: str, pid: int, stop: bool) -> dict:
+async def _release_remote(host: str, ref: str, pid: int, stop: bool, park: bool = False) -> dict:
     """Tell the node we're done with this worker (already noted with _owe_cleanup). Raises when it can't be reached:
     it stays owed then."""
     call = remote.stop_remote_worker if stop else remote.cleanup_remote_worker
-    res = await call(host, ref, remove_worktrees=True, pid=pid)
+    res = await call(host, ref, remove_worktrees=True, pid=pid, **({"park": True} if park else {}))
     if not res.get("ok"):
         raise RuntimeError(res.get("error") or f"{host} refused the cleanup")
     _settle_owed(host, ref, pid)
@@ -2579,7 +2579,7 @@ class Runner:
                     _set_worker(card.ref, None)
                 try:
                     if is_remote:
-                        clean = await _release_remote(host, card.ref, **release)
+                        clean = await _release_remote(host, card.ref, **release, park=stopped is not None)
                         kept = list(clean.get("kept") or [])
                         if remote_handle and remote_handle.remote_shots:
                             await remote.download_remote_shots(host, card.ref, remote_handle.remote_shots, shots)
@@ -2591,6 +2591,11 @@ class Runner:
                         await close_chrome_of(card.ref)          # the Chrome windows it opened for this ticket
                         kept = [why for repo, wt in worktrees
                                 if (why := await asyncio.to_thread(remove_worktree, repo, wt, card.ref))]
+                        if stopped is not None and not worktrees:       # it worked in the main checkout (ticket b874cfda)
+                            roots = {r for d in dirs if (r := await asyncio.to_thread(git_root, d))}
+                            for repo in sorted(roots):
+                                if note := await asyncio.to_thread(parkwork.park_unfinished, repo, card.ref):
+                                    kept.append(note)
                 except Exception as e:
                     kept = [f"cleanup failed: {e}"]
                 if kept:

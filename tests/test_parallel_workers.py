@@ -51,7 +51,7 @@ def setup(monkeypatch, tmp_path, repo, modes):
     seen = {}
 
     async def exec_(*cmd, cwd=None, **kw):
-        ref = next(r for r in modes if f"Ticket {r} " in cmd[2])
+        ref = next(r for r in modes if f"Ticket {r} " in " ".join(map(str, cmd)))
         seen[ref] = {"cmd": list(cmd), "cwd": cwd}
         mode, wait = modes[ref]
         return await real_exec(sys.executable, str(script), mode, f"ticket-{ref}", str(wait), cwd=cwd,
@@ -94,7 +94,7 @@ def test_second_worker_gets_its_own_worktree_branch_and_session(monkeypatch, tmp
     wt = tmp_path / "proj-wt-bbbb2222"
     assert seen["aaaa1111"]["cwd"] == repo / "app"                     # the first: main checkout
     assert seen["bbbb2222"]["cwd"] == wt / "app"                        # the second: its own copy
-    prompt = seen["bbbb2222"]["cmd"][2]
+    prompt = " ".join(map(str, seen["bbbb2222"]["cmd"]))
     assert "branch\n`ticket-bbbb2222`" in prompt and str(wt) in prompt
     assert "--resume" not in seen["aaaa1111"]["cmd"] and "--conversation" not in seen["aaaa1111"]["cmd"]
     assert "--resume" not in seen["bbbb2222"]["cmd"] and "--conversation" not in seen["bbbb2222"]["cmd"]
@@ -185,3 +185,26 @@ def test_node_agent_can_parallel_checks_its_own_repo(tmp_path, monkeypatch):
     no = node_agent.worker_can_parallel({"folders": ["plain"]})
     assert no["parallel"] is False and "not a git repo" in no["why"]
     assert node_agent.worker_can_parallel({"folders": ["missing"]})["parallel"] is False
+
+
+def test_a_stopped_worker_in_the_main_checkout_leaves_it_clean_on_dev(monkeypatch, tmp_path):
+    """Ticket 331f526e was dropped half-way and left four files in the main checkout, blocking three merges."""
+    repo = make_repo(tmp_path)
+    setup(monkeypatch, tmp_path, repo, {"dddd4444": ("dirty", 5.0)})
+    # the fake worker writes half.txt into its cwd (repo/app) = the main checkout
+
+    async def notify(c, kind, text, photos):
+        pass
+
+    async def go():
+        r = runner.Runner(notify)
+        t = asyncio.create_task(r._work(card("dddd4444")))
+        await asyncio.sleep(1.0)
+        assert (repo / "app" / "half.txt").exists()
+        await r.stop_and_wait("dddd4444", "dropped")
+        await t
+
+    asyncio.run(go())
+    assert git(repo, "status", "--porcelain") == ""
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() == "dev"
+    assert git(repo, "show", "ticket-dddd4444-unfinished:app/half.txt") == "x"
