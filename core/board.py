@@ -107,10 +107,8 @@ def clean_host(host: str) -> str:
 
 
 def named_host(text: str) -> str:
-    """The machine a ticket title or handoff names at its start ("On the Mac, redact ...", "On satira, restart ..."),
-    else "". Root cause of tickets 75fa1774 and 865537fa (Mac-only log/transcript cleanup that ran on namangan): the
-    machine a ticket needed lived only in its words and each filer had to remember to pass a host, so a filer that
-    didn't (or ran old code) made an unpinned ticket. Now the one place that stores a ticket reads it too."""
+    """The machine a ticket title or handoff names at its start ("On the Mac, redact ...", "On satira, restart
+    ..."), else "". See tickets 75fa1774, 865537fa and 45423fb7."""
     m = re.match(r"\s*(?:on|run on|do on) (?:the )?([\w-]+?)\s*(?:,|:|\s+(?:only|itself)\b)", text or "", re.I)
     if not m:
         return ""
@@ -416,7 +414,8 @@ async def _add_ticket(project: str, title: str, text: str, source: str, queued: 
                       after: str = "") -> Ticket:
     """A new ticket on the project's board, queued for Jarvis unless queued=False. text: the whole ticket text
     (core/tickettext.py writes it for a request from Sanjar). source: where he asked. host: the machine this one
-    ticket must run on (boards on the Mac only; others take their project's host). employee: the one it is for;
+    ticket must run on (boards on the Mac only; others take their project's host); when empty, a leading
+    "On the Mac, ..." in the title picks it (local boards only). employee: the one it is for;
     only local boards store it, Notion and GitHub tickets get it written as the first line of the text."""
     if employee and not localboard.is_local(project):
         text = f"For employee: {employee}\n\n{text}"
