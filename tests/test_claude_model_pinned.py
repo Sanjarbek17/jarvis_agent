@@ -1,4 +1,9 @@
 """Ticket 00b07e81: node workers must run on the requested model, and a wrong model must be reported."""
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
 from core import claudecli, runner
 import scripts.node_agent as node_agent
 
@@ -60,3 +65,54 @@ def test_second_update_while_one_runs_does_not_stack(monkeypatch):
         assert res["ran"] is False and res["running"] is True
     finally:
         claudecli._lock.release()
+
+
+def _slow_node(tmp_path, monkeypatch, body=b"new binary", checksum=None):
+    """A node on 2.1.1 whose `claude update` fails and whose curl delivers 4 bytes per call, resuming."""
+    versions = tmp_path / "versions"
+    versions.mkdir()
+    (versions / "2.1.1").write_bytes(b"old")
+    (versions / "2.1.2").write_bytes(b"")          # the placeholder a failed `claude update` leaves
+    link = tmp_path / "claude"
+    link.symlink_to(versions / "2.1.1")
+    monkeypatch.setattr(claudecli, "VERSIONS", versions)
+    monkeypatch.setattr(claudecli, "LINK", link)
+    monkeypatch.setattr(claudecli, "PARTS", tmp_path / "parts")
+    monkeypatch.setattr(claudecli, "STAMP", tmp_path / "stamp")
+    monkeypatch.setattr(claudecli.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(claudecli.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(claudecli.accounts, "claude_cli", lambda: str(link))
+    monkeypatch.setattr(claudecli, "version", lambda: link.readlink().name)
+    monkeypatch.setattr(claudecli.time, "sleep", lambda s: None)
+    manifest = {"platforms": {"linux-x64": {"size": len(body),
+                                            "checksum": checksum or hashlib.sha256(body).hexdigest()}}}
+    monkeypatch.setattr(claudecli, "_fetch", lambda url: "2.1.2\n" if url.endswith("latest") else json.dumps(manifest))
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[1] == "update":
+            return subprocess.CompletedProcess(cmd, 1, stdout="Error: Download timed out: exceeded the total deadline")
+        part = Path(cmd[cmd.index("-o") + 1])
+        have = part.read_bytes() if part.exists() else b""
+        part.write_bytes(have + body[len(have):len(have) + 4])
+        return subprocess.CompletedProcess(cmd, 0 if len(have) + 4 >= len(body) else 28)
+    monkeypatch.setattr(claudecli.subprocess, "run", run)
+    return link, calls
+
+
+def test_slow_node_finishes_the_update_by_resuming(tmp_path, monkeypatch):
+    link, calls = _slow_node(tmp_path, monkeypatch)
+    res = claudecli.update()
+    assert (res["before"], res["after"]) == ("2.1.1", "2.1.2")
+    assert link.read_bytes() == b"new binary"
+    assert len(calls) == 4                         # the failed update, then three resumed pieces
+    assert (tmp_path / "stamp").exists()
+
+
+def test_bad_checksum_keeps_the_old_cli_and_is_retried(tmp_path, monkeypatch):
+    link, _ = _slow_node(tmp_path, monkeypatch, checksum="0" * 64)
+    res = claudecli.update()
+    assert res["after"] == "2.1.1" and link.read_bytes() == b"old"
+    assert "checksum" in res["output"]
+    assert not (tmp_path / "stamp").exists()       # a failed update does not count as checked
