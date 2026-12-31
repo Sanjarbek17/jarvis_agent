@@ -2620,10 +2620,11 @@ async function showReviews() {
     body.replaceChildren(h("p", { class: "muted", text: "Loading…" }));
     try {
       const d = await api(`/api/reviews/${encodeURIComponent(ref)}`);
-      body.replaceChildren(backRow(),
+      // replaceChildren turns a null child into the text "null": only real nodes go in (ticket ae661148).
+      body.replaceChildren(...[backRow(),
         h("b", { text: d.title }), h("div", { class: "muted small", text: `${d.project} · ${when(d.at)} · ${verdict(d)} · ${kindOf(d)}` }),
         d.partial ? h("p", { class: "muted small", text: "Older review: only the end of the report was kept." }) : null,
-        h("pre", { class: "eprof-text", text: d.report }));
+        h("pre", { class: "eprof-text", text: d.report })].filter(Boolean));
     } catch (e) { body.replaceChildren(backRow(), h("p", { class: "muted", text: "Couldn't load this review. " + (e.message || "") })); }
   };
   list();
