@@ -1,4 +1,4 @@
-"""A finished ticket is not re-queued while another open ticket already carries its follow-up (ticket 6e115263)."""
+"""A finished ticket is not re-queued while another open ticket already carries its follow-up (tickets 6e115263, 02ae4ba8)."""
 import asyncio
 from types import SimpleNamespace as NS
 
@@ -15,8 +15,8 @@ def _server(monkeypatch, tmp_path):
     return tools.make_server("Telegram")
 
 
-def T(ref, title, status="", jarvis=""):
-    return NS(ref=ref, title=title, status=status, jarvis=jarvis)
+def T(ref, title, status="", jarvis="", employee=""):
+    return NS(ref=ref, title=title, status=status, jarvis=jarvis, employee=employee)
 
 
 def test_covering_finds_open_ticket_naming_ref():
@@ -28,19 +28,51 @@ def test_covering_finds_open_ticket_naming_ref():
 
 
 def test_text_counts_and_finished_or_self_do_not():
-    ts = [T("3245ed9a", "Merge", jarvis="Done"), T("c1", "x", jarvis="Queued")]
-    ts[1].ref = "c1c1c1c1"
-    assert covered.covering("5018f892", ts, lambda t: "see ticket 5018f892") == "c1c1c1c1"
-    assert covered.covering("5018f892", [ts[0]], lambda t: "5018f892") == ""
-    assert covered.covering("5018f89", ts, lambda t: "5018f892") == ""   # a ref is not a prefix match
+    ts = [T("3245ed9a", "Merge", jarvis="Done"), T("c1c1c1c1", "x", jarvis="Queued")]
+    assert covered.covering("5018f892", ts, lambda t: "please merge ticket 5018f892 into dev") == "c1c1c1c1"
+    assert covered.covering("5018f892", [ts[0]], lambda t: "merge 5018f892") == ""
+    assert covered.covering("5018f89", ts, lambda t: "merge 5018f892") == ""   # a ref is not a prefix match
+
+
+def test_review_ticket_does_not_cover():
+    ts = [T("rev00001", "Review: Finish merge of 5018f892", jarvis="Queued"),
+          T("rev00002", "Check", jarvis="Queued", employee="code-reviewer")]
+    assert covered.covering("5018f892", ts, lambda t: "review of ticket 5018f892, merge ok") == ""
+
+
+def test_mere_mention_does_not_cover_and_mutual_mentions_both_queue():
+    a, b = T("aaaaaaaa", "Phase 1", jarvis="To do"), T("bbbbbbbb", "Phase 2", jarvis="To do")
+    text = {"aaaaaaaa": "builds on bbbbbbbb; merge later", "bbbbbbbb": "needs aaaaaaaa first\nmerge the rest"}
+    assert covered.covering("aaaaaaaa", [a, b], lambda t: text[t.ref]) == ""
+    assert covered.covering("bbbbbbbb", [a, b], lambda t: text[t.ref]) == ""
 
 
 def test_queue_ticket_refuses_when_follow_up_exists(monkeypatch, tmp_path):
     s = _server(monkeypatch, tmp_path)
-    done = localboard.add_ticket("Jarvis", "Pin node name", "body", queued=False)
-    localboard.update(localboard.get(done.ref if hasattr(done, "ref") else done), jarvis="Done")
-    ref = done.ref if hasattr(done, "ref") else done
+    ref = localboard.add_ticket("Jarvis", "Pin node name", "body", queued=False).ref
+    localboard.update(localboard.get(ref), jarvis="Done")
     localboard.add_ticket("Jarvis", "Finish merge", f"merge ticket-{ref} into dev", queued=True)
     out = str(asyncio.run(s.call_tool("queue_ticket", {"project": "Jarvis", "ticket": ref})))
     assert "NOT queued" in out and "already names it" in out
     assert localboard.get(ref).jarvis == "Done"
+
+
+def test_queue_ticket_ignores_open_review(monkeypatch, tmp_path):
+    s = _server(monkeypatch, tmp_path)
+    ref = localboard.add_ticket("Jarvis", "Pin node name", "body", queued=False).ref
+    localboard.update(localboard.get(ref), jarvis="Done")
+    localboard.add_ticket("Jarvis", "Review: Pin node name", f"review of ticket {ref}, merge into dev", queued=True)
+    out = str(asyncio.run(s.call_tool("queue_ticket", {"project": "Jarvis", "ticket": ref})))
+    assert "NOT queued" not in out
+
+
+def test_add_to_ticket_refusal_forwards_addition(monkeypatch, tmp_path):
+    s = _server(monkeypatch, tmp_path)
+    ref = localboard.add_ticket("Jarvis", "Pin node name", "body", queued=False).ref
+    localboard.update(localboard.get(ref), jarvis="Done")
+    cover = localboard.add_ticket("Jarvis", "Finish merge", f"merge ticket-{ref} into dev", queued=True).ref
+    out = str(asyncio.run(s.call_tool("add_to_ticket", {"project": "Jarvis", "ticket": ref,
+                                                         "request": "also rename the node file"})))
+    assert f"passed on to open ticket {cover}" in out and "isn't queued again" in out
+    assert localboard.get(ref).jarvis == "Done"
+    assert "rename the node file" in str(localboard.details(cover)["log"])

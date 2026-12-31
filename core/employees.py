@@ -64,27 +64,44 @@ KEYWORDS = {                      # job -> words in a ticket that point to it (c
 DEFAULT = "builder"
 
 
+_PREAMBLE = re.compile(r"\A\s*Needed by ticket .*?so the lead files it here\.\s*", re.S)
+_DOER = r"(?:have|let|ask|get|tell) (?:a|an|the|our) {n}\b|\b(?:a|an|the) {n} (?:should|must|will|needs? to|can|has to)\b"
+_CHANGE_OPENING = re.compile(r"\A\W*(?:please )?(?:fix|make|add|move|change|rename|remove|replace|stop|let|show|use|build|implement|"
+                             r"update|refactor|write|create|set|turn|wire|handle|keep|split|merge|drop)\b(?! sure\b)")
+
+
 def pick(title: str, text: str = "", exclude: str = "") -> str:
-    """The employee a ticket with no explicit one goes to (the lead assigns by job): the one it says leads it
-    ("led by the Game Designer"), else the best keyword match, else the Builder (never `exclude`). "" only if no one else is on the staff.
+    """The employee a ticket with no explicit one goes to (the lead assigns by job). In order: the one it says leads it
+    ("led by the Game Designer"), the one it names as the doer ("Have a builder ...", "A Tester should ..."), a request
+    that opens with a change (fix, make, add, move, "In `file`, ...") goes to a Builder, then trigger words as whole words
+    in the title only (never the body), else the Builder (never `exclude`). "" only if no one else is on the staff.
     exclude: an employee never chosen (the one who handed the work over)."""
     st = staff()
     if not st:
         return ""
-    low = f"{title}\n{text}".lower()
+    others = [e for e in st if e != exclude]
+    builder = next((e for e in others if e == DEFAULT or e.startswith(DEFAULT)), others[0] if others else "")
+    body = _PREAMBLE.sub("", text or "", count=1)
+    low = f"{title}\n{body}".lower()
     for emp, e in st.items():
         if emp == exclude:
             continue
         for name in {e["name"].lower(), emp}:
             if re.search(r"\b(led|lead|owned|run) by (the )?" + re.escape(name) + r"\b", low):
                 return emp
-    head = f"{title}\n{text[:1500]}".lower()
-    best = max(((sum(k in head for k in kw), emp) for emp, kw in KEYWORDS.items() if emp in st and emp != exclude), default=(0, ""))
+    head = f"{title}\n{body[:1500]}".lower()
+    for emp in others:
+        for name in {st[emp]["name"].lower(), emp}:
+            if re.search(_DOER.format(n=re.escape(name)), head):
+                return emp
+    t = " ".join((title or "").split()).lower()
+    if builder and (_CHANGE_OPENING.match(t) or (t.startswith("in ") and "`" in t[:120])):
+        return builder
+    best = max(((sum(bool(re.search(r"\b" + re.escape(k.strip()) + r"\b", t)) for k in kw), emp)
+                for emp, kw in KEYWORDS.items() if emp in st and emp != exclude), default=(0, ""))
     if best[0]:
         return best[1]
-    # no keyword: the Builder, or another one of its kind (builder-2) when the Builder handed it over
-    others = [e for e in st if e != exclude]
-    return next((e for e in others if e == DEFAULT or e.startswith(DEFAULT)), others[0] if others else "")
+    return builder
 
 
 def describe_staff() -> str:

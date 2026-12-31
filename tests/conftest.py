@@ -54,6 +54,17 @@ def sign_in(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_claude_search(monkeypatch):
+    """websearch's `claude -p` fallback would use the shared Claude login: blocked unless a test stubs it (ticket b971ba26)."""
+    from core import websearch
+
+    async def blocked(*a, **k):
+        pytest.fail("test started a real `claude` web search: stub websearch._claude_search")  # not an Exception: search() would swallow it
+
+    monkeypatch.setattr(websearch, "_claude_search", blocked)
+
+
+@pytest.fixture(autouse=True)
 def isolated_runner_state(tmp_path, monkeypatch):
     """Tests never see Jarvis's real state files (a real requeue list made the runner call Notion)."""
     monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")
@@ -150,6 +161,11 @@ def isolated_runner_state(tmp_path, monkeypatch):
         return real_write(path, data)
 
     monkeypatch.setattr(accounts, "_write_json_0600", _guarded_write)
+    # Never the real agy binary from brain.py: an unstubbed ensure_agy_mcp ran `agy mcp add jarvis` and put a throwaway
+    # key in ~/.gemini/config/mcp_config.json, cutting the live brain off from its tools (ticket 80c77866). A missing
+    # binary makes subprocess raise OSError, which ensure_agy_mcp already handles (tests that fake subprocess.run still work).
+    from core import brain
+    monkeypatch.setattr(brain, "AGY_CLI", str(tmp_path / "no-agy-in-tests"))
     monkeypatch.setattr(accounts, "read_os_credential", lambda: None)
     monkeypatch.setattr(accounts, "write_os_credential", lambda payload: True)
 

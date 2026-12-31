@@ -61,3 +61,18 @@ def test_duplicate_needs_prefix_and_a_real_ref():
     o = [sm.Open("a1", "Other ticket 4fdbfd93 fix"), sm.Open("b2", sm.PREFIX + "Something else", "about 4fdbfd93")]
     assert sm.duplicate(sm.PREFIX + "New words", "4fdbfd93", o) == "b2"
     assert sm.duplicate(sm.PREFIX + "New words", "ab", o) == ""
+
+
+def test_a_cause_ticket_goes_to_the_builder(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock
+    from core import selfmistake as sm
+    add = AsyncMock(return_value=NS(ref="n1"))
+    monkeypatch.setattr(sm.board, "boards", lambda: {sm.PROJECT: "local"})
+    monkeypatch.setattr(sm.board, "all_tickets", AsyncMock(return_value=[]))
+    monkeypatch.setattr(sm.board, "add_ticket", add)
+    monkeypatch.setattr(sm, "passing", lambda *a: "")
+    monkeypatch.setattr(sm.origin, "label", lambda *a: "chat")
+    asyncio.run(sm.file("Gave a ticket to the wrong employee", "It chose the Tester", "n", "n", "abc12345", None, "chat"))
+    assert add.call_args.kwargs["employee"] == "builder"
