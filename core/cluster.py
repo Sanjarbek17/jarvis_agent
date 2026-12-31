@@ -481,6 +481,18 @@ def _safe_extract_member(member: tarfile.TarInfo, dest_dir: Path) -> Path | None
     return dest_dir / rel
 
 
+def _mirror_pending_reports(src: Path) -> None:
+    """The holder's saved-report folder is a list of what is still being delivered: a file there is removed once its
+    report was handled. The restore only copies files in, so those removals never reached this node and every report
+    ever in flight stayed here, to be sent again when this node starts as the holder (ticket 57a19179). Mirror the
+    folder: what the holder no longer has is handled."""
+    dst = STATE / "pending_reports"
+    keep = {p.name for p in src.glob("*.json")} if src.is_dir() else set()
+    for p in dst.glob("*.json") if dst.is_dir() else ():
+        if p.name not in keep:
+            p.unlink(missing_ok=True)
+
+
 def unpack_state(blob: bytes) -> dict:
     """Extract hot state archive atomically into local VAR/STATE/config. Returns _cluster_meta dict."""
     meta: dict = {}
@@ -542,6 +554,7 @@ def unpack_state(blob: bytes) -> dict:
                 tmp = dst.with_name(f".{dst.name}.sync.tmp")
                 tmp.write_bytes(item.read_bytes())
                 tmp.replace(dst)
+            _mirror_pending_reports(src_state / "pending_reports")
 
         src_var = tmp_root / "var"
         if src_var.is_dir():

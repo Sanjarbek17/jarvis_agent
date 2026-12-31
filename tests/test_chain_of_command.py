@@ -284,3 +284,22 @@ def test_add_task_refuses_when_the_named_report_already_has_follow_ups(monkeypat
     assert "ff39bd54" in out and "88e72d28" not in out and add.call_count == 0
     asyncio.run(fn(refile=True, **kw))
     assert add.call_count == 1
+
+
+def test_handoff_host_comes_from_where_the_item_says_it_runs(monkeypatch):
+    monkeypatch.setattr(runner.board, "HOSTS", ("mac", "satira"), raising=False)
+    assert runner._handoff_host("On the Mac, redact the secrets in `var/logs/x.jsonl`.") == "mac"
+    assert runner._handoff_host("On the Mac: scan the logs") == "mac"
+    assert runner._handoff_host("On satira, restart Jarvis") == "satira"
+    assert runner._handoff_host("On the other hand, fix it") == ""
+    assert runner._handoff_host("Fix the crash on the Mac app") == ""
+
+
+def test_a_handoff_for_the_mac_is_filed_pinned_to_the_mac(monkeypatch, tmp_path):
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[]))
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    asyncio.run(r._file_handoffs(CARD, ["On the Mac, run a scan of var/logs/*.jsonl and redact every .env value."]))
+    assert add.call_args.kwargs["host"] == "mac"

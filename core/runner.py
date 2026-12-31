@@ -2820,7 +2820,8 @@ class Runner:
             try:
                 made.append(await board.add_ticket(project, _handoff_title(item), text,
                                                    f"{card.employee} via the lead", queued=True, employee=who,
-                                                   prev=card.ref if project == card.project else ""))
+                                                   prev=card.ref if project == card.project else "",
+                                                   host=_handoff_host(item)))
                 filed.setdefault(card.ref, []).append(item)
                 HANDOFFS_FILED.write_text(json.dumps(filed))
                 log.info("%s: handoff filed as %s", card.ref, made[-1].ref)
@@ -2897,6 +2898,19 @@ def _handoff_project(item: str, default: str) -> str:
             if name.lower() == m.group(1).strip().lower():
                 return name
     return default
+
+
+def _handoff_host(item: str) -> str:
+    """The machine a handoff names at its start ("On the Mac, redact ...", "On satira, restart ..."), else "" (the
+    project's own). Root cause of ticket 45423fb7: the filer never passed a host, so "On the Mac, ..." became an unpinned
+    ticket, ran on a server where the file does not exist, and was marked Done with the work not done."""
+    m = re.match(r"\s*(?:on|run on|do on) (?:the )?([\w-]+?)\s*(?:,|:|\s+(?:only|itself)\b)", item, re.I)
+    if not m:
+        return ""
+    try:
+        return board.clean_host(m.group(1))
+    except ValueError:
+        return ""
 
 
 async def close_project_tickets(project: str, why: str) -> list[Ticket]:
