@@ -5,7 +5,6 @@ import base64
 import io
 import subprocess
 import tarfile
-from unittest.mock import AsyncMock
 
 import pytest
 from starlette.testclient import TestClient
@@ -66,9 +65,9 @@ def test_unsafe_archive_is_refused(tmp_path):
     assert not (tmp_path / "escape.txt").exists()
 
 
-def test_node_agent_file_endpoints(tmp_path, monkeypatch):
+def test_node_agent_file_endpoints(tmp_path, monkeypatch, no_supervisor):
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
-    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))   # never asks the real nodes
+    no_supervisor()
     monkeypatch.setattr(node_agent, "DEV", tmp_path / "dev")
     (tmp_path / "dev").mkdir()
     src = tmp_path / "local"

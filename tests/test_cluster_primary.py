@@ -54,7 +54,7 @@ def _ops(node, clock, running, **kw):
     )
 
 
-def test_primary_namangan_reclaims_from_mac_through_heartbeats(tmp_path, monkeypatch):
+def test_primary_namangan_reclaims_from_mac_through_heartbeats(tmp_path, monkeypatch, no_supervisor):
     monkeypatch.setenv("JARVIS_PRIMARY", "namangan")
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
     monkeypatch.setattr(node_agent, "FAILBACK_DELAY", 0)
@@ -65,7 +65,7 @@ def test_primary_namangan_reclaims_from_mac_through_heartbeats(tmp_path, monkeyp
     ops = _ops("namangan", clock, running, fetch_peer_status=AsyncMock(return_value=None))
     headers = {"Authorization": "Bearer tok"}
     tick = node_agent.supervisor_tick
-    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))   # this test drives the ticks
+    no_supervisor()   # this test drives the ticks
 
     with TestClient(node_agent.build_app(ops)) as client:
         assert client.get("/cluster/status", headers=headers).json()["primary"] == "namangan"
@@ -329,7 +329,7 @@ def test_primary_resets_failback_timer_when_internet_drops_even_with_stale_peers
     assert not running["satira"]
 
 
-def test_stale_reclaim_at_cleared_on_non_primary_and_expired(tmp_path, monkeypatch):
+def test_stale_reclaim_at_cleared_on_non_primary_and_expired(tmp_path, monkeypatch, no_supervisor):
     monkeypatch.setenv("JARVIS_CLUSTER_NODES", "satira,madaniyat,namangan,andijon")
     monkeypatch.setenv("JARVIS_PRIMARY", "satira")
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
@@ -340,7 +340,7 @@ def test_stale_reclaim_at_cleared_on_non_primary_and_expired(tmp_path, monkeypat
         "andijon": "http://andijon.test",
     }
     monkeypatch.setattr(cluster, "node_urls", lambda: dict(urls))
-    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))
+    no_supervisor()
     _, state_dir, _ = _patch_cluster_dirs(monkeypatch, tmp_path / "nam", "namangan")
     monkeypatch.setattr(node_agent, "STATE", state_dir)
 
@@ -366,7 +366,7 @@ def test_stale_reclaim_at_cleared_on_non_primary_and_expired(tmp_path, monkeypat
         assert cluster.load_lease()["reclaim_at"] == 0.0
 
 
-def test_primary_without_session_clears_reclaim_and_never_reclaims(tmp_path, monkeypatch):
+def test_primary_without_session_clears_reclaim_and_never_reclaims(tmp_path, monkeypatch, no_supervisor):
     monkeypatch.setenv("JARVIS_CLUSTER_NODES", "satira,madaniyat,namangan,andijon")
     monkeypatch.setenv("JARVIS_PRIMARY", "satira")
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "tok")
@@ -392,7 +392,7 @@ def test_primary_without_session_clears_reclaim_and_never_reclaims(tmp_path, mon
     # Even if reclaim_at were set, /cluster/heartbeat refuses reclaim without a session
     saved["reclaim_at"] = 995.0
     cluster.save_lease(saved)
-    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))
+    no_supervisor()
     with TestClient(node_agent.build_app(ops)) as client:
         hb = client.post("/cluster/heartbeat", json={"holder": "madaniyat", "tier": 2},
                          headers={"Authorization": "Bearer tok"}).json()

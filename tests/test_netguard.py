@@ -51,10 +51,19 @@ def test_the_real_jarvis_is_never_started_or_stopped(reached):
         subprocess.Popen(["systemctl", "--user", "--no-block", "restart", "jarvis-node.service"])
     assert [r.split(" (from")[0] for r in reached][0] == "systemctl --user start jarvis.service"
     assert "jarvis-node.service" in reached[-1]
+    for unit in ("jarvis.service", "jarvis-proxy.service"):
+        for verb in (["restart"], ["reload"], ["reload-or-restart"], ["enable", "--now"], ["disable", "--now"]):
+            assert netguard._touches_jarvis(["systemctl", "--user", *verb, unit]), (verb, unit)
     reached.clear()
     for harmless in (["systemctl", "--user", "is-active", "jarvis.service"],
                      ["systemctl", "--user", "stop", "jarvis-wrapper-test-1.service"], "echo start jarvis"):
         assert not netguard._touches_jarvis(harmless)
+
+
+def test_a_second_install_changes_nothing():
+    before = subprocess.Popen.__init__, socket.getaddrinfo, socket.socket.connect
+    netguard.install()
+    assert (subprocess.Popen.__init__, socket.getaddrinfo, socket.socket.connect) == before
 
 
 def test_this_machine_stays_reachable(reached):
@@ -64,13 +73,12 @@ def test_this_machine_stays_reachable(reached):
     assert reached == []
 
 
-def test_the_fixture_fails_a_test_that_reached_out(reached, request):
-    from tests.conftest import fail_if_reached
+def test_the_fixture_fails_a_test_that_reached_out(reached):
     reached.append("api.notion.com:443")
     with pytest.raises(pytest.fail.Exception, match="api.notion.com"):
-        fail_if_reached()
+        netguard.fail_if_reached()
     assert reached == []                      # the next test starts clean
-    fail_if_reached()
+    netguard.fail_if_reached()
 
 
 def test_notion_and_github_cards_read_as_empty(reached):

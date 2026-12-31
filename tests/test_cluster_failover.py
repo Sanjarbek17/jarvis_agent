@@ -121,9 +121,9 @@ def test_verify_bearer_constant_time(monkeypatch):
     assert cluster.verify_bearer("Bearer top-secret-token") is False
 
 
-def test_node_agent_endpoints_and_split_brain_yield(tmp_path, monkeypatch):
+def test_node_agent_endpoints_and_split_brain_yield(tmp_path, monkeypatch, no_supervisor):
     monkeypatch.setenv("JARVIS_CLUSTER_TOKEN", "cluster-tok")
-    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))   # never asks the real nodes
+    no_supervisor()
     root = tmp_path / "agent"
     _, state_dir, _ = _patch_cluster_dirs(monkeypatch, root, "andijon")
     monkeypatch.setattr(node_agent, "STATE", state_dir)
@@ -707,7 +707,7 @@ def test_startup_online_message_never_alerts_on_standby_even_with_recovered_from
     assert "Jarvis is back on Satira. " in (cluster.startup_online_message("satira", "satira", recovered_from="") or "")
 
 
-def test_node_agent_follow_dev_pulls_clean_checkout(tmp_path, monkeypatch):
+def test_node_agent_follow_dev_pulls_clean_checkout(tmp_path, monkeypatch, no_supervisor):
     import subprocess
 
     def _git(repo: Path, *args: str) -> str:
@@ -741,7 +741,7 @@ def test_node_agent_follow_dev_pulls_clean_checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(node_agent, "REMOTE_WORKERS", state_dir / "remote_workers.json")
     monkeypatch.setattr(node_agent.gitsync, "DEV", dev_dir)
     monkeypatch.setattr(node_agent.gitsync, "github_remote_url", lambda repo: "https://github.com/Sanjarbek17/jarvis.git")
-    monkeypatch.setattr(node_agent, "supervisor_tick", AsyncMock(return_value="off"))
+    no_supervisor()
 
     restarts = []
     ops = node_agent.ClusterOps(
