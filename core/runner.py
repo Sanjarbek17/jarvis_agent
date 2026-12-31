@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .paths import VAR
-from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, reviewlog, serverdocs, tgfmt, tickettext, usagewatch, workerscope, workerview
+from . import accounts, autoanswer, autoreview, board, employees, folderlinks, gitsync, hands, hookset, grants, localboard, maclink, origin, procid, ramguard, remote, reports, restartwait, reviewlog, serverdocs, showfirst, tgfmt, tickettext, usagewatch, workerscope, workerview
 from .brain import BRAIN_MODEL   # workers run on the same model as the Jarvis brain (Opus)
 from .board import Ticket
 from . import config
@@ -2007,6 +2007,7 @@ class Runner:
 
     async def _run_ticket(self, card: Ticket, adopt: dict | None = None):
         _mark_from_sanjar(card)
+        await self._mark_show_first(card)
         if not adopt and not card.employee and localboard.is_local(card.project):
             # a ticket that reached the runner with nobody on it (filed before this rule) gets one now (ticket abd14ccc)
             card.employee = employees.pick(card.title, localboard.details(card.ref)["text"])
@@ -2746,11 +2747,26 @@ class Runner:
                 log.warning("%s: couldn't file handoff %r: %r", card.ref, item[:60], e)
         return made
 
+    async def _mark_show_first(self, card: Ticket) -> None:
+        """Sanjar asked to see this ticket's result first: hold it until he replies (core/showfirst.py, ticket ec9db1d8)."""
+        try:
+            if localboard.is_local(card.project):
+                text = f"{card.title}\n{localboard.details(card.ref)['text']}"
+            else:
+                text = f"{card.title}\n" + "\n".join(await board.body_lines(card.page_id))
+            if showfirst.mark(card.ref, text):
+                log.info("%s: Sanjar wants to see the result first; no automatic go-ahead or follow-up until he replies", card.ref)
+        except Exception as e:
+            log.warning("%s: couldn't check whether he wants to see it first: %r", card.ref, e)
+
     async def _auto_answer(self, card: Ticket, question: str, result: str) -> bool:
         """A worker's question goes to Jarvis first (core/autoanswer.py): he answers it and re-queues the
         ticket (nothing sent to Sanjar), or, if it truly needs Sanjar, tells him in plain words.
         False = Jarvis couldn't handle it: send the worker's question to Sanjar as before."""
         if not autoanswer.enabled(card.project, card.employee):
+            return False
+        if showfirst.is_held(card.ref):      # he asked to see it first: only he can say go (ticket ec9db1d8)
+            log.info("%s: not answered by Jarvis, Sanjar asked to see the result first", card.ref)
             return False
         counts = json.loads(AUTO_ANSWERS.read_text()) if AUTO_ANSWERS.exists() else {}
         if counts.get(card.ref, 0) >= autoanswer.MAX_PER_TICKET and not autoanswer.is_permission(question, card):
