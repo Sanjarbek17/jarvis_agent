@@ -545,35 +545,42 @@ async def body_lines(page_id: str) -> list[str]:
     return lines
 
 
-async def move(t: Ticket, to_project: str, reason: str) -> Ticket:
+async def move(t: Ticket, to_project: str, reason: str, by_sanjar: bool = False) -> Ticket:
     """Copy the ticket (title + text) to another project's board, then drop the original.
     The copy is queued for Jarvis only if the original was waiting for it."""
     if localboard.is_local(to_project):
         lines = await body_lines(t.page_id) + [f"Moved here from {t.project} ({t.ref}): {reason}"]
         new = localboard.add_ticket(to_project, t.title, "\n".join(lines), note=f"moved from {t.project} {t.ref}",
-                                    queued=t.jarvis in ("Queued", "Needs me", "Failed"), host=pinned_to(t))
+                                    queued=t.jarvis in ("Queued", "Needs me", "Failed"), host=pinned_to(t),
+                                    by_sanjar=by_sanjar)
         await drop(t, f"moved to {to_project} as {new.ref}: {reason}")
         return new
     if ghboard.is_gh(to_project):
         lines = await body_lines(t.page_id) + [f"Moved here from {t.project} ({t.ref}): {reason}"]
+        held = showfirst.gate(to_project, t.title, "\n".join(lines), t.jarvis in ("Queued", "Needs me", "Failed"), by_sanjar)
         new = await ghboard.add_ticket(to_project, t.title, "\n\n".join(lines),
-                                       queued=t.jarvis in ("Queued", "Needs me", "Failed"))
+                                       queued=t.jarvis in ("Queued", "Needs me", "Failed") and not held)
+        if held:
+            showfirst.park(held, new.ref, to_project)
         await drop(t, f"moved to {to_project} as {new.ref}: {reason}")
         return new
     db = boards()[to_project]
     schema = await _schema(db)
     props = {schema["title"]: {"title": [{"text": {"content": t.title[:200]}}]},
              "Jarvis note": _rich(f"moved from {t.project} {t.ref}")}
-    if t.jarvis in ("Queued", "Needs me", "Failed"):
+    lines = await body_lines(t.page_id) + [f"Moved here from {t.project} ({t.ref}): {reason}"]
+    held = showfirst.gate(to_project, t.title, "\n".join(lines), t.jarvis in ("Queued", "Needs me", "Failed"), by_sanjar)
+    if t.jarvis in ("Queued", "Needs me", "Failed") and not held:
         props["Jarvis"] = {"select": {"name": "Queued"}}
     if todo := await _status_value(db, "todo"):
         props["Status"] = todo
-    lines = await body_lines(t.page_id) + [f"Moved here from {t.project} ({t.ref}): {reason}"]
     children = [{"object": "block", "type": "paragraph",
                  "paragraph": {"rich_text": [{"text": {"content": line[:1900]}}]}} for line in lines[:100]]
     r = await _http.post("/pages", json={"parent": {"database_id": db}, "properties": props, "children": children})
     r.raise_for_status()
     new = _remember(to_project, r.json())
+    if held:
+        showfirst.park(held, new.ref, to_project)
     await drop(t, f"moved to {to_project} as {new.ref}: {reason}")
     return new
 

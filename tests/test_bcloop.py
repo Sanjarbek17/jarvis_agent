@@ -146,7 +146,7 @@ def test_remote_project_starts_without_local_repo(env, monkeypatch, tmp_path):
     """Project's repo lives on another server: start must not need a local git repo (ticket ee36d6c8)."""
     missing = tmp_path / "not-here"
     added = {}
-    monkeypatch.setattr(bcloop, "_add_ticket", lambda state, title, body, after="": added.update(state=state, body=body) or "abc123")
+    monkeypatch.setattr(bcloop, "_add_ticket", lambda state, title, body, after="", **k: added.update(state=state, body=body) or "abc123")
     monkeypatch.setitem(bcloop.PROJECTS, "Far", {"host": "andijon", "folders": ["x"]})
     res = bcloop.start_loop(missing, project="Far", goal="Remote game", slug="r")
     assert res["remote"] and res["ticket_ref"] == "abc123" and not missing.exists()
@@ -165,7 +165,7 @@ def test_remote_project_starts_without_local_repo(env, monkeypatch, tmp_path):
 def test_start_follows_project_host_not_local_clone(env, monkeypatch):
     """A stale clone on this machine must not pull the state file here when the project lives elsewhere (ticket ec5f9efd)."""
     added = {}
-    monkeypatch.setattr(bcloop, "_add_ticket", lambda state, title, body, after="": added.update(state=state) or "r1")
+    monkeypatch.setattr(bcloop, "_add_ticket", lambda state, title, body, after="", **k: added.update(state=state) or "r1")
     monkeypatch.setattr(bcloop, "NODE_NAME", "satira")
     monkeypatch.setitem(bcloop.PROJECTS, "Far", {"host": "andijon", "folders": ["x"]})
     res = bcloop.start_loop(env, project="Far", goal="G", slug="g")   # env is a real git clone here
