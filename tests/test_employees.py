@@ -18,7 +18,7 @@ def fresh(tmp_path, monkeypatch):
 
 def test_staff_loaded_and_resolve():
     assert {"designer", "builder", "tester", "researcher"} <= set(employees.staff())
-    assert employees.resolve("Builder") == "builder" and employees.resolve("none") == ""
+    assert employees.resolve("Builder") == "builder" and employees.resolve("Programmer") == "builder" and employees.get("builder")["name"] == "Programmer" and employees.resolve("none") == ""
     with pytest.raises(ValueError):
         employees.resolve("nobody")
 
@@ -31,7 +31,7 @@ def test_ticket_assigned_runs_as_employee_and_memory_is_split_per_project(fresh)
     assert localboard.get(ta.ref).employee == "builder"
     pa = _worker_prompt(localboard.get(ta.ref), Path("/tmp/shots"))
     pb = _worker_prompt(localboard.get(tb.ref), Path("/tmp/shots"))
-    assert "YOU ARE AN EMPLOYEE: Builder" in pa and "uses sqlite" in pa
+    assert "YOU ARE AN EMPLOYEE: Programmer" in pa and "uses sqlite" in pa
     assert "Sanjar likes short plain answers" in pb and "uses sqlite" not in pb      # same general, not A's notes
     plain = localboard.add_ticket("A", "plain", "x")
     assert plain.employee == "builder"                       # never anonymous (ticket abd14ccc)

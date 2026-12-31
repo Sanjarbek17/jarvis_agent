@@ -24,8 +24,14 @@ MAX_MEMORY_CHARS = 6000          # a memory file loaded into a prompt is cut to 
 _ID = re.compile(r"[^a-z0-9-]+")
 
 
+# Sanjar renamed Builder to Programmer (ticket 8e88e448). The ids stay (old tickets, memory files and worker records
+# use them); the shown names changed, and the new names resolve to the same ids.
+ALIASES = {"programmer": "builder", "programmer-2": "builder-2"}
+
+
 def norm(name: str) -> str:
-    return _ID.sub("-", (name or "").strip().lower()).strip("-")
+    n = _ID.sub("-", (name or "").strip().lower()).strip("-")
+    return ALIASES.get(n, n)
 
 
 def staff() -> dict[str, dict]:
@@ -75,8 +81,8 @@ _CHANGE_OPENING = re.compile(r"\A\W*(?:please )?(?:fix|make|add|move|change|rena
 def pick(title: str, text: str = "", exclude: str = "") -> str:
     """The employee a ticket with no explicit one goes to (the lead assigns by job). In order: the one it says leads it
     ("led by the Game Designer"), the one it names as the doer ("Have a builder ...", "A Tester should ..."), a request
-    that opens with a change (fix, make, add, move, "In `file`, ...") goes to a Builder, then trigger words as whole words
-    in the title only (never the body), else the Builder (never `exclude`). "" only if no one else is on the staff.
+    that opens with a change (fix, make, add, move, "In `file`, ...") goes to a Programmer, then trigger words as whole words
+    in the title only (never the body), else the Programmer (never `exclude`). "" only if no one else is on the staff.
     exclude: an employee never chosen (the one who handed the work over)."""
     st = staff()
     if not st:
@@ -88,12 +94,12 @@ def pick(title: str, text: str = "", exclude: str = "") -> str:
     for emp, e in st.items():
         if emp == exclude:
             continue
-        for name in {e["name"].lower(), emp}:
+        for name in {e["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}:
             if re.search(r"\b(led|lead|owned|run) by (the )?" + re.escape(name) + r"\b", low):
                 return emp
     head = f"{title}\n{body[:1500]}".lower()
     for emp in others:
-        for name in {st[emp]["name"].lower(), emp}:
+        for name in {st[emp]["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}:
             if re.search(_DOER.format(n=re.escape(name)), head):
                 return emp
     t = " ".join((title or "").split()).lower()

@@ -37,7 +37,7 @@ def test_unsettled_question_reaches_sanjar_once_in_the_leads_words(monkeypatch, 
     assert asyncio.run(r._auto_answer(CARD, "RAW employee text?", "r")) is True
     r.notify.assert_called_once()
     msg = r.notify.call_args.args[2]
-    assert msg.startswith("Sanjar, ") and "Do a thing" in msg and "short answers" in msg and "Builder" in msg
+    assert msg.startswith("Sanjar, ") and "Do a thing" in msg and "short answers" in msg and "Programmer" in msg
 
 
 def test_permission_questions_always_reach_him_and_are_never_answered(monkeypatch):

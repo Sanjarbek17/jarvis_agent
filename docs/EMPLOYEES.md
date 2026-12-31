@@ -5,7 +5,7 @@ instead of anonymous workers. Employees work across ALL projects.
 
 ## Staff
 `config/employees.json`: `{id: {name, job, rules: [..]}}`. Edit it to hire, fire or retune. Starting staff: `designer`, `game-designer`, `artist-3d`, `japanese-teacher` (game work: Game Designer owns play, puzzles, kanji order and pacing; the Designer keeps menus, journal and other screens),
-`builder`, `builder-2`, `tester`, `researcher`, `investigator` (analyses crash videos first with the crash-video-report skill, report only, no 3D work), `code-reviewer` (reviews code quality and file/folder structure of other employees' work, reports findings naming files, never edits; also reviews on its own, see core/autoreview.py and below). List: `scripts/employee.py list`.
+`builder` (shown as Programmer; "programmer" works as a name too), `builder-2` (Programmer 2), `tester`, `researcher`, `investigator` (analyses crash videos first with the crash-video-report skill, report only, no 3D work), `code-reviewer` (reviews code quality and file/folder structure of other employees' work, reports findings naming files, never edits; also reviews on its own, see core/autoreview.py and below). List: `scripts/employee.py list`.
 
 ## Assigning
 - `scripts/board.py add <project> <title> --employee builder --queue`, `board.py edit <ref> --employee tester` (`""` clears).
@@ -30,7 +30,7 @@ Critic of the builder-critic loop (`core/bcloop.py`) and can reject the result.
 ## App server: `GET /api/employees` (login required, same auth as `/api/workers`)
 ```
 {"employees": [
-   {"id": "builder", "name": "Builder", "job": "...", "state": "busy" | "idle",
+   {"id": "builder", "name": "Programmer", "job": "...", "state": "busy" | "idle",
     "project": "Jarvis", "ticket": "76a71d75", "title": "plain ticket title",
     "step": "raw current step", "plain_step": "Editing Api.kt", "started": 1767000000.0,
     "host": "namangan", "also": ["ref2"]}      // project..host are "" / 0 when idle; `also` only when busy
@@ -45,7 +45,7 @@ oldest; the rest are in `also`. `/api/workers` rows also carry `employee` ("" fo
 `core/autoreview.py`: after a ticket is Done and its result sent to Sanjar, if its commits (found by the ticket ref in
 `git log --grep`) changed code files, one review ticket is queued for the Code Reviewer on the same board. A project's
 first review also covers its whole folder structure (once per project, `structure_done` in `var/state/autoreview.json`).
-Clean review or check: Sanjar gets no message. `VERDICT: PROBLEMS` bullets: a fix ticket for the Builder is filed from
+Clean review or check: Sanjar gets no message. `VERDICT: PROBLEMS` bullets: a fix ticket for the Programmer is filed from
 them; when it is Done with code, ONE check ticket is queued; the check ends the chain. Stopped projects, tickets without
 code, tickets already reviewed and hand-assigned reviewer tickets queue nothing.
 

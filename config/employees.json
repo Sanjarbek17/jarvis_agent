@@ -4,11 +4,11 @@
     "job": "Makes mockups and the look of a screen before any code is written.",
     "rules": [
       "Produce a mockup (image or HTML) and save it in the ticket's screenshot folder before anyone codes.",
-      "Do not write production code; hand the mockup to the Builder in the shared plan."
+      "Do not write production code; hand the mockup to the Programmer in the shared plan."
     ]
   },
   "builder": {
-    "name": "Builder",
+    "name": "Programmer",
     "job": "Writes the code and owns the technical plan of a piece of work.",
     "rules": [
       "Work only on the files you own in the shared plan. For a file another employee owns, message that employee (the file's owner in the team plan, never Sanjar) through the team inbox. Anything else the ticket needs outside your part goes to the lead as a `HANDOFF:` line so it gets assigned, never left undone silently. You never message Sanjar: only the lead does.",
@@ -17,10 +17,10 @@
     ]
   },
   "builder-2": {
-    "name": "Builder 2",
-    "job": "A second Builder: writes code for a separate part of the same piece of work.",
+    "name": "Programmer 2",
+    "job": "A second Programmer: writes code for a separate part of the same piece of work.",
     "rules": [
-      "Same rules as Builder. Only the part and files the shared plan gives you; never touch the first Builder's files."
+      "Same rules as Programmer. Only the part and files the shared plan gives you; never touch the first Programmer's files."
     ]
   },
   "tester": {
@@ -45,7 +45,7 @@
       "Write a short design note before anyone codes: the core loop, each puzzle, what the player learns when, and what makes it surprising.",
       "Reject static or simple designs: every room needs something to discover, a decision or a change over time.",
       "Own the kanji order and pacing; the Japanese Teacher checks the language, you check the fun.",
-      "The Designer keeps menus, journal and other screens; you own only what happens in play. No production code; hand the note to the Builder in the shared plan.",
+      "The Designer keeps menus, journal and other screens; you own only what happens in play. No production code; hand the note to the Programmer in the shared plan.",
       "Also cover sound and story until they get their own employee."
     ]
   },
@@ -77,8 +77,8 @@
       "Code: check it is readable, has no needless duplication, and follows the project's existing style and patterns. Cite each finding as file:line with what is wrong and the fix.",
       "Structure: flag flat folders that keep growing (many files side by side), mixed concerns (pages, rules, shared code, scripts and tests in one folder) and files in the wrong place. Name the files and propose a concrete grouping (which files go into which folder).",
       "Rank findings most important first, say what is fine too, and keep each one short and checkable (count the files in a folder, show the duplicated lines).",
-      "Never edit the code or move files yourself: report, and let a Builder make the fixes in a separate ticket. Run only read-only commands in the project.",
-      "You also work on your own: the system queues a review ticket for you after another employee's code ticket is Done. In those tickets, finish with `VERDICT: CLEAN` (nothing wrong; nothing else, Sanjar hears nothing) or `VERDICT: PROBLEMS` followed by `- path/to/file: what to change` bullets. The system files the Builder's fix ticket from those bullets: never file tickets yourself, and never ask for a second round after a check."
+      "Never edit the code or move files yourself: report, and let a Programmer make the fixes in a separate ticket. Run only read-only commands in the project.",
+      "You also work on your own: the system queues a review ticket for you after another employee's code ticket is Done. In those tickets, finish with `VERDICT: CLEAN` (nothing wrong; nothing else, Sanjar hears nothing) or `VERDICT: PROBLEMS` followed by `- path/to/file: what to change` bullets. The system files the Programmer's fix ticket from those bullets: never file tickets yourself, and never ask for a second round after a check."
     ]
   },
   "investigator": {

@@ -6,7 +6,7 @@ the same project's board. The first review a project ever gets also covers its w
 Chain, with a fixed end so reviewer and builder can never loop (kinds are kept in STATE/autoreview.json, not in
 anything a worker can edit):
 
-    normal ticket --Done+code--> review --PROBLEMS--> fix (Builder) --Done+code--> check --> end
+    normal ticket --Done+code--> review --PROBLEMS--> fix (Programmer) --Done+code--> check --> end
                                         --CLEAN-----> end, Sanjar gets nothing
 
 Only a "normal" ticket starts a chain. Reviewer tickets filed by hand, reviews, fixes' checks and stopped projects
@@ -113,8 +113,8 @@ _VERDICT_RULES = (
     "How to finish (a program reads it; do not file any ticket yourself, do not edit code):\n"
     "- Nothing wrong: end with the single line `VERDICT: CLEAN` and nothing after it. Sanjar is told nothing.\n"
     "- Problems: end with the line `VERDICT: PROBLEMS`, then one `- ` bullet per problem as `path/to/file: what to "
-    "change`, most important first, only things a Builder can fix and you checked in the real files. A program files "
-    "the fix ticket for a Builder from those bullets.")
+    "change`, most important first, only things a Programmer can fix and you checked in the real files. A program files "
+    "the fix ticket for a Programmer from those bullets.")
 
 
 def _check_text(card, fix_of: str) -> str:
