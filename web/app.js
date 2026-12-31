@@ -2766,7 +2766,9 @@ const busyOf = e => e.state === "busy" && e.ticket;
 /** Every running ticket of one employee, first started first: one employee can run several at once. */
 const runsOf = (e, items) => (items || []).filter(w => w.employee === e.id).sort((a, b) => (a.started || 0) - (b.started || 0));
 const jobOf = (e, items) => (items || []).find(w => w.ref === e.ticket);
-const taskOf = (e, items) => { const j = jobOf(e, items); return (j && (j.plain_title || j.title)) || e.title || e.ticket; };
+const taskOf = (e, items, ref) => { const j = (items || []).find(w => w.ref === (ref || e.ticket)); return (j && (j.plain_title || j.title)) || (!ref || ref === e.ticket ? e.title || e.ticket : ref); };
+/** The ticket the panel shows as the main one: the ticket opened from a "By project" row (#/workers/<ref>) if this employee runs it, else their first. */
+const focusRef = (e, items) => (workerOpen && !workerOpen.startsWith("@") && runsOf(e, items).some(w => w.ref === workerOpen)) ? workerOpen : e.ticket;
 const empHistory = new Map();      // id -> { data, at, busy }
 const empProfiles = new Map();     // id -> { data, at, busy, err }
 
@@ -2812,8 +2814,10 @@ function drawRoster(list, sorted, sel, items, staff) {
   const match = (...text) => words.every(w => text.join(" ").toLowerCase().includes(w));
   const row = (e, task, job) => {
     const busy = busyOf(e);
-    return h("a", { class: `wrow erow${sel && e.id === sel.id ? " on" : ""}${busy ? " work" : " idle"}`, href: `#/workers/@${encodeURIComponent(e.id)}`, "data-emp": e.id,
-        "aria-current": sel && e.id === sel.id ? "true" : "false" },
+    // by project a row is one ticket: only that ticket's row is selected, and the address names the ticket
+    const on = sel && e.id === sel.id && (!job || job.ref === focusRef(sel, items));
+    return h("a", { class: `wrow erow${on ? " on" : ""}${busy ? " work" : " idle"}`, href: job ? `#/workers/${encodeURIComponent(job.ref)}` : `#/workers/@${encodeURIComponent(e.id)}`, "data-emp": e.id,
+        ...(job ? { "data-ref": job.ref } : {}), "aria-current": on ? "true" : "false" },
       h("span", { class: "avwrap" }, empAvatar(e.id, staff), h("i", { class: "edot" })),
       h("span", { class: "grow" },
         h("b", { class: "ename", text: e.name || e.id }),
@@ -2871,15 +2875,16 @@ function drawEmployeePane(sel, sorted, items, staff) {
     return;
   }
   const busy = busyOf(sel);
-  const job = busy ? jobOf(sel, items) : null;
+  const tref = busy ? focusRef(sel, items) : "";
+  const job = busy ? (items.find(w => w.ref === tref) || null) : null;
   const pos = sorted.findIndex(e => e.id === sel.id);
   const to = i => `#/workers/@${encodeURIComponent(sorted[(i + sorted.length) % sorted.length].id)}`;
-  const log = busy ? ticketLog(sel.ticket, drawWorkers, 5000) : null;
-  const story = busy ? ticketStory(sel.ticket, drawWorkers) : undefined;
+  const log = busy ? ticketLog(tref, drawWorkers, 5000) : null;
+  const story = busy ? ticketStory(tref, drawWorkers) : undefined;
   const hist = loadOnce(empHistory, sel.id, `/api/employees/${encodeURIComponent(sel.id)}/history`, 30000);
   const prof = emp.tab === "skills" || emp.tab === "memory" ? loadOnce(empProfiles, sel.id, `/api/employees/${encodeURIComponent(sel.id)}`, 60000) : null;
   const tab = ["now", "skills", "memory", "history"].includes(emp.tab) ? emp.tab : "now";
-  const sig = JSON.stringify([sel, job, tab, log?.log?.length, log?.log?.[log.log.length - 1], story, hist.data, prof && [prof.data, prof.err], pos, sorted.length, emp.gave, items.map(w => w.ref + w.employee), busy && sinceText(sel.started)]);
+  const sig = JSON.stringify([sel, job, tab, log?.log?.length, log?.log?.[log.log.length - 1], story, hist.data, prof && [prof.data, prof.err], pos, sorted.length, emp.gave, items.map(w => w.ref + w.employee), tref, busy && sinceText(sel.started)]);
   if (box.dataset.sig === sig && box.firstChild) return;
   box.dataset.sig = sig;
   const phone = h("div", { class: "phonebar" },
@@ -2887,11 +2892,11 @@ function drawEmployeePane(sel, sorted, items, staff) {
     h("span", { class: "muted small", text: `${pos + 1} of ${sorted.length}` }),
     h("a", { class: "navbtn", href: to(pos - 1), "aria-label": "Previous employee", text: "‹" }),
     h("a", { class: "navbtn", href: to(pos + 1), "aria-label": "Next employee", text: "›" }));
-  const crumb = busy ? h("div", { class: "crumb" }, h("a", { href: "#/workers", text: `‹ ${sel.project}`, onclick: ev => {
+  const crumb = busy ? h("div", { class: "crumb" }, h("a", { href: "#/workers", text: `‹ ${job?.project || sel.project}`, onclick: ev => {
       emp.mode = "project"; store.set("jarvis.emp.mode", "project");
       if (matchMedia("(max-width: 760px)").matches) { ev.preventDefault(); location.hash = "#/workers"; }
-      setTimeout(() => { drawWorkers(); document.querySelector(`.phead[data-project="${CSS.escape(sel.project)}"]`)?.scrollIntoView({ block: "start" }); }, 0);
-    } }), " › ", taskOf(sel, items)) : null;
+      setTimeout(() => { drawWorkers(); document.querySelector(`.phead[data-project="${CSS.escape(job?.project || sel.project)}"]`)?.scrollIntoView({ block: "start" }); }, 0);
+    } }), " › ", taskOf(sel, items, tref)) : null;
   const header = h("div", { class: "wd-emp" }, empAvatar(sel.id, staff, "big"),
     h("div", {}, h("b", { class: "wd-ename", text: sel.name || sel.id }), h("div", { class: "muted", text: sel.job || "" }),
       h("span", { class: `tag emp-state ${busy ? "ok" : "idle"}`, text: busy ? `Working · ${sinceText(sel.started) || "just started"}` : "Idle" })));
@@ -2899,13 +2904,13 @@ function drawEmployeePane(sel, sorted, items, staff) {
     h("button", { type: "button", role: "tab", class: key === tab ? "on" : "", "aria-selected": String(key === tab), text: label,
       onclick: () => { emp.tab = key; drawWorkers(); } })));
   let content;
-  if (tab === "now") content = nowTab(sel, busy, job, log, story, hist, items, staff);
+  if (tab === "now") content = nowTab(sel, busy, job, log, story, hist, items, staff, tref);
   else if (tab === "history") content = historyTab(hist, sel);
   else content = profileTab(prof, tab);
   rebuild(box, [h("div", { class: "pane-in" }, phone, crumb, header, tabs, ...content)]);
 }
 
-function nowTab(sel, busy, job, log, story, hist, items, staff) {
+function nowTab(sel, busy, job, log, story, hist, items, staff, tref) {
   const queued = (hist.data?.tickets || []).filter(t => t.jarvis === "Queued");
   const queuedCard = queued.length ? h("section", { class: "card-block" }, h("div", { class: "slab", text: `Also queued · ${queued.length}` }),
     ...queued.slice(0, 5).map(t => h("a", { class: "qrow", href: ticketLink(t.project, t.ref) }, h("span", { text: t.title }), h("span", { class: "muted", text: "waiting" })))) : null;
@@ -2922,25 +2927,26 @@ function nowTab(sel, busy, job, log, story, hist, items, staff) {
   }
   const data = log;
   const entries = feedEntries(data?.log);
-  const w = job || { ref: sel.ticket, project: sel.project };
-  return [storyCard(story, sel.ticket, staff, false),
+  const w = job || { ref: tref, project: sel.project };
+  const project = w.project || sel.project, started = w.started || sel.started;
+  return [storyCard(story, tref, staff, false),
     h("section", { class: "card-block live-card" },
-      h("div", { class: "livehead" }, h("span", { class: "muted small" }, h("a", { href: projectLink(sel.project), text: sel.project }), ` › ticket ${sel.ticket}`),
+      h("div", { class: "livehead" }, h("span", { class: "muted small" }, h("a", { href: projectLink(project), text: project }), ` › ticket ${tref}`),
         h("span", { class: "livebadge" }, h("i", { class: "live" }), "LIVE")),
-      h("h3", { text: taskOf(sel, items) }),
-      h("div", { class: "muted small", text: `started ${sinceText(sel.started) || "just now"}${sel.started ? " ago" : ""} · ${entries.filter(e => e.said).length} messages${stageText(w) ? ` · ${stageText(w)}` : ""}` }),
+      h("h3", { text: taskOf(sel, items, tref) }),
+      h("div", { class: "muted small", text: `started ${sinceText(started) || "just now"}${started ? " ago" : ""} · ${entries.filter(e => e.said).length} messages${stageText(w) ? ` · ${stageText(w)}` : ""}` }),
       feedBlock(entries, sel.name || sel.id, true),
       h("div", { class: "actions" },
-        h("a", { class: "btn primary", href: ticketLink(sel.project, sel.ticket), text: "Open ticket" }),
-        h("a", { class: "btn", href: `${ticketLink(sel.project, sel.ticket)}`, text: "Full log" }),
-        pauseButton(sel.ticket, () => pollWorkers()))),
-    alsoCard(sel, items),
+        h("a", { class: "btn primary", href: ticketLink(project, tref), text: "Open ticket" }),
+        h("a", { class: "btn", href: `${ticketLink(project, tref)}`, text: "Full log" }),
+        pauseButton(tref, () => pollWorkers()))),
+    alsoCard(sel, items, tref),
     queuedCard];
 }
 
 /** The employee's other running tickets (the panel's main card shows only the first). */
-function alsoCard(sel, items) {
-  const more = runsOf(sel, items).filter(w => w.ref !== sel.ticket);
+function alsoCard(sel, items, tref) {
+  const more = runsOf(sel, items).filter(w => w.ref !== tref);
   return more.length ? h("section", { class: "card-block also-card" }, h("div", { class: "slab", text: `Also running · ${more.length}` }),
     ...more.map(w => h("a", { class: "qrow", href: ticketLink(w.project, w.ref) }, h("span", {}, h("b", { text: w.plain_title || w.title }), h("span", { class: "muted small", text: ` · ${w.project}` })),
       h("span", { class: "muted small", text: runningFor(w) })))) : null;
@@ -3062,7 +3068,15 @@ function empName(id, staff) {
 }
 function empAvatar(id, staff, cls = "") {
   if (!id) return h("span", { class: `wav none ${cls}`.trim(), "aria-hidden": "true", text: "?" });
-  return h("span", { class: `wav ${cls}`.trim(), "data-emp-av": id, style: `background:${avatarColor(id)}`, text: empName(id, staff)[0].toUpperCase() });
+  const av = h("span", { class: `wav ${cls}`.trim(), "data-emp-av": id, style: `background:${avatarColor(id)}`, text: empName(id, staff)[0].toUpperCase() });
+  // Their own picture over the letter; if the file is missing the letter stays (ticket c9d74ae7).
+  if (/^[a-z0-9-]+$/.test(id)) {
+    const img = h("img", { src: `/avatars/${id}.svg`, alt: "", draggable: "false" });
+    img.onerror = () => img.remove();
+    av.append(img);
+    av.classList.add("pic");
+  }
+  return av;
 }
 
 function avatarColor(name) {

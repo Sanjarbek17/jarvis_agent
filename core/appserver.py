@@ -136,6 +136,7 @@ KEEP_UPDATES = 300
 WEB = Path(__file__).resolve().parent.parent / "web"
 WEB_FILES = {"": "index.html", "app.js": "app.js", "style.css": "style.css",   # only these are served
              "mic-worklet.js": "mic-worklet.js", "icon.svg": "icon.svg"}
+WEB_FILES.update({f"avatars/{p.name}": f"avatars/{p.name}" for p in sorted((WEB / "avatars").glob("*.svg"))})  # employee pictures (ticket c9d74ae7)
 WEB_HEADERS = {
     "Cache-Control": "no-cache",        # a new version shows on the next load
     "X-Content-Type-Options": "nosniff",

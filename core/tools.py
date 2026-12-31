@@ -18,7 +18,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, employees, grants, localboard, macjobs, maclink, memory, origin, remote, selfmistake, showfirst, tickettext, websearch
+from . import board, cluster, covered, coremem, employees, grants, localboard, macjobs, maclink, memory, origin, remote, selfmistake, showfirst, tickettext, websearch
 from . import runner as runner_mod
 from .config import (REAL_USER_NAMES, TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
@@ -262,7 +262,7 @@ def make_server(source: str) -> MCPServer:
     @_staffed
     async def add_task(project: str, task: str, request: str, done_when: str, limits: str = "", assumptions: str = "",
                        original_message: str = "", on_mac: bool = False, host: str = "", employee: str = "",
-                       ctx: Context = None) -> str:
+                       refile: bool = False, ctx: Context = None) -> str:
         """Put a NEW ticket on the project's own board, queued for Jarvis; a Claude Code
         worker will do it. The worker can't see this chat: you are the interpreter, so write what Sanjar means, never
         paste what he typed. If you can't tell what he means, ask him one short question before filing.
@@ -284,6 +284,8 @@ def make_server(source: str) -> MCPServer:
         a server is offline. Set on_mac=True (or host="mac") ONLY for
         work only the Mac can do (signing key, Xcode, the real Mac, his Chrome logins), or
         host="<server>" (e.g. "madaniyat", "satira", "namangan", "andijon") when Sanjar explicitly asks to pin it to that server.
+        refile: True only for a deliberate second ticket on work an open or just-finished ticket already covers
+        (the refusal names that ticket; check it first).
         For a ticket that already exists on the board, use queue_ticket. If he's saying more
         about a ticket already filed ("no, I mean..."), use add_to_ticket instead."""
         if project not in board.boards():
@@ -299,6 +301,16 @@ def make_server(source: str) -> MCPServer:
             return f"{project}'s board isn't on the Mac, so its tickets can't be assigned to an employee."
         if why := tickettext.problem(request, original_message, done_when):
             return why
+        if not refile:
+            try:
+                known = [t for t in await board.all_tickets(project) if board.comparable(t)]
+            except Exception as e:
+                log.warning("add_task: couldn't read the %s board to look for a duplicate: %r", project, e)
+                known = []
+            if dup := employees.repeats(task, [t.title for t in known]):
+                m = next(t for t in known if t.title == dup)
+                return (f"Not filed: it repeats ticket {m.ref} \"{dup[:80]}\" ({'open' if not board.finished(m) else 'finished a few days ago'}). "
+                        "Add to that ticket (add_to_ticket) or, if a second one is really needed, call add_task again with refile=true.")
         o = origin.from_ctx(ctx)
         label = origin.label(o, source)
         text = tickettext.new_ticket(request, label, limits, done_when, assumptions, original_message)
@@ -374,6 +386,9 @@ def make_server(source: str) -> MCPServer:
             if not localboard.is_local(project):
                 return f"{project}'s board isn't on the Mac, so its tickets can't be pinned to a machine one by one."
             localboard.set_fields(t.ref, host=target_host)
+        if cover := await covered.open_cover(t, project):
+            return (f"{t.ref} NOT queued: open ticket {cover} already names it (a follow-up for the same work). "
+                    f"Check that ticket instead of redoing the step: {t.title}")
         if held := await _park_if_held(t):
             origin.set(t.ref, o)
             return (f"{t.ref} NOT queued: Sanjar asked to see ticket {held}'s result first, so it waits and starts "
@@ -421,6 +436,9 @@ def make_server(source: str) -> MCPServer:
         if t.jarvis in ("Needs me", "Done", "Failed"):
             if why := project_stopped(t.project):
                 return f"Added to {t.ref}, but {t.project} is stopped ({why}), so it isn't queued again."
+            if cover := await covered.open_cover(t, project):
+                return (f"Added to {t.ref} ({t.title}), but it isn't queued again: open ticket {cover} already "
+                        "names it (a follow-up for the same work).")
             if held := await _park_if_held(t):
                 return f"Added to {t.ref} ({t.title}); it isn't queued again until Sanjar replies to ticket {held}."
             await board.update(t, jarvis="Queued", note=f"queued again with Sanjar's addition: {request}"[:1900])

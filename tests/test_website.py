@@ -21,6 +21,7 @@ def test_every_site_file_is_served_without_login_and_locked_down(tmp_path, monke
     client = _client(tmp_path, monkeypatch, sign_in)
     types = {"": "text/html", "app.js": "javascript", "style.css": "text/css",
              "mic-worklet.js": "javascript", "icon.svg": "image/svg+xml"}
+    types.update({k: "image/svg+xml" for k in appserver.WEB_FILES if k.startswith("avatars/")})
     assert set(types) == set(appserver.WEB_FILES)
     for path, kind in types.items():
         res = client.get("/" + path)
@@ -438,3 +439,9 @@ def test_website_files_contain_delete_chat_ui(tmp_path, monkeypatch, sign_in):
     assert ".chat-row" in css
     assert ".row-del" in css
 
+
+
+def test_every_employee_has_a_distinct_picture():
+    ids = list(json.loads((appserver.WEB.parent / "config" / "employees.json").read_text()))
+    pics = [(appserver.WEB / "avatars" / f"{i}.svg").read_bytes() for i in ids]
+    assert len(set(pics)) == len(ids)

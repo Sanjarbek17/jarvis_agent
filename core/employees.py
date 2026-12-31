@@ -206,6 +206,13 @@ def is_noise_handoff(item: str) -> bool:
     return not t or any(r.search(t) for r in _NOISE)
 
 
+_COMPOUND = re.compile(r"\b[a-z0-9]{3,}(?:[-_][a-z0-9]{3,})+\b")
+
+
+def _compounds(text: str) -> set[str]:
+    return set(_COMPOUND.findall((text or "").lower()))
+
+
 def _words(text: str) -> set[str]:
     return {w for w in _WORD.findall((text or "").lower()) if w not in _FILLER}
 
@@ -214,8 +221,12 @@ def repeats(item: str, titles: list[str], floor: float = 0.6) -> str:
     """The existing title that already says (nearly) what the item says: 3+ shared words and at least `floor` of the
     item's own words ("" when none)."""
     a = _words(item)
+    ca = _compounds(item)
     for t in titles:
-        if a and len(a & (b := _words(t))) >= 3 and len(a & b) / len(a) >= floor:
+        if not a or len(a & (b := _words(t))) < 3:
+            continue
+        # the same hyphenated name ("lane-dash") plus 2 more shared words is the same subject worded differently
+        if len(a & b) / len(a) >= floor or ca & _compounds(t):
             return t
     return ""
 

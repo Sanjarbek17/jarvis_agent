@@ -175,11 +175,11 @@ def test_a_conditional_bug_report_is_still_filed(monkeypatch, tmp_path):
     assert add.call_count == 2
 
 
-def test_a_done_ticket_does_not_hide_a_new_bug(monkeypatch, tmp_path):
+def test_an_old_done_ticket_does_not_hide_a_new_bug(monkeypatch, tmp_path):
     r = _runner(monkeypatch, tmp_path)
     monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
     monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[
-        NS(title="Fix the Spark crash movements retest", status="Done", jarvis="Done")]))
+        NS(title="Fix the Spark crash movements retest", status="Done", jarvis="Done", edited="2020-01-01T00:00:00Z")]))
     add = AsyncMock(return_value=NS(ref="new1"))
     monkeypatch.setattr(runner.board, "add_ticket", add)
     asyncio.run(r._file_handoffs(CARD, ["Fix the Spark crash movements retest again"]))
@@ -235,3 +235,30 @@ def test_a_handoff_naming_another_project_goes_to_its_board(monkeypatch, tmp_pat
     card = NS(project="Haydovchi darslari", ref="abc", title="Do a thing", url="u", employee="builder")
     asyncio.run(r._file_handoffs(card, ["In the Jarvis project, fix the retry in core/x.py"]))
     assert add.call_args.args[0] == "Jarvis"
+
+
+def test_lane_dash_done_ticket_blocks_a_reworded_handoff_and_add_task(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    done = NS(ref="d0ne0001", title="Add a lane-dash failure warning to report.md", status="Done", jarvis="Done", edited=now)
+    new = "Say in the crash report when the lane-dash speed step failed"
+    assert employees.repeats(new, [done.title])
+    r = _runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "HANDOFFS_FILED", tmp_path / "h.json")
+    monkeypatch.setattr(runner.board, "all_tickets", AsyncMock(return_value=[done]))
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(runner.board, "add_ticket", add)
+    asyncio.run(r._file_handoffs(CARD, [new]))
+    assert add.call_count == 0
+
+    from core import tools
+    monkeypatch.setattr(tools.board, "boards", lambda: {"Jarvis": "x"})
+    monkeypatch.setattr(tools, "project_stopped", lambda p: "")
+    monkeypatch.setattr(tools.board, "all_tickets", AsyncMock(return_value=[done]))
+    monkeypatch.setattr(tools.board, "add_ticket", add)
+    fn = tools.make_server("Telegram")._tool_manager._tools["add_task"].fn
+    kw = dict(project="Jarvis", task=new, request="Say it in the crash report", done_when="report says so")
+    out = asyncio.run(fn(**kw))
+    assert "d0ne0001" in out and "Not filed" in out and add.call_count == 0
+    asyncio.run(fn(refile=True, **kw))
+    assert add.call_count == 1
