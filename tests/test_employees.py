@@ -215,3 +215,28 @@ def test_detail_has_full_rules_scrubbed_memory_and_no_invented_skills(fresh, mon
     assert d["memory"]["projects"][0]["project"] == "jarvis-app" and d["skills"]["own"] == []
     assert employees.detail("tester")["memory"] == {"general": "", "projects": []}
     assert employees.detail("nobody") is None
+
+
+def _real(preamble_by, body):
+    return f'Needed by ticket 1 "X", outside the part of the {preamble_by} who found it, so the lead files it here.\n\n{body}'
+
+
+def test_pick_sends_code_work_to_the_builder_and_named_doers_to_theirs(monkeypatch):
+    from core import employees
+    monkeypatch.setattr(employees, "staff", lambda: {k: {"name": n, "job": "", "rules": []} for k, n in
+        {"builder": "Builder", "tester": "Tester", "researcher": "Researcher"}.items()})
+    cases = [
+        ("Make the Jarvis tests independent of the machine's real folder links",
+         _real("builder", "Make the tests independent. Verify on satira, since the runs didn't show these failures.")),
+        ("Jarvis project: when Sanjar asks to see a result first, work must stop at that result",
+         _real("builder", "Find out why 64ab55a1 was answered, then fix the cause. Verify it.")),
+        ("In the website's Code Reviewer report view (`showReviews` in `web/app.js`), move \"All reviews\" onto its own line",
+         _real("tester", "In `showReviews`, move it above the title.")),
+        ("Add a pause action for a running ticket", _real("builder", "Add it so the Button can be added as in the mockup.")),
+    ]
+    for title, text in cases:
+        assert employees.pick(title, text) == "builder", title
+    assert employees.pick("A Tester should compare https://x.uz with the clip", _real("artist-3d", "A Tester should compare it.")) == "tester"
+    assert employees.pick("Have a builder fix the thing", "verify and reproduce") == "builder"
+    assert employees.pick("Verify the live site", "") == "tester"
+    assert employees.pick("Fix the layout", "layout redesign mockup") == "builder"
