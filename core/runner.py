@@ -5,11 +5,11 @@ One ticket at a time per project (they'd edit the same files); how many projects
 at once. Each project keeps its own Claude session, so it remembers earlier tasks there.
 Steps go to the ticket live; Done / Failed / Needs me go to Sanjar via `notify`.
 """
-import math
 import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1216,9 +1216,9 @@ class Runner:
         self.wait_reason = ""                           # why the next queued ticket isn't starting
         self.started: dict[str, float] = {}             # ref -> when its ticket started (epoch)
         self._adopted: set[str] = set()                 # refs whose live worker was adopted after a restart
-        self._probed = -math.inf                             # last live usage reading asked for (monotonic)
-        self._agy_probed = -math.inf                         # last early-reset Antigravity probe during Claude fallback
-        self._gemini_checked = -1e9                     # last look for a free Gemini account at Claude's 80% (b9f896e7)
+        self._probed = -math.inf                        # last live usage reading asked for (monotonic)
+        self._agy_probed = -math.inf                    # last early-reset Antigravity probe during Claude fallback
+        self._gemini_checked = -math.inf                # last look for a free Gemini account at Claude's 80% (b9f896e7)
         self._projects_ver = projects_version()
         self._sync_task: asyncio.Task | None = None
         self._pay_task: asyncio.Task | None = None     # telling other nodes to drop workers (_pay_owed)
