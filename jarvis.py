@@ -47,7 +47,7 @@ from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 from core.paths import VAR
 from core import localboard, reports, accounts, answering, appserver, aptclient, blocked, board, chatcmd, chatfiles, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools, upwork_bot
 from core.board import Ticket
-from core.brain import SUMMARY_PROMPT, Brain, group_prompt, guest_prompt, is_silent
+from core.brain import SUMMARY_PROMPT, Brain, ToolBreak, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
                          PROJECTS, PROJECTS_URL, QUIET_HOURS, SESSION, SOFT_SKILLS_REMINDER_AT, TG_API_HASH,
                          TG_API_ID)
@@ -170,20 +170,30 @@ class Call:
         while True:
             text = await self.turns.get()
             turn, buffer, said = self.turn_id, "", []
+            # a runner [UPDATE] is nobody's question: only the text after the brain's last tool call is the
+            # answer, what it wrote between tool calls are working notes and are never spoken, so a note
+            # followed by NO_REPLY stays silent (ticket eb28f7eb, same rule as Brain.final_reply)
+            held = text.startswith("[UPDATE]")
+
+            def speak(piece: str):
+                if piece and not is_silent(piece):
+                    said.append(piece)
+                    if turn == self.turn_id:   # not interrupted since
+                        self.mouth.say(piece)
             try:
                 async for chunk in self.brain.ask(text):
+                    if held:
+                        buffer = "" if isinstance(chunk, ToolBreak) else buffer + chunk
+                        continue
                     buffer += chunk
                     sentences, buffer = split_sentences(buffer)
                     for s in sentences:
-                        if is_silent(s):
-                            continue           # "NO_REPLY" / "(no reply)": say nothing
-                        said.append(s)
-                        if turn == self.turn_id:   # not interrupted since
-                            self.mouth.say(s)
-                if buffer.strip() and not is_silent(buffer):
-                    said.append(buffer.strip())
-                    if turn == self.turn_id:
-                        self.mouth.say(buffer.strip())
+                        speak(s)           # "NO_REPLY" / "(no reply)": say nothing
+                if held:
+                    sentences, buffer = split_sentences(buffer)
+                    for s in sentences:
+                        speak(s)
+                speak(buffer.strip())
             except Exception:
                 log.exception("brain turn failed")
                 self.mouth.say("Sorry, something went wrong on my side.")
