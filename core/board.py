@@ -547,12 +547,15 @@ async def body_lines(page_id: str) -> list[str]:
 
 async def move(t: Ticket, to_project: str, reason: str, by_sanjar: bool = False) -> Ticket:
     """Copy the ticket (title + text) to another project's board, then drop the original.
-    The copy is queued for Jarvis only if the original was waiting for it."""
+    The copy is queued for Jarvis only if the original was waiting for it. A ticket that is itself held takes its
+    hold with it (its copy is not parked behind its own hold)."""
+    by_sanjar = by_sanjar or showfirst.is_held(t.ref)
     if localboard.is_local(to_project):
         lines = await body_lines(t.page_id) + [f"Moved here from {t.project} ({t.ref}): {reason}"]
         new = localboard.add_ticket(to_project, t.title, "\n".join(lines), note=f"moved from {t.project} {t.ref}",
                                     queued=t.jarvis in ("Queued", "Needs me", "Failed"), host=pinned_to(t),
                                     by_sanjar=by_sanjar)
+        showfirst.transfer(t.ref, new.ref, to_project)      # the hold follows the new ticket (b3e5a60b)
         await drop(t, f"moved to {to_project} as {new.ref}: {reason}")
         return new
     if ghboard.is_gh(to_project):
@@ -562,6 +565,7 @@ async def move(t: Ticket, to_project: str, reason: str, by_sanjar: bool = False)
                                        queued=t.jarvis in ("Queued", "Needs me", "Failed") and not held)
         if held:
             showfirst.park(held, new.ref, to_project)
+        showfirst.transfer(t.ref, new.ref, to_project)      # the hold follows the new ticket (b3e5a60b)
         await drop(t, f"moved to {to_project} as {new.ref}: {reason}")
         return new
     db = boards()[to_project]
@@ -581,6 +585,7 @@ async def move(t: Ticket, to_project: str, reason: str, by_sanjar: bool = False)
     new = _remember(to_project, r.json())
     if held:
         showfirst.park(held, new.ref, to_project)
+    showfirst.transfer(t.ref, new.ref, to_project)      # the hold follows the new ticket (b3e5a60b)
     await drop(t, f"moved to {to_project} as {new.ref}: {reason}")
     return new
 

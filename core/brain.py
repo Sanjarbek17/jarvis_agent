@@ -120,7 +120,9 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - he replies to a result he asked to see first ("show me the report before building") and that ticket is
   waiting in Needs me -> sanjar_replied_to_result with its ref: only on his own reply, never on your own judgement
   (it frees the follow-ups that waited). If his reply asks for changes to that work, use add_to_ticket instead:
-  the hold stays on until he has seen the new result
+  the hold stays on until he has seen the new result. A hold ends only by his reply, by the ticket being marked Done
+  on his word (the waiting tickets are queued), or by it being dropped, deleted or taken off the queue (they stay
+  unqueued and an [UPDATE] tells you: queue_ticket only the ones he wants); a moved ticket keeps its hold; never end one yourself
 - he says more about something you already filed a ticket for (clarifies, corrects, "no, I mean...",
   adds a detail) -> add_to_ticket on that ticket, whatever its state. add_task is only for different work
 - get_status's "Waiting on Sanjar right now" lines are live requests from the programs that need them

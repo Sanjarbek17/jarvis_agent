@@ -9,6 +9,15 @@ Now such a ticket is held (var/state/show_first.json) from the moment its worker
   ref, is filed but NOT queued, and is queued by `release` once he has replied. Exceptions: work Sanjar asked for
   himself in the meantime (`by_sanjar`); corrections to the held ticket are log entries, not new tickets.
 Ordinary tickets are untouched.
+
+How a hold ends (ticket b3e5a60b): only these, never time or his silence.
+- he replies (`replied`);
+- the held ticket is marked Done on his word: the parked tickets are queued;
+- it is dropped, deleted or taken off the queue: the hold ends but the parked tickets stay UNQUEUED and are reported to
+  the lead, who decides (nothing starts silently);
+- it is moved: the hold follows the new ticket (`transfer`);
+- it is Failed (retryable) or still waiting in Needs me/Working/Queued: the hold stays.
+`settle` reads the held tickets' real state, so every way of dropping, deleting or finishing one is covered.
 """
 import contextlib
 import fcntl
@@ -141,3 +150,60 @@ async def replied(ref: str) -> list[str]:
             await board.update(t, jarvis="Queued", note=f"Sanjar replied to ticket {ref}: it can start")
             queued.append(t.ref)
     return queued
+
+
+DONE_STAGES = {"done", "shipped", "complete", "completed"}
+GONE_STAGES = {"dropped", "cancelled", "canceled", "won't do", "archived"}
+
+
+def transfer(old_ref: str, new_ref: str, project: str) -> bool:
+    """The held ticket was moved to another board as new_ref: the hold (and what it parked) follows it."""
+    old, new = (old_ref or "").lower(), (new_ref or "").lower()
+    with _locked():
+        d = _load()
+        e = d.get(old)
+        if not e or e["released"] or new in d:
+            return False
+        e["project"] = project
+        d[new] = d.pop(old)
+        _save(d)
+        return True
+
+
+def _state(ref: str, project: str):
+    """'done' | 'gone' | 'live' | 'unknown' for a held ticket, from its real state on its board."""
+    from . import localboard
+    local = localboard.is_local(project)
+    t = localboard.get(ref) if local else None
+    if t is None and not local:
+        return "unknown"            # another board: a read that finds nothing may be a hiccup, never end a hold on it
+    if t is None:
+        return "gone"               # deleted
+    status = (t.status or "").lower()
+    if t.jarvis == "Done" or status in DONE_STAGES:
+        return "done"
+    if status in GONE_STAGES or not t.jarvis:      # dropped, or taken off the queue (Jarvis column cleared)
+        return "gone"
+    return "live"
+
+
+async def settle() -> list[dict]:
+    """End the holds whose ticket was finished on his word, dropped, deleted or taken off the queue; return what the
+    lead must hear: [{"held", "how", "parked": [refs left unqueued], "project"}]. Safe to call every tick."""
+    out = []
+    for ref in held_refs():
+        e = _load().get(ref) or {}
+        project = e.get("project", "")
+        try:
+            st = _state(ref, project)
+        except Exception:
+            continue                # can't tell: the hold stays
+        if st == "done":
+            queued = await replied(ref)
+            if queued:
+                out.append({"held": ref, "how": "done", "parked": queued, "project": project})
+        elif st == "gone":
+            parked = [p["ref"] for p in release(ref)]
+            if parked:
+                out.append({"held": ref, "how": "dropped", "parked": parked, "project": project})
+    return out
