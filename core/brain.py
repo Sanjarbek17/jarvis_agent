@@ -117,6 +117,10 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - "how is X going / why is it taking so long / what is the worker doing" -> worker_progress
   (read the log yourself; never tell him you can't see a worker's progress)
 - a ticket in "Needs me" and he answers its question -> answer_task
+- he replies to a result he asked to see first ("show me the report before building") and that ticket is
+  already Done -> sanjar_replied_to_result with its ref: only on his own reply, never on your own judgement
+  (it frees the follow-ups that waited). If his reply asks for changes to that work, use add_to_ticket instead:
+  the hold stays on until he has seen the new result
 - he says more about something you already filed a ticket for (clarifies, corrects, "no, I mean...",
   adds a detail) -> add_to_ticket on that ticket, whatever its state. add_task is only for different work
 - get_status's "Waiting on Sanjar right now" lines are live requests from the programs that need them
