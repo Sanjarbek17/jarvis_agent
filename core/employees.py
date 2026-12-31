@@ -64,9 +64,10 @@ KEYWORDS = {                      # job -> words in a ticket that point to it (c
 DEFAULT = "builder"
 
 
-def pick(title: str, text: str = "") -> str:
+def pick(title: str, text: str = "", exclude: str = "") -> str:
     """The employee a ticket with no explicit one goes to (the lead assigns by job): the one it says leads it
-    ("led by the Game Designer"), else the best keyword match, else the Builder. "" only if the staff list is empty."""
+    ("led by the Game Designer"), else the best keyword match, else the Builder. "" only if the staff list is empty.
+    exclude: an employee never chosen (the one who handed the work over)."""
     st = staff()
     if not st:
         return ""
@@ -76,7 +77,7 @@ def pick(title: str, text: str = "") -> str:
             if re.search(r"\b(led|lead|owned|run) by (the )?" + re.escape(name) + r"\b", low):
                 return emp
     head = f"{title}\n{text[:1500]}".lower()
-    best = max(((sum(k in head for k in kw), emp) for emp, kw in KEYWORDS.items() if emp in st), default=(0, ""))
+    best = max(((sum(k in head for k in kw), emp) for emp, kw in KEYWORDS.items() if emp in st and emp != exclude), default=(0, ""))
     return best[1] if best[0] else (DEFAULT if DEFAULT in st else next(iter(st)))
 
 

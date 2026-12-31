@@ -2721,11 +2721,16 @@ class Runner:
                 continue
             if item in filed.get(card.ref, []):      # the lead re-queued the ticket and it reran: don't file it twice
                 continue
+            # who gets it comes from the item alone: the added sentence names the finder ("researcher" holds the
+            # keyword "research") and the finder is never chosen again (ticket 3100bd6e)
+            who = employees.pick(_handoff_title(item), item, exclude=card.employee)
+            project = _handoff_project(item, card.project)
+            where = "" if project == card.project else f" (it said it is for the {project} project)"
             text = (f"Needed by ticket {card.ref} \"{card.title}\", outside the part of the {card.employee} who found it, "
-                    f"so the lead files it here to be assigned.\n\n{item}")
+                    f"so the lead files it here{where}.\n\n{item}")
             try:
-                made.append(await board.add_ticket(card.project, _handoff_title(item), text,
-                                                   f"{card.employee} via the lead", queued=True))
+                made.append(await board.add_ticket(project, _handoff_title(item), text,
+                                                   f"{card.employee} via the lead", queued=True, employee=who))
                 filed.setdefault(card.ref, []).append(item)
                 HANDOFFS_FILED.write_text(json.dumps(filed))
                 log.info("%s: handoff filed as %s", card.ref, made[-1].ref)
@@ -2771,6 +2776,16 @@ class Runner:
             await board.append_log(card.page_id, [workerview.log_line(f"• {s}") for s in steps])
         except Exception:
             log.warning("couldn't update steps on %s", card.ref)
+
+
+def _handoff_project(item: str, default: str) -> str:
+    """The board a handoff goes to: the known project it starts with ("In the Jarvis project, ..."), else the ticket's own."""
+    m = re.match(r"\s*(?:in|for) (?:the )?(.+?) project\b", item, re.I)
+    if m:
+        for name in board.boards():
+            if name.lower() == m.group(1).strip().lower():
+                return name
+    return default
 
 
 async def close_project_tickets(project: str, why: str) -> list[Ticket]:
