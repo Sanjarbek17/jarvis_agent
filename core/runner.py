@@ -859,7 +859,7 @@ def _remote_worker_note(t: Ticket, target_host: str) -> str:
     else:
         preview_line = (
             f"- If you build or run a web app, frontend preview, or backend API that Sanjar should inspect live or keep hosted continuously on `{target_host}`:\n"
-            f'  start or update it with `{remote_root}/.venv/bin/python {remote_root}/scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" --health <path> --project "{t.project}"` (use `--preview` for temporary previews; picks an isolated port in `8900-8999`, sets up systemd user unit + nginx on `https://<slug>.sanjarbek17.uz`), follow the skill `{remote_root}/skills/public-domain/SKILL.md` (read it first), and give Sanjar the `https://<slug>.sanjarbek17.uz` link ONLY after the command exits 0 and you verified it from outside (resolves on 1.1.1.1 and 8.8.8.8, https 200, page works); report the URL + health in your summary so Sanjar can keep or stop it.'
+            f'  start or update it with `{remote_root}/.venv/bin/python {remote_root}/scripts/host_service.py start <slug> --cwd <dir> --cmd "<command>" --health <path> --project "{t.project}"` (use `--preview` for temporary previews; picks an isolated port in `8900-8999`, sets up a systemd user unit and an nginx listener on this server\'s Tailscale address), read the skill `{remote_root}/skills/public-domain/SKILL.md`, and give Sanjar the `http://<tailscale-ip>:<port>` URL it prints (field `url`) ONLY after the command exits 0 and you opened it (curl the URL, page works). Sanjar\'s rule: NEVER create a public `<slug>.sanjarbek17.uz` subdomain for a service or preview; add `--public` only if the ticket says Sanjar explicitly asked for one. Report the URL + health in your summary so Sanjar can keep or stop it.'
         )
     return f"""
 
@@ -2820,7 +2820,8 @@ class Runner:
             try:
                 made.append(await board.add_ticket(project, _handoff_title(item), text,
                                                    f"{card.employee} via the lead", queued=True, employee=who,
-                                                   prev=card.ref if project == card.project else ""))
+                                                   prev=card.ref if project == card.project else "",
+                                                   host=_handoff_host(item)))
                 filed.setdefault(card.ref, []).append(item)
                 HANDOFFS_FILED.write_text(json.dumps(filed))
                 log.info("%s: handoff filed as %s", card.ref, made[-1].ref)
@@ -2897,6 +2898,19 @@ def _handoff_project(item: str, default: str) -> str:
             if name.lower() == m.group(1).strip().lower():
                 return name
     return default
+
+
+def _handoff_host(item: str) -> str:
+    """The machine a handoff names at its start ("On the Mac, redact ...", "On satira, restart ..."), else "" (the
+    project's own). Root cause of ticket 45423fb7: the filer never passed a host, so "On the Mac, ..." became an unpinned
+    ticket, ran on a server where the file does not exist, and was marked Done with the work not done."""
+    m = re.match(r"\s*(?:on|run on|do on) (?:the )?([\w-]+?)\s*(?:,|:|\s+(?:only|itself)\b)", item, re.I)
+    if not m:
+        return ""
+    try:
+        return board.clean_host(m.group(1))
+    except ValueError:
+        return ""
 
 
 async def close_project_tickets(project: str, why: str) -> list[Ticket]:

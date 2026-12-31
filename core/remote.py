@@ -393,6 +393,7 @@ async def manage_hosted_services(
     continuous: bool = True,
     description: str = "",
     project: str = "",
+    public: bool = False,
 ) -> str:
     """List, start, or stop continuous/preview hosted services on remote servers."""
     act = (action or "list").strip().lower()
@@ -451,6 +452,7 @@ async def manage_hosted_services(
                 "continuous": continuous,
                 "description": description,
                 "project": project.strip(),
+                "public": public,
             },
             timeout=40.0,
         )

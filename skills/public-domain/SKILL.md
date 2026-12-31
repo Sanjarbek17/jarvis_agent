@@ -1,9 +1,30 @@
 ---
 name: public-domain
-description: Put a service on a public <name>.sanjarbek17.uz address and prove it opens before giving Sanjar the link. Use whenever a ticket hosts a web app/API/preview, moves a name between servers, or a hosted link "doesn't open" / has no DNS.
+description: Host a service or preview so Sanjar can open it. Default is the server's Tailscale address (http://<tailscale-ip>:<port>), NO subdomain. Use whenever a ticket hosts a web app/API/preview, or a hosted link "doesn't open". The public <name>.sanjarbek17.uz part below applies only when Sanjar explicitly asked for a subdomain.
 ---
 
-# Public `<name>.sanjarbek17.uz` address (any worker, any node)
+# Hosting a service: Tailscale address by default (Sanjar's rule, 2026-12-31)
+
+Do NOT create a `<slug>.sanjarbek17.uz` subdomain for every app or preview. Give Sanjar the server's
+Tailscale address with the port instead.
+
+1. `hostname` (host on the node you run on), then:
+   `<jarvis>/.venv/bin/python <jarvis>/scripts/host_service.py start <slug> --cwd <dir> --cmd "<cmd>" --health <path> --project "<Project>"`
+   (`--preview` for a temporary one). The app listens on `$PORT` on `127.0.0.1` (port 8900-8999); nginx
+   exposes it only on the server's Tailscale IP at port+100 (e.g. `http://100.64.0.3:9001`). Nothing is
+   opened to the public internet and no DNS record is created.
+2. Exit code 0 and no `problem` field = it answers on the Tailscale URL. The JSON `url` is the link to give.
+3. Verify: `curl -sS -o /dev/null -w '%{http_code}\n' <url><health>` is 200 and the page content renders
+   (for a screenshot use that URL in headless Chrome from this server).
+4. Report the `url` and health in your summary. Other devices on the Tailscale network can open it.
+5. Stop with `host_service.py stop <slug> [--remove]`.
+6. Only when the ticket says Sanjar explicitly asked for a public subdomain: add `--public` and follow
+   the section below. Existing subdomains stay as they are (a service that has one keeps it on restart).
+
+---
+
+# Public `<name>.sanjarbek17.uz` address (ONLY when Sanjar explicitly asked for one)
+
 
 A link is only "live" when it opens from the **outside**. "Service active" and "healthy on
 127.0.0.1" are not enough: ticket 04e925ad (coop-arcade) and the earlier case were both
@@ -23,8 +44,8 @@ and point at the tunnel of the server that actually runs the service.
 ## Steps
 1. **Server**: host on the node you are running on (`hostname`; Namangan/Andijon have the wildcard
    ingress). Don't host on a node without `*.sanjarbek17.uz` in its cloudflared config.
-2. **Start it** (does port, unit, nginx vhost and DNS in one go):
-   `<jarvis>/.venv/bin/python <jarvis>/scripts/host_service.py start <slug> --cwd <dir> --cmd "<cmd>" --health <path> --project "<Project>"`
+2. **Start it** with `--public` (does port, unit, nginx vhost and DNS in one go):
+   `<jarvis>/.venv/bin/python <jarvis>/scripts/host_service.py start <slug> --cwd <dir> --cmd "<cmd>" --health <path> --project "<Project>" --public`
    - The app must listen on `$PORT` (env, set by the unit) on `127.0.0.1`.
    - Port is allocated from 8900-8999 and remembered in `var/state/hosted_services.json`.
    - The DNS step runs `cloudflared tunnel route dns --overwrite-dns <this server's tunnel id> <slug>.sanjarbek17.uz`

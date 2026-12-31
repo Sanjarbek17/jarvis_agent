@@ -142,6 +142,11 @@ def test_host_service_port_allocation_and_vhost(tmp_path, monkeypatch):
 
     monkeypatch.setattr(host_service.subprocess, "run", fake_run)
 
+    monkeypatch.setattr(host_service, "tailscale_ip", lambda: "100.64.0.9")
+    dns_calls = []
+    monkeypatch.setattr(host_service, "ensure_dns", lambda d: dns_calls.append(d) or {"ok": True})
+    monkeypatch.setattr(host_service, "check_tailscale", lambda *a, **k: public)
+
     cwd = tmp_path / "app"
     cwd.mkdir()
     info = host_service.start_service(
@@ -153,17 +158,29 @@ def test_host_service_port_allocation_and_vhost(tmp_path, monkeypatch):
     )
     assert info["slug"] == "school-preview"
     assert 8900 <= info["port"] <= 8999
-    assert info["url"] == "https://school-preview.sanjarbek17.uz"
+    # default: Tailscale address, no subdomain, no DNS record
+    assert info["url"] == f"http://100.64.0.9:{info['port'] + 100}"
+    assert info["domain"] == "" and dns_calls == []
     assert info["active"] is True and info["healthy"] is True
+    vhost = (hosted / "conf.d" / "school-preview.conf").read_text()
+    assert f"listen 100.64.0.9:{info['port'] + 100};" in vhost
+    assert "sanjarbek17.uz" not in vhost and "listen 0.0.0.0" not in vhost
+    assert f"proxy_pass http://127.0.0.1:{info['port']};" in vhost
 
-    # a link that can't be opened publicly is never reported healthy
-    public.update(live=False, reason="no public DNS record")
+    # a Tailscale address that doesn't answer is never reported healthy
+    public.update(live=False, reason="nothing answers")
     info = host_service.start_service("school-preview", cwd=str(cwd), cmd="python -m http.server $PORT", project="School")
-    assert info["local_healthy"] is True and info["healthy"] is False and "NOT live" in info["problem"]
+    assert info["local_healthy"] is True and info["healthy"] is False and "NOT reachable" in info["problem"]
+    public.update(live=True, reason="")
 
+    # --public (Sanjar asked) adds the subdomain; it then stays on later restarts
+    info = host_service.start_service("school-preview", cwd=str(cwd), cmd="x", project="School", public=True)
+    assert info["url"].startswith("http://100.64.0.9:") and info["domain"] == "school-preview.sanjarbek17.uz"
+    assert dns_calls == ["school-preview.sanjarbek17.uz"]
+    info = host_service.start_service("school-preview", cwd=str(cwd), cmd="x", project="School")
+    assert info["domain"] == "school-preview.sanjarbek17.uz"
     vhost = (hosted / "conf.d" / "school-preview.conf").read_text()
     assert "server_name school-preview.sanjarbek17.uz;" in vhost
-    assert f"proxy_pass http://127.0.0.1:{info['port']};" in vhost
     assert "Upgrade $http_upgrade" in vhost
 
     items = host_service.list_services()

@@ -23,3 +23,10 @@
   (separate Compose project name, containers, volumes, ports, and test config; never pointing at
   the live DB or live data directory). Clean up only your own test stack/folder afterwards.
 - Full checklist: `docs/WORKER_TEST_ISOLATION.md`.
+
+## No new subdomain per service: give the Tailscale address (Sanjar, 2026-12-31)
+- Never create a `<name>.sanjarbek17.uz` subdomain for an app, preview or test service, on any project.
+- Host with `scripts/host_service.py start` (or the `hosted_services` tool): it returns the server's Tailscale
+  address with a port (`http://<tailscale-ip>:<port>`), reachable from his devices on the Tailscale network only.
+  Give him that link after you opened it yourself.
+- A public subdomain only when he explicitly asks for one for that service (`--public`). Existing subdomains stay.
