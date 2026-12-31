@@ -757,3 +757,9 @@ a.ecard:hover { background: var(--field); }
   .shell[data-page="workers-open"] .top.bar, .shell[data-page="board-open"] .top.bar { display: none; }
 }
 .card-block .btn { background: var(--field); } .card-block .btn.primary { background: var(--mine); }
+
+/* Title of the current work in the employee header (ticket 7d634039) */
+.wd-etext { min-width: 0; flex: 1; }
+.wd-work { margin: 0 0 4px; font-size: 22px; line-height: 1.25; overflow-wrap: anywhere; }
+.wd-work + .wd-ename { font-size: 15px; color: var(--muted); font-weight: 600; }
+@media (max-width: 760px) { .wd-work { font-size: 19px; } }
