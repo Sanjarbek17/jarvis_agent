@@ -1552,6 +1552,19 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         res = outbox.result_of(str((await request.json()).get("name") or ""))
         return JSONResponse({"ok": True, "done": res is not None, "result": res})
 
+    async def relay_fetch_part(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        from core import postfetch
+        body = await request.json()
+        return JSONResponse(await asyncio.to_thread(postfetch.part, str(body.get("name") or ""), body.get("offset") or 0))
+
+    async def relay_fetch_done(request: Request) -> JSONResponse:
+        if not _auth_ok(request):
+            return _unauthorized()
+        from core import postfetch
+        return JSONResponse(postfetch.forget(str((await request.json()).get("name") or "")))
+
     async def relay_board(request: Request) -> JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
@@ -1657,6 +1670,8 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/mac/status", mac_status, methods=["GET"]),
             Route("/relay/outbox", relay_outbox, methods=["POST"]),
             Route("/relay/outbox/result", relay_outbox_result, methods=["POST"]),
+            Route("/relay/outbox/fetch_part", relay_fetch_part, methods=["POST"]),
+            Route("/relay/outbox/fetch_done", relay_fetch_done, methods=["POST"]),
             Route("/relay/board", relay_board, methods=["POST"]),
             Route("/relay/ask", relay_ask, methods=["POST"]),
             Route("/relay/app_release", relay_app_release, methods=["POST"]),

@@ -264,6 +264,43 @@ def _send_there(url: str, note: dict, wait: float) -> dict:
     return {"ok": False, "error": "Jarvis didn't pick it up in time"}
 
 
+def fetch_post(link: str, out: str | Path, wait: float = 1800) -> dict:
+    """Ask the running Jarvis to download the media of a public t.me/<channel>/<number> post into `out` (ticket 331f526e).
+    Read-only. Returns {"ok", "path", "size", "sha256", "name"} or {"ok": False, "error", "size"?} (size also when refused)."""
+    from . import postfetch, relay
+    note = {"fetch_post": str(link)}
+    if postfetch.parse_link(link) is None:
+        return {"ok": False, "error": "Only public channel post links like t.me/<channel>/<number> are accepted."}
+    url = relay.target_retrying()
+    if url:
+        res = relay.post(url, "/relay/outbox", {"note": note}, timeout=60)
+        if not res.get("ok"):
+            return res
+        name, end, result = res["name"], time.monotonic() + wait, None
+        while time.monotonic() < end and result is None:
+            time.sleep(2)
+            st = relay.post(url, "/relay/outbox/result", {"name": name}, timeout=30)
+            if st.get("done"):
+                result = st.get("result") or {"ok": False, "error": "empty result"}
+        if result is None:
+            return {"ok": False, "error": "Jarvis didn't finish the download in time"}
+        if not result.get("ok"):
+            return result
+        pulled = postfetch.pull(lambda off: relay.post(url, "/relay/outbox/fetch_part", {"name": result["post_name"], "offset": off}, timeout=120),
+                                result, out)
+        if pulled.get("ok"):
+            relay.post(url, "/relay/outbox/fetch_done", {"name": result["post_name"]}, timeout=30)
+        return pulled
+    name = drop(note)
+    result = wait_done(name, wait)
+    if not result.get("ok"):
+        return result
+    pulled = postfetch.pull(lambda off: postfetch.part(result["post_name"], off), result, out)
+    if pulled.get("ok"):
+        postfetch.forget(result["post_name"])
+    return pulled
+
+
 def accept_relayed(body: dict) -> dict:
     """The node agent's side of _send_there: save the files here and queue the note for this node's Jarvis."""
     note = dict(body.get("note") or {})
@@ -296,16 +333,46 @@ def accept_relayed(body: dict) -> dict:
     return {"ok": True, "name": drop(note)}
 
 
+async def _fetch_post_task(tg, claimed: Path, link: str) -> None:
+    from . import postfetch
+    try:
+        result = await postfetch.fetch(tg, link, claimed.stem)
+    except Exception as e:
+        log.warning("fetching %s failed: %r", link, e)
+        result = {"ok": False, "error": repr(e)[:300]}
+    tmp = claimed.with_suffix(".tmp")
+    tmp.write_text(json.dumps(result))
+    tmp.rename(claimed.with_suffix(".done"))         # appears complete, never half-written
+    claimed.unlink(missing_ok=True)
+
+
 async def run(tg, owner_id: int, on_file=None, on_text=None) -> None:
     """Inside Jarvis: send whatever scripts queued, to Sanjar or the given recipient. on_file(path, caption, chat): also
     called for files marked `app`; its failure doesn't fail the send."""
     OUTBOX.mkdir(parents=True, exist_ok=True)
     keyed: dict[str, object] = {}                    # key -> sent message
+    fetching: set = set()                            # background post downloads (ticket 331f526e)
+    for left in OUTBOX.glob("*.claimed"):            # a restart killed these downloads half way
+        left.with_suffix(".tmp").write_text(json.dumps({"ok": False, "error": "Jarvis restarted during the download; ask again"}))
+        left.with_suffix(".tmp").rename(left.with_suffix(".done"))
+        left.unlink(missing_ok=True)
+    try:
+        from . import postfetch
+        postfetch.sweep()
+    except Exception:
+        log.exception("sweeping fetched posts failed")
     while True:
         for f in sorted(OUTBOX.glob("*.json")):
             result: dict = {"ok": True}
             try:
                 note = json.loads(f.read_text())
+                if note.get("fetch_post"):           # slow: runs on its own so messages to Sanjar aren't held up
+                    claimed = f.with_suffix(".claimed")
+                    f.rename(claimed)                # claimed before anything else: the loop never starts it twice
+                    task = asyncio.create_task(_fetch_post_task(tg, claimed, str(note["fetch_post"])))
+                    fetching.add(task)
+                    task.add_done_callback(fetching.discard)
+                    continue
                 if suppressed := suppressed_for_stopped_project(note):
                     proj, why = suppressed
                     log.info("outbox note %s suppressed: %s is stopped (%s)", f.name, proj, why)
