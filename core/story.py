@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timezone
 
 from . import localboard
+from .employees import split_refs
 from .config import SHOTS
 
 PIC = re.compile(r"^[\w][\w .\-]*\.(png|jpe?g|webp|gif)$", re.I)
@@ -26,8 +27,7 @@ def _rows(con, where: str = "", args: tuple = ()) -> list[dict]:
 
 def _links(row: dict) -> set[str]:
     """The refs this ticket continues from."""
-    out = {x.strip().lower() for x in (row.get("prev") or "").split(",") if x.strip()}
-    out |= {x.strip().lower() for x in (row.get("after") or "").split(",") if x.strip()}
+    out = split_refs(row.get("prev")) | split_refs(row.get("after"))
     out.discard(row["ref"])
     return out
 
