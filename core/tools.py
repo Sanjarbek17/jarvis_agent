@@ -149,6 +149,15 @@ async def show_photos(photos: list[Path], label: str, ctx=None) -> str:
     return "sent to Telegram"
 
 
+async def _board_or_empty(project: str, who: str) -> list:
+    """Every ticket on a project's board, or [] (logged) when it can't be read."""
+    try:
+        return await board.all_tickets(project)
+    except Exception as e:
+        log.warning("%s: couldn't read the %s board: %r", who, project, e)
+        return []
+
+
 def _followed(o: dict, project: str) -> str:
     """A General app chat about one project moves into it when he files a ticket there (ticket f4f11c38)."""
     if o.get("channel") != "app":
@@ -303,17 +312,26 @@ def make_server(source: str) -> MCPServer:
             return f"{project}'s board isn't on the Mac, so its tickets can't be assigned to an employee."
         if why := tickettext.problem(request, original_message, done_when):
             return why
-        if why := employees.mixes_video_and_scene(task, f"{request}\n{done_when}"):
+        if why := employees.mixes_video_and_scene(task, f"{request}\n{done_when}", after):
             return why
-        try:
-            every = await board.all_tickets(project)
-        except Exception as e:
-            log.warning("add_task: couldn't read the %s board: %r", project, e)
-            every = []
-        if why := employees.scene_needs_analysis(project, task, f"{request}\n{done_when}",
-                                                 emp or employees.pick(task, f"{request}\n{done_when}"), after, every):
-            return why
+        who = emp or employees.pick(task, f"{request}\n{done_when}")
+        every = None
+        if who == "artist-3d" and employees.is_crash_scene_ticket(task, f"{request}\n{done_when}"):
+            every = await _board_or_empty(project, "add_task")
+            if why := employees.scene_needs_analysis(project, task, f"{request}\n{done_when}", who, after, every):
+                return why
+        if after.strip() and not localboard.is_local(project):
+            return (f"Not filed: {project}'s board isn't on the Mac, so a ticket there can't wait on another one (`after`). "
+                    "File it without `after`, or queue it yourself once the other ticket is Done.")
         if not refile:
+            if every is None:
+                every = await _board_or_empty(project, "add_task")
+            if mine := [t for t in employees.follow_ups_of(f"{task}\n{request}\n{original_message}", every)
+                           if not board.finished(t)]:
+                return ("Not filed: the ticket you name already has automatic follow-up ticket(s) on the board: "
+                        + "; ".join(f"{t.ref} \"{t.title[:70]}\"" for t in mine[:4])
+                        + ". Read them (board show): if they cover the work, leave them or drop them; to file yours anyway "
+                        "(and drop the overlap), call add_task again with refile=true.")
             try:
                 known = [t for t in every if board.comparable(t)]
             except Exception as e:
@@ -327,9 +345,7 @@ def make_server(source: str) -> MCPServer:
         label = origin.label(o, source)
         text = tickettext.new_ticket(request, label, limits, done_when, assumptions, original_message)
         t = await board.add_ticket(project, task, text, label, host=target_host, by_sanjar=origin.turn_by_sanjar(),
-                                   **({"employee": emp} if emp else {}))
-        if after.strip() and localboard.is_local(project):
-            localboard.set_fields(t.ref, after=after.strip())
+                                   after=after.strip(), **({"employee": emp} if emp else {}))
         origin.set(t.ref, o)              # its result goes back where he asked (the app chat or Telegram)
         host_note = (f" for {board.host_label(target_host)}" if target_host else "") + (f" as {emp}" if emp else "")
         waits = showfirst.is_parked(t.ref)
@@ -371,8 +387,9 @@ def make_server(source: str) -> MCPServer:
         t = found[0]
         if why := project_stopped(project):
             return f"{project} is stopped ({why}). If he wants work on it again, resume_project first."
-        if localboard.is_local(project) and t.jarvis != "Working" and (
-                why := employees.mixes_video_and_scene(t.title, localboard.details(t.ref)["text"])):
+        # Boards not on the Mac have no readable body here, so their ticket is checked by its title alone (ticket 1a03c140).
+        if t.jarvis != "Working" and (why := employees.mixes_video_and_scene(
+                t.title, localboard.details(t.ref)["text"] if localboard.is_local(project) else "", getattr(t, "after", ""))):
             return why
         try:
             explicit, target_host = _parse_host_arg(host, on_mac)
@@ -384,13 +401,13 @@ def make_server(source: str) -> MCPServer:
         if emp is None and not getattr(t, "employee", "") and t.jarvis != "Working" and localboard.is_local(project):
             emp = employees.pick(t.title, localboard.details(t.ref)["text"])     # never run anonymous (ticket abd14ccc)
         if localboard.is_local(project) and t.jarvis not in ("Working", "Queued"):
-            try:
-                every = await board.all_tickets(project)
-            except Exception as e:
-                log.warning("queue_ticket: couldn't read the %s board: %r", project, e)
+            body = localboard.details(t.ref)["text"]
+            who = emp or getattr(t, "employee", "") or ""
+            if employees._resolve_or_empty(who) != "artist-3d" or not employees.is_crash_scene_ticket(t.title, body):
                 every = []
-            if why := employees.scene_needs_analysis(project, t.title, localboard.details(t.ref)["text"],
-                                                     emp or getattr(t, "employee", "") or "", getattr(t, "after", ""), every):
+            else:
+                every = await _board_or_empty(project, "queue_ticket")
+            if why := employees.scene_needs_analysis(project, t.title, body, who, getattr(t, "after", ""), every):
                 return why
         if emp is not None:
             if not localboard.is_local(project):

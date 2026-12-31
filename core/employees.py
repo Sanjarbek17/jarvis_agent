@@ -78,15 +78,18 @@ _PREAMBLE = re.compile(r"\A\s*Needed by ticket .*?so the lead files it here\.\s*
 # or a title that starts with the name ("Tester: ...", "Tester retest of ..."), never a mention in mid-sentence.
 _DOER = (r"\A\W*(?:please )?(?:(?:have|let|ask|get|tell) (?:a|an|the|our) {n}\b"
          r"|(?:a|an|the) {n} (?:should|must|needs? to|has to)\b)")
-_DOER_TITLE = r"\A\W*(?:the )?{n}\b"
+_DOER_TITLE = r"\A\W*(?:the )?{n}\b(?![ -]\d)"   # not "Programmer 2" for the plain Programmer
 _PRODUCING = re.compile(r"\A\W*(?:please )?(?:make|create|write|build|add)\b\W*")
 _MAKER_JOBS = ("designer", "artist-3d", "game-designer")
 
 
 def _kw(k: str, start: bool = False) -> str:
-    """A keyword as a pattern: whole word, but the last word may take s/es/ing/ed ("mockups", "rendering")."""
-    k = re.escape(k.strip())
-    return ("" if start else r"\b") + k + (r"(?:s|es|ing|ed)?\b" if k[-1:].isalpha() else r"\b")
+    """A keyword as a pattern: whole word. A single word may take s/es/ing ("mockups", "rendering"); a phrase and a
+    word ending in a space or digit match exactly ("crash video" is not "crash videos", a file chore; "redesigned" is
+    not "redesign": a code change that says so, ticket a16d3335)."""
+    k = k.strip()
+    ending = r"(?:s|es|ing)?" if k[-1:].isalpha() and " " not in k else ""
+    return ("" if start else r"\b") + re.escape(k) + ending + r"\b"
 _CHANGE_OPENING = re.compile(r"\A\W*(?:please )?(?:fix|make|add|move|change|rename|remove|replace|stop|let|show|use|build|implement|"
                              r"update|refactor|write|create|set|turn|wire|handle|keep|split|merge|drop)\b(?! sure\b)")
 
@@ -98,10 +101,18 @@ _BUILD_SCENE = re.compile(r"\b(?:build\w*|model\w*|creat\w*|make|making|render\w
                           r"|\b3d (?:crash )?(?:scene|model|reconstruction)\b", re.I | re.S)
 
 
-def mixes_video_and_scene(title: str, text: str = "") -> str:
-    """A refusal when one ticket asks both to analyse a crash video and to build the 3D scene (ticket afdadb86):
-    the scene must not start from an unchecked analysis. Empty when fine."""
-    body = _PREAMBLE.sub("", f"{title}\n{text}")
+_EXISTING_ANALYSIS = re.compile(r"\b(?:from|using|based on|per|with|after)\s+(?:the\s+|its\s+|that\s+)?(?:[\w'-]+\s+){0,4}?"
+                                r"(?:analysis|analyses|report)\b", re.I)
+
+
+def mixes_video_and_scene(title: str, text: str = "", after: str = "") -> str:
+    """A refusal when one ticket asks both to analyse a crash video and to build the 3D scene (ticket 7e4a12b1):
+    the scene must not start from an unchecked analysis. Empty when fine. A ticket chained with `after` is the intended
+    second ticket, and a mention of an existing analysis ("from the checked video analysis") is not a request for one
+    (ticket 1a03c140)."""
+    if (after or "").strip():
+        return ""
+    body = _EXISTING_ANALYSIS.sub(" ", _PREAMBLE.sub("", f"{title}\n{text}"))
     if _ANALYSE_VIDEO.search(body) and _BUILD_SCENE.search(body):
         return ("Not filed: this ticket mixes analysing a crash video with building the 3D scene. File the analysis first "
                 "for the Investigator, check its report, then file the 3D Artist ticket for the scene chained with `after` "
@@ -109,7 +120,7 @@ def mixes_video_and_scene(title: str, text: str = "") -> str:
     return ""
 
 
-_CRASH_VIDEO = re.compile(r"\b(?:crash|collision|accident|dashcam|footage|video)\b", re.I)
+_CRASH_VIDEO = re.compile(r"\b(?:crash(?:es|ed)?|collisions?|accidents?|dashcam)\b", re.I)
 
 
 def is_crash_scene_ticket(title: str, text: str = "") -> bool:
@@ -118,14 +129,17 @@ def is_crash_scene_ticket(title: str, text: str = "") -> bool:
     return bool(_BUILD_SCENE.search(body) and _CRASH_VIDEO.search(body))
 
 
+def _resolve_or_empty(name: str) -> str:
+    try:
+        return resolve(name or "")
+    except ValueError:
+        return ""
+
+
 def scene_needs_analysis(project: str, title: str, text: str, emp: str, after: str, tickets: list) -> str:
     """A refusal when a 3D Artist ticket about a crash video has no finished Investigator ticket behind it: none Done on
     the same project and none named in `after` (ticket 46e15613). Empty when fine. `tickets`: the project's tickets."""
-    def who(name):
-        try:
-            return resolve(name or "")
-        except ValueError:
-            return ""
+    who = _resolve_or_empty
     if who(emp) != "artist-3d" or not is_crash_scene_ticket(title, text):
         return ""
     inv = [t for t in tickets if who(getattr(t, "employee", "")) == "investigator"]
@@ -137,6 +151,11 @@ def scene_needs_analysis(project: str, title: str, text: str, emp: str, after: s
     return ("Not queued: this 3D Artist ticket builds a crash scene from a video, but no Investigator ticket on "
             f"{project} is Done. File the video analysis for the Investigator first, check its report, then queue "
             "this one with `after` set to the analysis ticket's ref.")
+
+
+def _names(emp: str, e: dict) -> set[str]:
+    """Every way a ticket can name an employee: display name, id, and the old/new alias pairs."""
+    return {e["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}
 
 
 def pick(title: str, text: str = "", exclude: str = "") -> str:
@@ -155,13 +174,13 @@ def pick(title: str, text: str = "", exclude: str = "") -> str:
     for emp, e in st.items():
         if emp == exclude:
             continue
-        for name in {e["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}:
+        for name in _names(emp, e):
             if re.search(r"\b(led|lead|owned|run) by (the )?" + re.escape(name) + r"\b", low):
                 return emp
     t = " ".join((title or "").split()).lower()
     opening = " ".join(body.split()).lower()[:300]
     for emp in others:
-        for name in {st[emp]["name"].lower(), emp, *(a for a, i in ALIASES.items() if i == emp), *(i for a, i in ALIASES.items() if a == emp)}:
+        for name in _names(emp, st[emp]):
             n = re.escape(name)
             if (re.search(_DOER.format(n=n), t) or re.search(_DOER_TITLE.format(n=n), t)
                     or re.search(_DOER.format(n=n), opening)):
@@ -171,7 +190,7 @@ def pick(title: str, text: str = "", exclude: str = "") -> str:
         if m:   # "Create a mockup of ...": a specialist wins when its keyword is the thing being made
             lead = t[m.end():]
             for emp in _MAKER_JOBS:
-                if emp in st and emp != exclude and any(re.match(r"(?:\w+ ){0,3}?" + _kw(k, True), lead) for k in KEYWORDS[emp]):
+                if emp in st and emp != exclude and any(re.match(r"(?:\w+ ){0,3}?" + _kw(k, True), lead) for k in KEYWORDS[emp] if k != "layout"):
                     return emp
         return builder
     best = max(((sum(bool(re.search(_kw(k), t)) for k in kw), emp)
@@ -323,6 +342,17 @@ def repeats(item: str, titles: list[str], floor: float = 0.6) -> str:
         if len(a & b) / len(a) >= floor or ca & _compounds(t):
             return t
     return ""
+
+
+_REF = re.compile(r"\b[0-9a-f]{8}\b")
+
+
+def follow_ups_of(text: str, tickets) -> list:
+    """Tickets that were filed automatically from a ticket the text names (a report's handoffs). Their titles
+    are worded by the worker, so a title comparison misses them: the lead filed a fix for a report that already had
+    follow-ups for the same fixes (ticket 4c274c9e)."""
+    refs = set(_REF.findall((text or "").lower()))
+    return [t for t in tickets if (getattr(t, "prev", "") or "") in refs and (t.prev or "")]
 
 
 def unfiled_reason(item: str, titles: list[str]) -> str:

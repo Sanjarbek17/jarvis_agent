@@ -82,7 +82,8 @@ def _ticket(row):
                   start_after=row["start_after"] if "start_after" in row.keys() else "",
                   after=row["after"] if "after" in row.keys() else "",
                   host=row["host"] if "host" in row.keys() else "",
-                  employee=row["employee"] if "employee" in row.keys() else "")
+                  employee=row["employee"] if "employee" in row.keys() else "",
+                  prev=row["prev"] if "prev" in row.keys() else "")
 
 
 def is_local(project: str) -> bool:

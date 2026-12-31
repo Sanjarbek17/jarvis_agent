@@ -96,19 +96,49 @@ def test_word_boundary():
     assert covered.covering("ec9bbcf3", [t], lambda _: "") == ""
     assert covered.covering("ec9bbcf3", [T("c1c1c1c1", "Complete ec9bbcf3", jarvis="Queued")], lambda _: "") == "c1c1c1c1"
 
-def test_queue_ticket_and_add_task_refuse_crash_scene_without_analysis(monkeypatch, tmp_path):
+def _scene_run(monkeypatch, tmp_path):
     s = _server(monkeypatch, tmp_path)
-    run = lambda name, **a: str(asyncio.run(s.call_tool(name, {"project": "Jarvis", **a})))
+    return lambda name, **a: str(asyncio.run(s.call_tool(name, {"project": "Jarvis", **a})))
+
+
+_SCENE = dict(task="Build the 3D scene of the crash video", request="Build the crash scene from the report.",
+              done_when="Scene renders.", employee="artist-3d", refile=True)
+
+
+def test_queue_ticket_refuses_crash_scene_without_analysis(monkeypatch, tmp_path):
+    run = _scene_run(monkeypatch, tmp_path)
     ref = localboard.add_ticket("Jarvis", "Build the 3D scene of the crash video", "Use the report.",
                                 queued=False, employee="artist-3d").ref
     assert "no Investigator ticket" in run("queue_ticket", ticket=ref)
     assert localboard.get(ref).jarvis != "Queued"
+
+
+def test_queue_ticket_allows_crash_scene_with_after(monkeypatch, tmp_path):
+    run = _scene_run(monkeypatch, tmp_path)
+    ref = localboard.add_ticket("Jarvis", "Build the 3D scene of the crash video", "Use the report.",
+                                queued=False, employee="artist-3d").ref
     inv = localboard.add_ticket("Jarvis", "Analyse the crash video", "measure", queued=False, employee="investigator").ref
     localboard.set_fields(ref, after=inv)
     assert "Queued" in run("queue_ticket", ticket=ref)
-    # add_task: refused without `after`, filed with it
-    args = dict(task="Build the 3D scene of the crash video", request="Build the crash scene from the report.",
-                done_when="Scene renders.", employee="artist-3d", refile=True)
-    localboard.update(localboard.get(inv), jarvis="")
-    assert "no Investigator ticket" in run("add_task", **args)
-    assert "Added ticket" in run("add_task", after=inv, **args)
+
+
+def test_add_task_crash_scene_refused_then_filed_with_after_stored_at_creation(monkeypatch, tmp_path):
+    run = _scene_run(monkeypatch, tmp_path)
+    inv = localboard.add_ticket("Jarvis", "Analyse the crash video", "measure", queued=False, employee="investigator").ref
+    assert "no Investigator ticket" in run("add_task", **_SCENE)
+    assert "Added ticket" in run("add_task", after=inv, **_SCENE)
+    t = [x for x in localboard.tickets("Jarvis") if x.title == _SCENE["task"]][0]
+    assert t.after == inv and t.jarvis == "Queued"
+
+
+def test_add_task_crash_scene_after_must_name_an_investigator_ticket(monkeypatch, tmp_path):
+    run = _scene_run(monkeypatch, tmp_path)
+    other = localboard.add_ticket("Jarvis", "Fix the lobby lights", "x", queued=False, employee="programmer").ref
+    assert "no Investigator ticket" in run("add_task", after=other, **_SCENE)
+
+
+def test_add_task_refuses_after_on_a_board_that_is_not_local(monkeypatch, tmp_path):
+    run = _scene_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(localboard, "is_local", lambda p: False)
+    out = run("add_task", task="Fix the lights", request="Fix the lights.", done_when="Lit.", after="aaaa1111", refile=True)
+    assert "can't wait on another one" in out
