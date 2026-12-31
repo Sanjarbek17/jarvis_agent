@@ -981,18 +981,15 @@ async def ask(chat: dict, text: str, voice: bool = False, images: list[str] = ()
         about = _answering_line(asked) or await _waiting_here(chat)
         prompt = f"{context_line(chat['project'])} {SIGNED_IN} {SENT_BACK}\n{earlier}{live}{replying}{about}{attached}{DECISION_NOTES.get(decision, CONFIRM_NOTE)}{text}"
         with answering.mark(chat["id"]):                      # a restart waits for this answer (11ff3b8a)
-            try:
-                reply = await brain.reply(prompt, on_step=_on_step)
-            except TypeError:
-                reply = await brain.reply(prompt)
+            reply = await _ask_brain(brain, prompt, _on_step)
             if not getattr(brain, "was_stopped", False) and (now := load_chat(chat["id"])) is not None and \
-                    (news := _pushes_after(now, asked_at)):
+                    (found := _pushes_after(now, asked_at)):
                 # reports pushed while it was answering: it checks its answer against them, and only that final reply is saved
-                asked_at = time.time()
+                asked_at = max(m["ts"] for m in found)     # exactly the ones it is shown now, not a later clock reading
                 try:
-                    reply = await brain.reply(_recheck_prompt(news), on_step=_on_step)
-                except TypeError:
-                    reply = await brain.reply(_recheck_prompt(news))
+                    reply = await _ask_brain(brain, _recheck_prompt([m["text"] for m in found]), _on_step)
+                except Exception:
+                    log.exception("app chat %s: recheck failed, keeping the first answer", chat["id"])
     except Exception:
         log.exception("app chat %s: brain failed", chat["id"])
         reply = "(stopped)" if getattr(brain, "was_stopped", False) else "Sorry, something went wrong on my side. Try again?"
@@ -1267,13 +1264,20 @@ def updates_since(after: float, limit: int = 20) -> list[dict]:
     return _with_project(items[-limit:])
 
 
-def _pushes_after(chat: dict, seen: float) -> list[str]:
-    return [m["text"] for m in chat["messages"] if m.get("pushed") and m["ts"] > seen]
+def _pushes_after(chat: dict, seen: float) -> list[dict]:
+    return [m for m in chat["messages"] if m.get("pushed") and m["ts"] > seen]
+
+
+async def _ask_brain(brain, prompt: str, on_step) -> str:
+    try:
+        return await brain.reply(prompt, on_step=on_step)
+    except TypeError:       # a brain whose reply() takes no on_step
+        return await brain.reply(prompt)
 
 
 def _unseen_pushes(chat: dict) -> str:
     """Updates Jarvis pushed into this chat that its Claude conversation hasn't seen yet."""
-    news = _pushes_after(chat, chat.get("seen_pushes", 0))
+    news = [m["text"] for m in _pushes_after(chat, chat.get("seen_pushes", 0))]
     if not news:
         return ""
     return "[Earlier in this chat you wrote to Sanjar on your own:\n" + "\n---\n".join(news[-5:])[-3000:] + "]\n"

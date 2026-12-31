@@ -55,3 +55,18 @@ def test_no_second_ask_without_push(tmp_path, monkeypatch, sign_in):
     client.post(f"/api/chats/{chat}/messages", json={"text": "hi"}, headers=AUTH)
     assert len(seen) == 1
     assert "Status is Done but whose Jarvis column is Queued or Working" in seen[0]
+
+
+def test_failed_recheck_keeps_first_answer(tmp_path, monkeypatch, sign_in):
+    """Ticket bd15632c: a second ask that raises must not replace the good first answer with an error."""
+    client, seen, chat = _setup(tmp_path, monkeypatch, sign_in, True)
+    brain = appserver._brain(None)
+    first = brain.reply
+
+    async def reply(text):
+        if seen:                     # second ask
+            raise RuntimeError("boom")
+        return await first(text)
+    brain.reply = reply
+    r = client.post(f"/api/chats/{chat}/messages", json={"text": "how is ticket X?"}, headers=AUTH).json()
+    assert r["text"] == "answer 1"
