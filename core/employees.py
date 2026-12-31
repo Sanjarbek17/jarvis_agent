@@ -98,10 +98,18 @@ _BUILD_SCENE = re.compile(r"\b(?:build\w*|model\w*|creat\w*|make|making|render\w
                           r"|\b3d (?:crash )?(?:scene|model|reconstruction)\b", re.I | re.S)
 
 
-def mixes_video_and_scene(title: str, text: str = "") -> str:
-    """A refusal when one ticket asks both to analyse a crash video and to build the 3D scene (ticket afdadb86):
-    the scene must not start from an unchecked analysis. Empty when fine."""
-    body = _PREAMBLE.sub("", f"{title}\n{text}")
+_EXISTING_ANALYSIS = re.compile(r"\b(?:from|using|based on|per|with|after)\s+(?:the\s+|its\s+|that\s+)?(?:[\w'-]+\s+){0,4}?"
+                                r"(?:analysis|analyses|report)\b", re.I)
+
+
+def mixes_video_and_scene(title: str, text: str = "", after: str = "") -> str:
+    """A refusal when one ticket asks both to analyse a crash video and to build the 3D scene (ticket 7e4a12b1):
+    the scene must not start from an unchecked analysis. Empty when fine. A ticket chained with `after` is the intended
+    second ticket, and a mention of an existing analysis ("from the checked video analysis") is not a request for one
+    (ticket 1a03c140)."""
+    if (after or "").strip():
+        return ""
+    body = _EXISTING_ANALYSIS.sub(" ", _PREAMBLE.sub("", f"{title}\n{text}"))
     if _ANALYSE_VIDEO.search(body) and _BUILD_SCENE.search(body):
         return ("Not filed: this ticket mixes analysing a crash video with building the 3D scene. File the analysis first "
                 "for the Investigator, check its report, then file the 3D Artist ticket for the scene chained with `after` "
