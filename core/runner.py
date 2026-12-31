@@ -122,10 +122,8 @@ PENDING = STATE / "pending_results.json"      # board writes that failed (e.g. G
 REQUEUED = STATE / "requeued_after_restart.json"   # ref -> times put back in the queue after a restart
 WRITE_TRIES = (0, 10, 30)                     # seconds to wait before each try of a board write
 MAX_REQUEUES = 2
-
-
-class StartFailedOnHost(RuntimeError):
-    """The node couldn't be asked to start the worker (SSH/host key/HTTP error): an unpinned ticket goes elsewhere."""
+# a worker that never started cost nothing, so it may try more servers than a restart-killed one
+MAX_START_REQUEUES = MAX_REQUEUES * 3
 FROM_SANJAR = STATE / "from_sanjar.json"      # refs of tickets he asked for himself (Telegram / call)
 HEARTBEAT = STATE / "runner_heartbeat"        # touched every runner loop; scripts/watchdog.sh watches it
 RESTART_PENDING = VAR / "restart_pending"   # restart_when_idle.sh is waiting: start no new workers
@@ -345,6 +343,10 @@ def _pid_alive(pid: int, check_cmd: bool = True) -> bool:
     if "Z" in stat:
         return False
     return "claude" in cmd or "agy" in cmd
+
+
+class StartFailedOnHost(RuntimeError):
+    """The node couldn't be asked to start the worker (SSH/host key/HTTP error): an unpinned ticket goes elsewhere."""
 
 
 class WorkerProc:
@@ -2656,7 +2658,7 @@ class Runner:
             remote.mark_node_offline(host)
             counts = _load_json(REQUEUED)
             n = counts.get(card.ref, 0) + 1
-            if n <= MAX_REQUEUES * 3:
+            if n <= MAX_START_REQUEUES:
                 counts[card.ref] = n
                 with contextlib.suppress(OSError):
                     REQUEUED.write_text(json.dumps(counts))
