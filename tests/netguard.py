@@ -1,8 +1,11 @@
 """No test reaches a real outside address (ticket 75d52384). install() blocks every lookup of, and connection to,
 anything but this machine, and notes it in `reached`; conftest.py then fails the test. Raising alone isn't enough: the
-code under test often swallows network errors, or runs in a background task nobody waits for."""
+code under test often swallows network errors, or runs in a background task nobody waits for.
+The same for starting, stopping or restarting this machine's real Jarvis services: with the real nodes out of reach,
+three tests' failover loop started a second Jarvis on namangan, which queued running tickets again."""
 import os
 import socket
+import subprocess
 import traceback
 
 reached: list[str] = []
@@ -25,7 +28,26 @@ def _note(host, port=None) -> None:
     reached.append(f"{host}{f':{port}' if port else ''}" + (f" (from {' > '.join(frames[-3:])})" if frames else ""))
 
 
+def _touches_jarvis(cmd) -> bool:
+    """A `systemctl start/stop/restart/kill` of a jarvis*.service, but not of the throwaway units tests make themselves."""
+    if isinstance(cmd, (str, bytes, os.PathLike)):
+        return False
+    words = [os.fsdecode(w) for w in cmd]
+    return bool(words) and os.path.basename(words[0]) == "systemctl" \
+        and any(w in ("start", "stop", "restart", "try-restart", "kill") for w in words) \
+        and any(w.removesuffix(".service") in ("jarvis", "jarvis-node", "jarvis-app-tunnel") for w in words)
+
+
 def install() -> None:
+    real_popen = subprocess.Popen.__init__
+
+    def popen(self, args, *a, **kw):
+        if _touches_jarvis(args):
+            _note(" ".join(map(os.fsdecode, args)))
+            raise OSError("tests may not start or stop the real Jarvis")
+        real_popen(self, args, *a, **kw)
+    subprocess.Popen.__init__ = popen
+
     def lookup(real):
         def guarded(host, *a, **kw):
             if _here(host):

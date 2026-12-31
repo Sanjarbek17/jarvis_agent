@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import socket
+import subprocess
 
 import httpx
 import pytest
@@ -40,6 +41,20 @@ def test_a_swallowed_async_request_is_noted_too(reached):
                 await c.get("https://api.notion.com/v1/users")
     asyncio.run(go())
     assert reached == ["api.notion.com:443"]
+
+
+def test_the_real_jarvis_is_never_started_or_stopped(reached):
+    """The failover loop of three tests started a second real Jarvis when the real nodes didn't answer."""
+    from scripts import node_agent
+    assert node_agent._start_local_jarvis() is False
+    with pytest.raises(OSError):
+        subprocess.Popen(["systemctl", "--user", "--no-block", "restart", "jarvis-node.service"])
+    assert [r.split(" (from")[0] for r in reached][0] == "systemctl --user start jarvis.service"
+    assert "jarvis-node.service" in reached[-1]
+    reached.clear()
+    for harmless in (["systemctl", "--user", "is-active", "jarvis.service"],
+                     ["systemctl", "--user", "stop", "jarvis-wrapper-test-1.service"], "echo start jarvis"):
+        assert not netguard._touches_jarvis(harmless)
 
 
 def test_this_machine_stays_reachable(reached):

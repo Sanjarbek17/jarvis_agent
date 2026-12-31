@@ -48,7 +48,7 @@ def fail_if_reached() -> None:
     if netguard.reached:
         seen = "; ".join(dict.fromkeys(netguard.reached))
         netguard.reached.clear()
-        pytest.fail(f"test reached for a real outside address, stub what calls it: {seen}", pytrace=False)
+        pytest.fail(f"test reached for a real outside address or the real Jarvis, stub what calls it: {seen}", pytrace=False)
 
 
 @pytest.fixture(autouse=True)
@@ -169,8 +169,10 @@ def isolated_runner_state(tmp_path, monkeypatch):
     monkeypatch.setattr(aptclient, "ORDERS_DIR", tmp_path / "apartment_orders")
     # Never the real config/projects.json: whether Apartment Search is "stopped" there must not change tests.
     monkeypatch.setattr(aptclient, "PROJECTS_FILE", tmp_path / "no_projects.json")
-    from core import outbox
+    from core import outbox, upwork_bot
     monkeypatch.setattr(outbox, "PROJECTS_FILE", tmp_path / "no_projects.json")
+    # a long notice in one test made the outbox take the next test's text for the rest of it (ticket 75d52384)
+    monkeypatch.setattr(upwork_bot, "_more_until", 0.0)
     monkeypatch.setattr(aptclient, "DEBOUNCE_SECONDS", 0)
     monkeypatch.setattr(aptclient, "_pending", [])
     monkeypatch.setattr(aptclient, "_running", False)
