@@ -59,6 +59,7 @@ class Ticket:
     after: str = ""         # another ticket's ref: not started before that one is finished (ticket 5290b190)
     host: str = ""          # where this one ticket must run ("mac"...), over its project's host (ticket 14b8850d)
     employee: str = ""      # the employee (core/employees.py) this ticket is assigned to; "" = an anonymous worker (ticket 76a71d75)
+    prev: str = ""          # the ticket this one was filed from (a report's automatic follow-up), local boards only (ticket 4c274c9e)
 
     def startable(self, now: float | None = None) -> bool:
         return startable(self, now)

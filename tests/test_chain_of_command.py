@@ -262,3 +262,25 @@ def test_lane_dash_done_ticket_blocks_a_reworded_handoff_and_add_task(monkeypatc
     assert "d0ne0001" in out and "Not filed" in out and add.call_count == 0
     asyncio.run(fn(refile=True, **kw))
     assert add.call_count == 1
+
+
+def test_add_task_refuses_when_the_named_report_already_has_follow_ups(monkeypatch):
+    """Ticket 4c274c9e: the lead filed a fix for report a7f8b478 while its handoff tickets (worded differently) were open."""
+    from core import tools
+    fu = NS(ref="ff39bd54", title="In core/appserver.py ask(), re-read the chat", status="Todo", jarvis="Queued", prev="a7f8b478", edited="")
+    gone = NS(ref="88e72d28", title="Prompt rule", status="Dropped", jarvis="-", prev="a7f8b478", edited="")
+    other = NS(ref="0ther000", title="Something", status="Todo", jarvis="Queued", prev="", edited="")
+    assert employees.follow_ups_of("Research ticket a7f8b478 found why", [fu, gone, other]) == [fu, gone]
+    assert not employees.follow_ups_of("no ref here", [fu])
+    monkeypatch.setattr(tools.board, "boards", lambda: {"Jarvis": "x"})
+    monkeypatch.setattr(tools, "project_stopped", lambda p: "")
+    monkeypatch.setattr(tools.board, "all_tickets", AsyncMock(return_value=[fu, gone, other]))
+    add = AsyncMock(return_value=NS(ref="new1"))
+    monkeypatch.setattr(tools.board, "add_ticket", add)
+    fn = tools.make_server("Telegram")._tool_manager._tools["add_task"].fn
+    kw = dict(project="Jarvis", task="App chat: recheck replies", request="Fix what report a7f8b478 found in the chat",
+              done_when="a test shows it")
+    out = asyncio.run(fn(**kw))
+    assert "ff39bd54" in out and "88e72d28" not in out and add.call_count == 0
+    asyncio.run(fn(refile=True, **kw))
+    assert add.call_count == 1

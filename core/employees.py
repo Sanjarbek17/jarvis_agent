@@ -344,6 +344,17 @@ def repeats(item: str, titles: list[str], floor: float = 0.6) -> str:
     return ""
 
 
+_REF = re.compile(r"\b[0-9a-f]{8}\b")
+
+
+def follow_ups_of(text: str, tickets) -> list:
+    """Tickets that were filed automatically from a ticket the text names (a report's handoffs). Their titles
+    are worded by the worker, so a title comparison misses them: the lead filed a fix for a report that already had
+    follow-ups for the same fixes (ticket 4c274c9e)."""
+    refs = set(_REF.findall((text or "").lower()))
+    return [t for t in tickets if (getattr(t, "prev", "") or "") in refs and (t.prev or "")]
+
+
 def unfiled_reason(item: str, titles: list[str]) -> str:
     """Why a handoff must not become a ticket ("" = file it): a note that is not work, or one an open ticket already
     says. `titles` are the open tickets and the current card's title. The one place that decides what a handoff is."""

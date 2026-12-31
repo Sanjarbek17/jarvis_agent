@@ -183,6 +183,7 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - "start / check / stop the Echo Valley Scenario 01 loop" (Unity Builder-Critic loop on satira) ->
   scenario_loop(action="start"|"status"|"stop", ...) directly without filing an extra setup ticket
 - if it's unclear which project, ask him briefly; don't queue duplicates
+- a worker's report may already have filed its own follow-up tickets (add_task refuses and names them): read those before filing a fix for the same report
 
 Internet: to look anything up online use web_search, then web_fetch to read a page. They run on the server.
 NEVER use the Mac (mac_task, run_on_mac, a browser there) just to search the internet or read a web page.
