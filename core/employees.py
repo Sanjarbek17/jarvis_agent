@@ -59,7 +59,9 @@ KEYWORDS = {                      # job -> words in a ticket that point to it (c
     "designer": ("mockup", "redesign", "ui design", "layout", "look of", "screen design"),
     "game-designer": ("game design", "puzzle", "pacing", "kanji order", "gameplay"),
     "code-reviewer": ("code review", "review the code", "folder structure", "file structure", "flat folder"),
-    "artist-3d": ("3d ", "animation", "lighting", "render"),
+    "artist-3d": ("3d ", "animation", "lighting", "render", "scene"),
+    "investigator": ("crash video", "dashcam", "footage", "frame by frame", "analyse the video", "analyze the video",
+                     "analyse the crash", "analyze the crash", "video analysis"),
 }
 DEFAULT = "builder"
 
