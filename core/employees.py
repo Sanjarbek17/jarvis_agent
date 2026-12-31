@@ -311,7 +311,12 @@ def repeats(item: str, titles: list[str], floor: float = 0.6) -> str:
     return ""
 
 
-_REF = re.compile(r"\b[0-9a-f]{8}\b")
+_REF = re.compile(r"\b[0-9a-f]{8}\b")  # the one ticket-ref pattern (a bare word like "deadbeef" only counts if a ticket links to it)
+
+
+def split_refs(value) -> set[str]:
+    """The refs in a comma-separated `prev` / `after` field (also used by core/story.py)."""
+    return {x.strip().lower() for x in (value or "").split(",") if x.strip()}
 
 
 def follow_ups_of(text: str, tickets) -> list:
@@ -319,7 +324,7 @@ def follow_ups_of(text: str, tickets) -> list:
     are worded by the worker, so a title comparison misses them: the lead filed a fix for a report that already had
     follow-ups for the same fixes (ticket 4c274c9e)."""
     refs = set(_REF.findall((text or "").lower()))
-    return [t for t in tickets if (getattr(t, "prev", "") or "") in refs and (t.prev or "")]
+    return [t for t in tickets if refs & split_refs(getattr(t, "prev", ""))]
 
 
 def unfiled_reason(item: str, titles: list[str]) -> str:

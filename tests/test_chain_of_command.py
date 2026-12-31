@@ -272,6 +272,8 @@ def test_add_task_refuses_when_the_named_report_already_has_follow_ups(monkeypat
     other = NS(ref="0ther000", title="Something", status="Todo", jarvis="Queued", prev="", edited="")
     assert employees.follow_ups_of("Research ticket a7f8b478 found why", [fu, gone, other]) == [fu, gone]
     assert not employees.follow_ups_of("no ref here", [fu])
+    two = NS(ref="22222222", title="Second", status="Todo", jarvis="Queued", prev="12345678, A7F8B478", edited="")
+    assert employees.follow_ups_of("report a7f8b478", [two, other]) == [two]
     monkeypatch.setattr(tools.board, "boards", lambda: {"Jarvis": "x"})
     monkeypatch.setattr(tools, "project_stopped", lambda p: "")
     monkeypatch.setattr(tools.board, "all_tickets", AsyncMock(return_value=[fu, gone, other]))
