@@ -120,10 +120,11 @@ def details(ref: str) -> dict:
 
 
 def add_ticket(project: str, title: str, body: str, queued: bool = True, status: str = "", sprint: str = "",
-               note: str = "", start_after: str = "", after: str = "", host: str = "", employee: str = ""):
+               note: str = "", start_after: str = "", after: str = "", host: str = "", employee: str = "",
+               by_sanjar: bool = False):
     ref, now = secrets.token_hex(4), _now()
     employee = employee or employees.pick(title, body)     # never anonymous (ticket abd14ccc)
-    held = showfirst.blocking(f"{title}\n{body}") if queued else ""
+    held = showfirst.gate(project, title, body, queued, by_sanjar)
     if held:                 # follow-up of a ticket Sanjar wants to see first: filed, not started (ticket ec9db1d8)
         queued, note = False, f"waits for Sanjar's reply to ticket {held}"
     with _db() as con:

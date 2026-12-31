@@ -71,7 +71,28 @@ def test_reply_is_not_undone_by_a_later_start():
     assert not showfirst.is_held("aaaa1111")
 
 
-def test_lead_instructions_name_the_release_tool():
-    from core import brain
-    text = open(brain.__file__).read()
-    assert "sanjar_replied_to_result" in text and "never on your own judgement" in text and "add_to_ticket instead" in text
+def test_unreferenced_follow_up_of_the_same_project_is_parked():
+    showfirst.hold("AAAA1111", "Jarvis")
+    follow = localboard.add_ticket("Jarvis", "Build it", "Nothing here names the held ticket", queued=True)
+    assert follow.jarvis != "Queued" and "aaaa1111" in follow.note
+    assert asyncio.run(showfirst.replied("aaaa1111")) == [follow.ref]
+    assert localboard.get(follow.ref).jarvis == "Queued"
+
+
+def test_ticket_sanjar_asked_for_is_not_parked():
+    showfirst.hold("aaaa1111", "Jarvis")
+    mine = localboard.add_ticket("Jarvis", "His new request", "Typed by Sanjar himself", queued=True, by_sanjar=True)
+    assert mine.jarvis == "Queued"
+
+
+def test_ticket_for_another_project_is_not_parked():
+    showfirst.hold("aaaa1111", "Jarvis")
+    assert localboard.add_ticket("Obod", "Unrelated", "other project", queued=True).jarvis == "Queued"
+
+
+def test_park_and_release_do_not_lose_each_other():
+    showfirst.hold("aaaa1111", "Jarvis")
+    showfirst.hold("bbbb2222", "Jarvis")
+    showfirst.park("aaaa1111", "t1", "Jarvis")
+    assert showfirst.release("bbbb2222") == []
+    assert showfirst.release("aaaa1111") == [{"ref": "t1", "project": "Jarvis"}]

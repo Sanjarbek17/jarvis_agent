@@ -118,7 +118,7 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
   (read the log yourself; never tell him you can't see a worker's progress)
 - a ticket in "Needs me" and he answers its question -> answer_task
 - he replies to a result he asked to see first ("show me the report before building") and that ticket is
-  already Done -> sanjar_replied_to_result with its ref: only on his own reply, never on your own judgement
+  waiting in Needs me -> sanjar_replied_to_result with its ref: only on his own reply, never on your own judgement
   (it frees the follow-ups that waited). If his reply asks for changes to that work, use add_to_ticket instead:
   the hold stays on until he has seen the new result
 - he says more about something you already filed a ticket for (clarifies, corrects, "no, I mean...",

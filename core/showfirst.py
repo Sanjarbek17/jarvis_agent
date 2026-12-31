@@ -5,12 +5,17 @@ Root cause it fixes: nothing remembered that he had asked to see the result firs
 
 Now such a ticket is held (var/state/show_first.json) from the moment its worker starts until Sanjar replies:
 - no automatic answer: its question goes to him, and the lead may not answer for him (runner._auto_answer, tools.answer_task);
-- every ticket made with its ref in the text (handoffs, board.py add, the lead's tools) is filed but NOT queued, and
-  is queued by `release` once he has replied.
+- every new ticket for the same project (handoffs, workers, board.py add, the lead's tools), and any ticket naming its
+  ref, is filed but NOT queued, and is queued by `release` once he has replied. Exceptions: work Sanjar asked for
+  himself in the meantime (`by_sanjar`); corrections to the held ticket are log entries, not new tickets.
 Ordinary tickets are untouched.
 """
+import contextlib
+import fcntl
 import json
+import os
 import re
+import threading
 import time
 
 from .config import STATE
@@ -27,6 +32,19 @@ def wants_first(text: str) -> bool:
     return bool(WANTS.search(text or ""))
 
 
+_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def _locked():
+    """One read-modify-write at a time, across threads and processes (park and release must not overwrite each other)."""
+    with _LOCK:
+        HELD.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(HELD) + ".lock", "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            yield
+
+
 def _load() -> dict:
     try:
         return json.loads(HELD.read_text())
@@ -35,22 +53,26 @@ def _load() -> dict:
 
 
 def _save(d: dict) -> None:
-    HELD.write_text(json.dumps(d, indent=1))
+    tmp = HELD.with_name(HELD.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(d, indent=1))
+    os.replace(tmp, HELD)
 
 
-def hold(ref: str) -> bool:
+def hold(ref: str, project: str = "") -> bool:
     """Hold a ticket until Sanjar replies. False if already held or already released (his reply is not undone)."""
-    d = _load()
-    if ref in d:
-        return False
-    d[ref] = {"since": time.time(), "released": 0, "parked": []}
-    _save(d)
-    return True
+    ref = (ref or "").lower()
+    with _locked():
+        d = _load()
+        if ref in d:
+            return False
+        d[ref] = {"since": time.time(), "released": 0, "parked": [], "project": project}
+        _save(d)
+        return True
 
 
-def mark(ref: str, text: str) -> bool:
+def mark(ref: str, text: str, project: str = "") -> bool:
     """Hold the ticket if its text says he wants to see the result first."""
-    return wants_first(text) and hold(ref)
+    return wants_first(text) and hold(ref, project)
 
 
 def is_held(ref: str) -> bool:
@@ -62,31 +84,45 @@ def held_refs() -> list[str]:
     return [r for r, e in _load().items() if not e["released"]]
 
 
-def blocking(text: str) -> str:
-    """The held ticket a new ticket's text mentions (it is follow-up work of that ticket), else ''."""
-    for ref in held_refs():
-        if re.search(rf"\b{re.escape(ref)}\b", text or ""):
+def blocking(text: str, project: str = "") -> str:
+    """The held ticket a new ticket must wait for: one its text names, else one held for the same project, else ''."""
+    refs = held_refs()
+    for ref in refs:
+        if re.search(rf"\b{re.escape(ref)}\b", (text or "").lower()):
+            return ref
+    d = _load()
+    for ref in refs:
+        if project and d[ref].get("project") == project:
             return ref
     return ""
 
 
+def gate(project: str, title: str, text: str, queued: bool = True, by_sanjar: bool = False) -> str:
+    """The one hold check for every board: the held ticket this new ticket waits for, or ''. Work Sanjar asked for
+    himself (by_sanjar) is never held."""
+    return "" if by_sanjar or not queued else blocking(f"{title}\n{text}", project)
+
+
 def park(held_ref: str, new_ref: str, project: str) -> None:
-    d = _load()
-    if held_ref in d:
-        d[held_ref]["parked"].append({"ref": new_ref, "project": project})
-        _save(d)
+    held_ref = (held_ref or "").lower()
+    with _locked():
+        d = _load()
+        if held_ref in d:
+            d[held_ref]["parked"].append({"ref": new_ref, "project": project})
+            _save(d)
 
 
 def release(ref: str) -> list[dict]:
     """Sanjar replied: work may continue. Returns the tickets that were filed but kept off the queue."""
-    d = _load()
-    e = d.get((ref or "").lower())
-    if not e or e["released"]:
-        return []
-    e["released"] = time.time()
-    parked, e["parked"] = e["parked"], []
-    _save(d)
-    return parked
+    with _locked():
+        d = _load()
+        e = d.get((ref or "").lower())
+        if not e or e["released"]:
+            return []
+        e["released"] = time.time()
+        parked, e["parked"] = e["parked"], []
+        _save(d)
+        return parked
 
 
 async def replied(ref: str) -> list[str]:

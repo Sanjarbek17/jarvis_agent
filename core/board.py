@@ -349,10 +349,14 @@ async def with_jarvis(state: str) -> list[Ticket]:
 
 
 async def add_ticket(project: str, title: str, text: str, source: str, queued: bool = True,
-                     host: str = "", employee: str = "") -> Ticket:
-    """See _add_ticket. A Notion/GitHub ticket that follows a ticket Sanjar wants to see first is filed but not
-    queued (local boards do the same in localboard.add_ticket; ticket ec9db1d8)."""
-    held = showfirst.blocking(f"{title}\n{text}") if queued and not localboard.is_local(project) else ""
+                     host: str = "", employee: str = "", by_sanjar: bool = False) -> Ticket:
+    """See _add_ticket. A Notion/GitHub ticket filed while a ticket Sanjar wants to see first is held is filed but not
+    queued, unless he asked for it himself (by_sanjar); local boards do the same in localboard.add_ticket
+    through the same showfirst.gate (tickets ec9db1d8, f7933346)."""
+    if localboard.is_local(project):
+        return await _add_ticket(project, title, text, source, queued=queued, host=host, employee=employee,
+                                 by_sanjar=by_sanjar)
+    held = showfirst.gate(project, title, text, queued, by_sanjar)
     t = await _add_ticket(project, title, text, source, queued=queued and not held, host=host, employee=employee)
     if held:
         showfirst.park(held, t.ref, project)
@@ -360,7 +364,7 @@ async def add_ticket(project: str, title: str, text: str, source: str, queued: b
 
 
 async def _add_ticket(project: str, title: str, text: str, source: str, queued: bool = True,
-                      host: str = "", employee: str = "") -> Ticket:
+                      host: str = "", employee: str = "", by_sanjar: bool = False) -> Ticket:
     """A new ticket on the project's board, queued for Jarvis unless queued=False. text: the whole ticket text
     (core/tickettext.py writes it for a request from Sanjar). source: where he asked. host: the machine this one
     ticket must run on (boards on the Mac only; others take their project's host). employee: the one it is for;
@@ -369,7 +373,8 @@ async def _add_ticket(project: str, title: str, text: str, source: str, queued: 
         text = f"For employee: {employee}\n\n{text}"
     if localboard.is_local(project):
         return localboard.add_ticket(project, title, text, queued=queued,
-                                     note=f"added from {source}", host=clean_host(host), employee=employee)
+                                     note=f"added from {source}", host=clean_host(host), employee=employee,
+                                     by_sanjar=by_sanjar)
     if ghboard.is_gh(project):
         return await ghboard.add_ticket(project, title, text, queued=queued)
     db = boards()[project]
