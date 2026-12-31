@@ -174,6 +174,25 @@ def finished(t) -> bool:
     return (t.status or "").lower() in FINISHED or t.jarvis == "Done"
 
 
+RECENT_DAYS = 3
+
+
+def recently_done(t, days: int = RECENT_DAYS) -> bool:
+    """A finished ticket last touched within `days` days (its work may already cover a new request, ticket ff0f9e0e)."""
+    try:
+        at = datetime.fromisoformat((t.edited or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - at).days < days
+
+
+def comparable(t) -> bool:
+    """Open, or finished only a few days ago: the tickets a new one must not repeat."""
+    return not finished(t) or recently_done(t)
+
+
 def boards() -> dict[str, str]:
     """Every project with a board: Notion database id, "github:<repo>" for GitHub Issues ones, or
     "local" for the ones kept on the Mac."""

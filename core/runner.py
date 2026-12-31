@@ -2798,7 +2798,7 @@ class Runner:
             if project not in open_titles:
                 open_titles[project] = [card.title]
                 try:
-                    open_titles[project] += [t.title for t in await board.all_tickets(project) if not board.finished(t)]   # Done ones don't count
+                    open_titles[project] += [t.title for t in await board.all_tickets(project) if board.comparable(t)]   # open or done in the last few days
                 except Exception as e:
                     log.warning("%s: couldn't read the %s board to compare handoffs: %r", card.ref, project, e)
             return open_titles[project]
