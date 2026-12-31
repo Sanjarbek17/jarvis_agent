@@ -203,13 +203,14 @@ def _open_loop_ticket(project: str, ignore_ref: str = "") -> str:
     return ""
 
 
-def _add_board_ticket(project: str, title: str, body: str, *, after: str = "", host: str = DEFAULT_HOST) -> str:
+def _add_board_ticket(project: str, title: str, body: str, *, after: str = "", host: str = DEFAULT_HOST,
+                      by_sanjar: bool = False) -> str:
     clean_h = board.clean_host(host) if host else ""
     if not relay.target():
         if after and not localboard.get(after):
             raise RuntimeError(f"blocker ticket {after!r} not found")
         t = localboard.add_ticket(
-            project, title, body, queued=True, after=after.strip().lower(), host=clean_h
+            project, title, body, queued=True, after=after.strip().lower(), host=clean_h, by_sanjar=by_sanjar
         )
         ref = t.ref
     else:
@@ -386,6 +387,7 @@ def start_loop(
     min_rounds: int = DEFAULT_MIN_ROUNDS,
     focus: str = "",
     commit_and_push: bool = True,
+    by_sanjar: bool = False,
 ) -> dict:
     """Initialize and immediately queue Round 1 Critic on `satira` for Scenario 01."""
     repo = (repo or default_repo(project)).resolve()
@@ -425,7 +427,7 @@ def start_loop(
         )
 
     title = f"{TITLE_PREFIX} R1/{max_rounds}] Critic: audit Scenario 01 Unity HDRP build"
-    ref = _add_board_ticket(project, title, build_critic_prompt(state), host=clean_h)
+    ref = _add_board_ticket(project, title, build_critic_prompt(state), host=clean_h, by_sanjar=by_sanjar)
     _save_runtime(project, ref)
     return {
         "ok": True,

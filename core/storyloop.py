@@ -278,11 +278,11 @@ def _open_loop_ticket(project: str, ignore_ref: str = "") -> str:
     return ""
 
 
-def _add_board_ticket(project: str, title: str, body: str, after: str = "") -> str:
+def _add_board_ticket(project: str, title: str, body: str, after: str = "", by_sanjar: bool = False) -> str:
     if not relay.target():
         if after and not localboard.get(after):
             raise RuntimeError(f"blocker ticket {after!r} not found")
-        t = localboard.add_ticket(project, title, body, queued=True, after=after.strip().lower())
+        t = localboard.add_ticket(project, title, body, queued=True, after=after.strip().lower(), by_sanjar=by_sanjar)
         ref = t.ref
     else:
         argv = ["add", project, title, "--text-file", "-", "--queue"]
@@ -387,6 +387,7 @@ def start_loop(
     min_rounds: int = DEFAULT_MIN_ROUNDS,
     focus: str = "",
     commit_and_push: bool = True,
+    by_sanjar: bool = False,
 ) -> dict:
     """Initialize and queue Round 1 Writer ticket for the story loop."""
     repo = (repo or default_repo(project)).resolve()
@@ -418,7 +419,7 @@ def start_loop(
         sha = commit_and_push_dev(repo, "story-loop: start round 1 writer-critic cycle", [str(STATE_REL)])
 
     title = f"{TITLE_PREFIX} R1/{max_rounds}] Writer: craft & expand Echo Valley story, scenarios & game ideas"
-    ref = _add_board_ticket(project, title, build_writer_prompt(state))
+    ref = _add_board_ticket(project, title, build_writer_prompt(state), by_sanjar=by_sanjar)
     _save_runtime(project, ref)
     return {"ok": True, "ticket_ref": ref, "round": 1, "max_rounds": max_rounds, "commit": sha}
 

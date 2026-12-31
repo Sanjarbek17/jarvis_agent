@@ -120,7 +120,9 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - he replies to a result he asked to see first ("show me the report before building") and that ticket is
   waiting in Needs me -> sanjar_replied_to_result with its ref: only on his own reply, never on your own judgement
   (it frees the follow-ups that waited). If his reply asks for changes to that work, use add_to_ticket instead:
-  the hold stays on until he has seen the new result
+  the hold stays on until he has seen the new result. A hold ends only by his reply, by the ticket being marked Done
+  on his word (the waiting tickets are queued), or by it being dropped, deleted or taken off the queue (they stay
+  unqueued and an [UPDATE] tells you: queue_ticket only the ones he wants); a moved ticket keeps its hold; never end one yourself
 - he says more about something you already filed a ticket for (clarifies, corrects, "no, I mean...",
   adds a detail) -> add_to_ticket on that ticket, whatever its state. add_task is only for different work
 - get_status's "Waiting on Sanjar right now" lines are live requests from the programs that need them
@@ -679,11 +681,14 @@ class Brain:
             stderr=asyncio.subprocess.DEVNULL, limit=20_000_000)
         log.info("%s brain started%s", self.mode, " (resumed)" if resume else "")
 
-    async def ask(self, text: str, on_step: Callable[[str], None] | None = None) -> AsyncIterator[str]:
+    async def ask(self, text: str, on_step: Callable[[str], None] | None = None,
+                  by_sanjar: bool | None = None) -> AsyncIterator[str]:
         """Send one message; yield the reply text as it streams (only text meant for Sanjar).
         Chat and call brains get relevant long-term memory in front of the message, and every
         exchange is saved to memory afterwards, so nothing depends on this one session."""
         said, out = text, []
+        if by_sanjar is None:           # his own message unless it is a runner update or a non-owner mode (b3e5a60b)
+            by_sanjar = self.mode in ("call", "chat") and not text.startswith("[UPDATE]")
         remembers = self.mode in ("call", "chat")
         if self._needs_rotation(self._engine()):
             self.injected_memory_ids.clear()
@@ -694,7 +699,7 @@ class Brain:
                 except TypeError:
                     text = await memory.context_for(said) + text
         self.turn_actions = []
-        async for chunk in self._ask(text, on_step=on_step):
+        async for chunk in self._ask(text, on_step=on_step, by_sanjar=by_sanjar):
             out.append(chunk)
             yield chunk
         reply_text = "".join(out)
@@ -704,8 +709,9 @@ class Brain:
         if remembers and not said.startswith(("[DAILY SUMMARY]", "[WORKER REPORT", "[SELF-CHECK]")):
             asyncio.create_task(memory.log_exchange(self.mode, said, reply_text))
 
-    async def _ask(self, text: str, on_step: Callable[[str], None] | None = None) -> AsyncIterator[str]:
-        async with self.lock:
+    async def _ask(self, text: str, on_step: Callable[[str], None] | None = None,
+                   by_sanjar: bool = False) -> AsyncIterator[str]:
+        async with self.lock, origin.turn(by_sanjar):     # counted as running only once it holds the brain (b3e5a60b)
             self.was_stopped = False
             if self.notes:
                 text = "\n\n".join([*self.notes, text])
@@ -926,15 +932,16 @@ class Brain:
                 yield "Sorry, I lost my train of thought. Say that again?"
                 return
 
-    async def reply(self, text: str, on_step: Callable[[str], None] | None = None) -> str:
-        return "".join([chunk async for chunk in self.ask(text, on_step=on_step)]).strip()
+    async def reply(self, text: str, on_step: Callable[[str], None] | None = None,
+                    by_sanjar: bool | None = None) -> str:
+        return "".join([chunk async for chunk in self.ask(text, on_step=on_step, by_sanjar=by_sanjar)]).strip()
 
     async def final_reply(self, text: str, on_step: Callable[[str], None] | None = None) -> str:
         """For turns nobody asked a question in (worker/runner reports, summaries, the self-check): only the text
         after the last tool call is the answer. What the brain wrote between tool calls is its working notes and
         never goes out; a final NO_REPLY after them therefore stays silent (ticket 9d6d3c0b)."""
         last = ""
-        async for chunk in self.ask(text, on_step=on_step):
+        async for chunk in self.ask(text, on_step=on_step, by_sanjar=False):
             last = "" if isinstance(chunk, ToolBreak) else last + chunk
         return last.strip()
 

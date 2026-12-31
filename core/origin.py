@@ -59,6 +59,39 @@ def get_active() -> str:
     return _active_origins[0] if _active_origins and _active_origins.count(_active_origins[0]) == len(_active_origins) else ""
 
 
+_running_turns: list[bool] = []     # one entry per brain turn being served: did Sanjar's own message start it?
+
+
+class turn:
+    """Mark a brain turn as running (ticket b3e5a60b), as `with` or `async with`. The turn's real origin comes from the
+    code that started it: his Telegram / app / call message is by_sanjar; a worker report, [UPDATE], daily summary,
+    self-check, group or guest turn is not. The lead never fills this in itself."""
+
+    def __init__(self, by_sanjar: bool):
+        self.entry = bool(by_sanjar)
+
+    def __enter__(self):
+        _running_turns.append(self.entry)
+        return self
+
+    def __exit__(self, *exc):
+        _running_turns.remove(self.entry)
+
+    async def __aenter__(self):
+        return self.__enter__()
+
+    async def __aexit__(self, *exc):
+        self.__exit__()
+
+
+def turn_by_sanjar() -> bool:
+    """Did Sanjar himself start the turn the tool call being served belongs to? A tool call over HTTP can't say which
+    turn it comes from, so, like get_active, only say yes when every running turn was his; any automatic turn running
+    at the same time means no (the ticket then waits for his reply, the safe side). No turn running (board.py, a
+    test, the app's own button) is not a lead turn: the callers decide."""
+    return bool(_running_turns) and all(_running_turns)
+
+
 def set_active(val: str) -> None:
     """Set active origin (mostly for tests)."""
     global _active_origins

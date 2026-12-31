@@ -245,6 +245,19 @@ def make_server(source: str) -> MCPServer:
             return True, "mac"
         return False, ""
 
+    async def _park_if_held(t) -> str:
+        """A lead turn that Sanjar's own message did not start (worker report, [UPDATE], summary, self-check) may not
+        start work while he has a report to see first: park the ticket instead of queueing it (ticket b3e5a60b).
+        Returns the held ticket's ref if it was parked, else ''."""
+        if origin.turn_by_sanjar() or not showfirst.held_refs():
+            return ""
+        text = "\n".join(await board.body_lines(t.page_id))
+        held = showfirst.gate(t.project, t.title, text)
+        if not held or held == t.ref:
+            return ""
+        showfirst.park(held, t.ref, t.project)
+        return held
+
     @server.tool()
     @_staffed
     async def add_task(project: str, task: str, request: str, done_when: str, limits: str = "", assumptions: str = "",
@@ -289,12 +302,14 @@ def make_server(source: str) -> MCPServer:
         o = origin.from_ctx(ctx)
         label = origin.label(o, source)
         text = tickettext.new_ticket(request, label, limits, done_when, assumptions, original_message)
-        t = await board.add_ticket(project, task, text, label, host=target_host, by_sanjar=True,
+        t = await board.add_ticket(project, task, text, label, host=target_host, by_sanjar=origin.turn_by_sanjar(),
                                    **({"employee": emp} if emp else {}))
         origin.set(t.ref, o)              # its result goes back where he asked (the app chat or Telegram)
         host_note = (f" for {board.host_label(target_host)}" if target_host else "") + (f" as {emp}" if emp else "")
-        return (f"Added ticket {t.ref} to the {project} board and queued it{host_note}"
-                + f": {task}" + _followed(o, project))
+        waits = showfirst.is_parked(t.ref)
+        return (f"Added ticket {t.ref} to the {project} board and "
+                + ("filed it WITHOUT queueing: Sanjar has a report to see first, so it starts when he replies" if waits
+                   else "queued it") + f"{host_note}: {task}" + _followed(o, project))
 
     @server.tool()
     @_staffed
@@ -346,6 +361,10 @@ def make_server(source: str) -> MCPServer:
             if not localboard.is_local(project):
                 return f"{project}'s board isn't on the Mac, so its tickets can't be pinned to a machine one by one."
             localboard.set_fields(t.ref, host=target_host)
+        if held := await _park_if_held(t):
+            origin.set(t.ref, o)
+            return (f"{t.ref} NOT queued: Sanjar asked to see ticket {held}'s result first, so it waits and starts "
+                    f"when he replies: {t.title}")
         await board.update(t, jarvis="Queued", note=f"queued from {origin.label(o, source)}")
         origin.set(t.ref, o)
         host_note = (f" for {board.host_label(target_host)}" if target_host
@@ -389,6 +408,8 @@ def make_server(source: str) -> MCPServer:
         if t.jarvis in ("Needs me", "Done", "Failed"):
             if why := project_stopped(t.project):
                 return f"Added to {t.ref}, but {t.project} is stopped ({why}), so it isn't queued again."
+            if held := await _park_if_held(t):
+                return f"Added to {t.ref} ({t.title}); it isn't queued again until Sanjar replies to ticket {held}."
             await board.update(t, jarvis="Queued", note=f"queued again with Sanjar's addition: {request}"[:1900])
             return f"Added to {t.ref} ({t.title}) and queued it again with his addition" + _followed(o, t.project)
         return (f"Added to {t.ref} ({t.title}). It isn't with Jarvis (Status {t.status or '?'}); "
@@ -604,7 +625,7 @@ def make_server(source: str) -> MCPServer:
             return t
         if t.project == to_project:
             return f"{t.ref} is already on the {to_project} board: {t.title}"
-        new = await board.move(t, to_project, reason)
+        new = await board.move(t, to_project, reason, by_sanjar=origin.turn_by_sanjar())
         return (f"Moved to {to_project} as {new.ref}" + (" (queued)" if new.jarvis == "Queued" else "")
                 + f": {t.title}; the old {t.ref} on {t.project} is marked Dropped.")
 
@@ -1157,6 +1178,7 @@ def make_server(source: str) -> MCPServer:
                 res = await asyncio.to_thread(
                     storyloop.start_loop,
                     repo,
+                    by_sanjar=origin.turn_by_sanjar(),
                     project=project,
                     max_rounds=max_rounds,
                     min_rounds=min_rounds,
@@ -1237,6 +1259,7 @@ def make_server(source: str) -> MCPServer:
                     bcloop.start_loop, repo, project=project, goal=goal, slug=slug, test_plan=test_plan,
                     focus=focus, host=host, max_rounds=max_rounds, min_rounds=min_rounds,
                     dimensions=dims, min_score=min_score, min_average=min_average,
+                    by_sanjar=origin.turn_by_sanjar(),
                 )
             except Exception as e:
                 return f"Couldn't start builder-critic loop: {e}"
@@ -1302,6 +1325,7 @@ def make_server(source: str) -> MCPServer:
                 res = await asyncio.to_thread(
                     scenarioloop.start_loop,
                     repo,
+                    by_sanjar=origin.turn_by_sanjar(),
                     project=project,
                     host=host,
                     max_rounds=max_rounds,

@@ -1176,6 +1176,7 @@ class Runner:
         self.hosts: dict[str, str] = {}                 # ref -> execution host ('mac', 'andijon', 'namangan')
         self.worker_info: dict[str, dict[str, str]] = {}  # ref -> {engine, model, model_label, account}
         self.stop_reasons: dict[str, str] = {}          # ref -> why its worker was stopped on purpose
+        self.paused_refs: set[str] = set()              # refs paused from the app: off the queue, session kept (ticket fb299d1d)
         self.quiet_stops: set[str] = set()              # refs stopped by Jarvis's own tool while answering Sanjar: no separate [UPDATE]
         self.limit_stops: dict[str, tuple[float, str]] = {}  # ref -> (until, "pause"|"gemini"): stopped at Claude's 80% (b9f896e7)
         self.in_main: dict[str, str] = {}               # project -> ref of the worker in its main checkout
@@ -1547,6 +1548,7 @@ class Runner:
         self.finished = {ref: ts for ref, ts in self.finished.items() if ts > cutoff}
         self._track_workers()
         await self._requeue_after()
+        await self._settle_holds()
         await self._flush_pending()
         await self._settle_restarts()
         if (time.monotonic() - self._paid_at > FORGET_EVERY and (self._pay_task is None or self._pay_task.done())
@@ -1753,6 +1755,33 @@ class Runner:
         else:
             self.wait_reason = reason
 
+    async def _settle_holds(self):
+        """A show-first hold ends when its ticket is Done on his word, dropped, deleted or taken off the queue (ticket
+        b3e5a60b). Parked tickets of a ticket that was finished are queued by showfirst; those of one that was dropped,
+        deleted or taken off stay UNQUEUED and the lead hears about them, because nothing starts without his reply."""
+        if not showfirst.held_refs():
+            return
+        try:
+            events = await showfirst.settle()
+        except Exception:
+            log.exception("settling show-first holds failed")
+            return
+        for ev in events:
+            log.info("show-first hold of %s ended (%s): %s", ev["held"], ev["how"], ev["parked"])
+            if ev["how"] != "dropped":
+                continue
+            try:
+                card = await board.find_any(ev["parked"][0])
+                if not card:
+                    continue
+                refs = ", ".join(ev["parked"])
+                await self.notify(card, "held", (
+                    f"Sanjar asked to see ticket {ev['held']}'s result first, but that ticket was dropped, deleted or taken "
+                    f"off the queue, so the hold ended. These {ev['project']} tickets were waiting for his reply and are "
+                    f"filed but NOT queued: {refs}. Decide: queue_ticket each one he wants, or leave them."), [])
+            except Exception:
+                log.exception("telling the lead about the ended hold of %s failed", ev["held"])
+
     async def _requeue_after(self):
         """Tickets set aside so an urgent one could go first go back in the queue once it has started."""
         if not REQUEUE_AFTER.exists() or time.monotonic() - getattr(self, "_requeue_checked", 0) < 60:
@@ -1888,6 +1917,19 @@ class Runner:
                 proc.terminate()
                 hit = True
         return hit
+
+    def pause_ticket(self, ref: str, reason: str = "paused in the app") -> bool:
+        """Pause one running ticket (ticket fb299d1d): its worker is stopped and the ticket goes off the queue like a
+        stop, but its session is kept, so queueing it again continues the same conversation instead of starting over.
+        False if no worker is running for it."""
+        ref = ref.strip().lower()
+        if ref not in self.current:
+            return False
+        self.paused_refs.add(ref)
+        if not self.stop_project(ref, reason, quiet=False):
+            self.paused_refs.discard(ref)
+            return False
+        return True
 
     async def stop_and_wait(self, target: str, reason: str, timeout: float = 30, quiet: bool = False) -> list[Ticket]:
         """stop_project, then wait until those workers have wrapped up; returns the tickets they were on."""
@@ -2487,6 +2529,8 @@ class Runner:
                 self.in_main.pop(card.project, None)
             stopped = self.stop_reasons.pop(card.ref, None)
             quiet_stop = card.ref in self.quiet_stops
+            was_paused = card.ref in self.paused_refs
+            self.paused_refs.discard(card.ref)
             self.quiet_stops.discard(card.ref)
             self.limit_stops.pop(card.ref, None)
             self.current.pop(card.ref, None)
@@ -2522,7 +2566,8 @@ class Runner:
                     log.warning("%s: %s", card.ref, "; ".join(kept))
                     result += "\n\nNote: " + "; ".join(kept)
             if stopped is not None:
-                _drop_ticket_sessions(card.ref)
+                if not was_paused:               # a paused ticket keeps its session to continue from
+                    _drop_ticket_sessions(card.ref)
                 counts = _load_json(STALL_RECOVERIES)
                 if counts.pop(card.ref, None) is not None:
                     with contextlib.suppress(OSError):
@@ -2532,6 +2577,10 @@ class Runner:
         if stopped is not None:
             log.info("%s stopped: %s", card.ref, stopped)
             if quiet_stop:      # the tool result already tells the brain, and its reply is Sanjar's one answer
+                return
+            if was_paused:
+                await self.notify(card, "stopped", f"Paused the worker ({stopped}). It's off the queue; "
+                                                   "queue it again to continue where it stopped.", [])
                 return
             await self.notify(card, "stopped", f"Stopped the worker ({stopped}). It's off the queue; "
                                                "queue it again to start over.", [])

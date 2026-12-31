@@ -156,10 +156,10 @@ def _open_loop_ticket(state: dict, ignore_ref: str = "") -> str:
     return ""
 
 
-def _add_ticket(state: dict, title: str, body: str, after: str = "") -> str:
+def _add_ticket(state: dict, title: str, body: str, after: str = "", by_sanjar: bool = False) -> str:
     host = state.get("host", "")
     if not relay.target() and not host:
-        return storyloop._add_board_ticket(state["project"], title, body, after=after)
+        return storyloop._add_board_ticket(state["project"], title, body, after=after, by_sanjar=by_sanjar)
     argv = ["add", state["project"], title, "--text-file", "-", "--queue"]
     if after.strip():
         argv += ["--after", after.strip().lower()]
@@ -307,7 +307,7 @@ def start_loop(
     repo: Path | None = None, *, project: str, goal: str, slug: str = "", test_plan: str = "",
     focus: str = "", host: str = "", max_rounds: int = DEFAULT_MAX_ROUNDS, min_rounds: int = DEFAULT_MIN_ROUNDS,
     dimensions: list[str] | None = None, min_score: float = DEFAULT_MIN_SCORE, min_average: float = DEFAULT_MIN_AVERAGE,
-    max_critical: int = 0, commit_and_push: bool = True,
+    max_critical: int = 0, commit_and_push: bool = True, by_sanjar: bool = False,
 ) -> dict:
     repo = (repo or default_repo(project)).resolve()
     # The project may live on another server: then this machine has no copy of the repo, and the Builder
@@ -346,7 +346,7 @@ def start_loop(
         save_state(repo, state)
         sha = commit_and_push_dev(repo, f"bc-loop {slug}: start round 1", [str(state_rel(slug))]) if commit_and_push else ""
     title = f"{tag(state)} R1/{max_rounds}] Builder: {state['goal'][:60]}"
-    ref = _add_ticket(state, title, build_builder_prompt(state))
+    ref = _add_ticket(state, title, build_builder_prompt(state), by_sanjar=by_sanjar)
     _save_runtime(f"{project}:{slug}", ref)
     return {"ok": True, "slug": slug, "ticket_ref": ref, "round": 1, "max_rounds": max_rounds, "commit": sha, "remote": remote}
 

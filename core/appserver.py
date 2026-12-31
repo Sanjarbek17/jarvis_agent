@@ -34,7 +34,8 @@ is readable by whoever has the file (ticket 31ed52a7).
     GET  /api/board?project=X                {project, local, columns, tickets: [...]}: any board, Notion too
     POST /api/board {project, title, text, queue?}  a new ticket; {ticket}
     GET  /api/tickets/{ref}                  {ticket, text, log: [{at, line}], notion_url?}
-    POST /api/tickets/{ref} {action, ...}    queue / unqueue / done / drop / delete / edit {title?, text?, status?,
+    POST /api/tickets/{ref} {action, ...}    queue / unqueue / done / drop / delete / pause (a running ticket: worker
+                                             stopped, off the queue, session kept; 409 if none runs) / edit {title?, text?, status?,
                                              sprint?} (edit: boards on the Mac only); {ticket}
     GET  /api/mac/screen?w=1280              the Mac's screen as JPEG; X-Mac-Width/X-Mac-Height: its size in points
     POST /api/mac/input {action, ...}        click {x,y,right?,double?} / move {x,y} / drag {x1,y1,x2,y2} / scroll {dy,x?,y?}
@@ -147,6 +148,7 @@ WEB_HEADERS = {
 _brains: dict[str, tuple[Brain, float]] = {}   # chat id -> (brain, last used)
 _thinking: dict[str, dict] = {}                # chat id -> {"started": float, "step": str, "steps": list[str]}
 start_call: Callable[[WebSocket, dict], Awaitable[None]] | None = None   # set by jarvis.py
+runner_pause: Callable[[str], bool] | None = None                        # set by jarvis.py (runner.pause_ticket)
 worker_status: Callable[[], dict] | None = None                          # set by jarvis.py (runner.snapshot)
 send_code: Callable[[str], Awaitable] | None = None                      # set by jarvis.py: text to Sanjar's Telegram
 main_brain: Brain | None = None                                          # set by jarvis.py: the Telegram conversation
@@ -1889,6 +1891,10 @@ async def ticket_view(req: Request):
     running = {w["ref"] for w in (await asyncio.to_thread(worker_status) if worker_status else {"workers": []})["workers"]}
     if action in ("queue", "unqueue", "done", "drop", "delete") and t.ref in running:
         return JSONResponse({"error": "Jarvis is working on this ticket right now."}, status_code=409)
+    if action == "pause":
+        if not runner_pause or not await asyncio.to_thread(runner_pause, t.ref):
+            return JSONResponse({"error": "no worker is running on this ticket"}, status_code=409)
+        return JSONResponse({"paused": t.ref})
     if action == "queue":
         await board.update(t, jarvis="Queued", note="queued from the app")
     elif action == "unqueue":
