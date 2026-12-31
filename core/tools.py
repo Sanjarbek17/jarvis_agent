@@ -18,7 +18,7 @@ from typing import Awaitable, Callable
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 
-from . import board, cluster, coremem, employees, grants, localboard, macjobs, maclink, memory, origin, remote, selfmistake, showfirst, tickettext, websearch
+from . import board, cluster, covered, coremem, employees, grants, localboard, macjobs, maclink, memory, origin, remote, selfmistake, showfirst, tickettext, websearch
 from . import runner as runner_mod
 from .config import (REAL_USER_NAMES, TOOLS_KEY, DEV, IS_MAC, NODE_NAME, PROJECTS, SHOTS, TOOLS_PORT, project_stopped, reload_projects,
                      set_project_stopped)
@@ -374,6 +374,9 @@ def make_server(source: str) -> MCPServer:
             if not localboard.is_local(project):
                 return f"{project}'s board isn't on the Mac, so its tickets can't be pinned to a machine one by one."
             localboard.set_fields(t.ref, host=target_host)
+        if cover := await covered.open_cover(t):
+            return (f"{t.ref} NOT queued: open ticket {cover} already names it (a follow-up for the same work). "
+                    f"Check that ticket instead of redoing the step: {t.title}")
         if held := await _park_if_held(t):
             origin.set(t.ref, o)
             return (f"{t.ref} NOT queued: Sanjar asked to see ticket {held}'s result first, so it waits and starts "
@@ -421,6 +424,9 @@ def make_server(source: str) -> MCPServer:
         if t.jarvis in ("Needs me", "Done", "Failed"):
             if why := project_stopped(t.project):
                 return f"Added to {t.ref}, but {t.project} is stopped ({why}), so it isn't queued again."
+            if cover := await covered.open_cover(t):
+                return (f"Added to {t.ref} ({t.title}), but it isn't queued again: open ticket {cover} already "
+                        "names it (a follow-up for the same work).")
             if held := await _park_if_held(t):
                 return f"Added to {t.ref} ({t.title}); it isn't queued again until Sanjar replies to ticket {held}."
             await board.update(t, jarvis="Queued", note=f"queued again with Sanjar's addition: {request}"[:1900])
