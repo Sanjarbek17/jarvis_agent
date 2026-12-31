@@ -625,8 +625,7 @@ a.ecard:hover { background: var(--field); }
 
 /* Employees page and project board: roster/list left, one panel right (ticket c66eff13, design ticket 2fae375e) */
 @media (min-width: 761px) {
-  .shell[data-page^="workers"], .shell[data-page^="board"] { grid-template-columns: minmax(0, 1fr); }
-  .shell[data-page^="workers"] .pane.side, .shell[data-page^="board"] .pane.side,
+  .shell[data-page^="workers"], .shell[data-page^="board"] { grid-template-columns: 260px minmax(0, 1fr); }
   .shell[data-page^="workers"] .pane.chats, .shell[data-page^="board"] .pane.chats { display: none; }
 }
 .top.bar .backhome { color: var(--text); text-decoration: none; font-weight: 600; white-space: nowrap; }
