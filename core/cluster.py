@@ -2,7 +2,8 @@
 
 Priority order (tier_order()): the enabled servers of config/nodes.json in file order (JARVIS_CLUSTER_NODES can
 override the list; without either: namangan, andijon), with JARVIS_PRIMARY (same in every node's .env) moved to
-the front and the Mac always last. Since ticket 3064ef92 the Madaniyat theatre servers are nodes too, e.g.
+the front and the Mac always last. A node with "failover": false in nodes.json stays a normal server but is left out of the order
+(it never takes over Jarvis). Since ticket 3064ef92 the Madaniyat theatre servers are nodes too, e.g.
 JARVIS_PRIMARY=satira: satira -> madaniyat -> milliy -> gardtuz -> yoshlar -> operetta -> namangan -> andijon -> mac.
 JARVIS_PRIMARY=mac puts the Mac first.
 
@@ -50,6 +51,21 @@ DEFAULT_ORDER = ("namangan", "andijon", "mac")
 MAC_PRIMARY_ORDER = ("mac", "andijon", "namangan")
 
 
+FAILOVER_FILE = HERE / "config" / "failover.json"
+
+
+def _failover_rules() -> tuple[tuple[str, ...], str]:
+    """(servers left out of the order, server placed right after the primary) from the git-tracked
+    config/failover.json: unlike nodes.json (synced from whoever holds Jarvis) it reaches every node through git,
+    so all nodes agree on the order. Ticket a71cbfbf."""
+    try:
+        raw = json.loads(FAILOVER_FILE.read_text())
+        skip = tuple(str(x).strip().lower() for x in raw.get("skip", []))
+        return skip, str(raw.get("second") or "").strip().lower()
+    except (OSError, ValueError, AttributeError):
+        return (), ""
+
+
 def _configured_servers() -> tuple[str, ...]:
     if raw := os.environ.get("JARVIS_CLUSTER_NODES", "").strip():
         items = tuple(x.strip().lower() for x in raw.split(",") if x.strip() and x.strip().lower() != "mac")
@@ -57,7 +73,7 @@ def _configured_servers() -> tuple[str, ...]:
             return items
     config.reload_nodes()
     if config.NODES:
-        enabled = tuple(k for k, v in config.NODES.items() if v.get("enabled", True) and k != "mac")
+        enabled = tuple(k for k, v in config.NODES.items() if v.get("enabled", True) and v.get("failover", True) and k != "mac" and k not in _failover_rules()[0])
         if enabled:
             return enabled
     return ("namangan", "andijon")
@@ -77,6 +93,9 @@ def tier_order() -> tuple[str, ...]:
     if primary not in servers:
         return (*servers, "mac")
     rest = [n for n in servers if n != primary]
+    if (second := _failover_rules()[1]) in rest:
+        rest.remove(second)
+        rest.insert(0, second)
     return (primary, *rest, "mac")
 
 

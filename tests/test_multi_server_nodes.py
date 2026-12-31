@@ -6,6 +6,13 @@ from unittest.mock import AsyncMock
 from core import board, cluster, config, gitsync, localboard, relay, remote, runner, serverdocs
 from scripts import node_agent
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_failover_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(cluster, "FAILOVER_FILE", tmp_path / "no-failover.json")
+
 
 def _write_nodes(tmp_path, monkeypatch, data: dict):
     nodes_file = tmp_path / "nodes.json"
@@ -167,3 +174,36 @@ def test_supervisor_promotes_madaniyat_when_primary_offline(tmp_path, monkeypatc
     )
     assert asyncio.run(node_agent.supervisor_tick(ops)) == "promoted"
     assert running["madaniyat"] is True
+
+
+def test_failover_false_node_is_out_of_the_order_and_never_promotes(tmp_path, monkeypatch):
+    """Ticket a71cbfbf: "failover": false keeps a server in the fleet but out of the tier order."""
+    _write_nodes(tmp_path, monkeypatch, {
+        "satira": {"url": "http://satira.test"},
+        "madaniyat": {"url": "http://madaniyat.test", "failover": False},
+        "milliy": {"url": "http://milliy.test"},
+    })
+    monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+    monkeypatch.delenv("JARVIS_CLUSTER_NODES", raising=False)
+    assert cluster.tier_order() == ("satira", "milliy", "mac")
+    assert "madaniyat" in config.remote_hosts()
+    ops = node_agent.ClusterOps(
+        node_name="madaniyat", started_at=0.0, now=lambda: 1000.0,
+        is_jarvis_running=lambda: False, start_jarvis=lambda: True, stop_jarvis=lambda: None,
+        check_internet=AsyncMock(return_value=True), has_session=lambda: True,
+        fetch_peer_status=AsyncMock(return_value=None),
+    )
+    assert asyncio.run(node_agent.supervisor_tick(ops)) == "unknown-node"
+
+
+def test_failover_json_puts_second_after_primary_and_skips(tmp_path, monkeypatch):
+    _write_nodes(tmp_path, monkeypatch, {k: {"url": f"http://{k}.test"} for k in
+                 ("satira", "madaniyat", "milliy", "gardtuz", "yoshlar", "operetta", "namangan", "andijon")})
+    f = tmp_path / "failover.json"
+    f.write_text('{"skip": ["madaniyat"], "second": "operetta"}')
+    monkeypatch.setattr(cluster, "FAILOVER_FILE", f)
+    monkeypatch.setenv("JARVIS_PRIMARY", "satira")
+    monkeypatch.delenv("JARVIS_CLUSTER_NODES", raising=False)
+    assert cluster.tier_order() == ("satira", "operetta", "milliy", "gardtuz", "yoshlar", "namangan", "andijon", "mac")
+    f.write_text("not json")
+    assert cluster.tier_order()[1] == "madaniyat"
