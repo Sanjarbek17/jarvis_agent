@@ -61,7 +61,10 @@ function makeNode(tag) {
     style: {},
     children: [],
     dataset: {},
-    classList: { add() {}, remove() {}, toggle() {} },
+    get classList() {
+      const node = this;
+      return { add() {}, remove() {}, toggle() {}, contains: (c) => (node.className || "").split(/\s+/).includes(c) };
+    },
     addEventListener() {},
     setAttribute(k, v) { this[k] = v; },
     append(...kids) {
@@ -120,14 +123,16 @@ const base = {
 const rowsOf = (card) => card.children.filter(c => (c.className || "").includes("acct-row")).map(collectText);
 const has = (text, ...parts) => parts.forEach((p) => { if (!text.includes(p)) throw new Error(`missing "${p}" in: ${text}`); });
 
-// One card: every account once, Claude first, the one in use marked instead of offered.
+// One card: every account once. The one in use comes first as a full row, the others follow in "Other accounts" (Claude first).
 const gem = rowsOf(sandbox.usageCard({ ...base, active_engine: "antigravity" }));
 if (gem.length !== 4) throw new Error("Expected 4 rows, got: " + JSON.stringify(gem));
-has(gem[0], "Claude · sanjar@claude.ai", "Use", "5-hour: 80% left", "Week: 60% left");
-has(gem[2], "b@x.com", "In use");
-has(gem[3], "Limited until", "5-hour: 0% left", "Week: 90% left");
+has(gem[0], "b@x.com", "In use", "5-hour 70%", "Week 50%");
+has(gem[1], "Claude", "sanjar@claude.ai", "Use", "5-hour 80%", "Week 60%");
+has(gem[2], "a@x.com", "Use");
+has(gem[3], "c@x.com", "Limited until", "5-hour 0%", "Week 90%");
+if (gem.slice(1).some(r => r.includes("In use"))) throw new Error("Only b@x.com is in use: " + JSON.stringify(gem));
 const cl = rowsOf(sandbox.usageCard({ ...base, active_engine: "claude" }));
-has(cl[0], "In use");
+has(cl[0], "Claude", "In use");
 if (cl.slice(1).some(r => r.includes("In use"))) throw new Error("Only Claude is in use: " + JSON.stringify(cl));
 if (sandbox.usageCard({ limits: {}, accounts: [] }) !== null) throw new Error("Nothing to show, no card");
 
@@ -141,10 +146,10 @@ const rows = rowsOf(sandbox.usageCard({
     { email: "zero@x.com", quota_5h_remaining: 0.0, quota_5h_resets_at: nowSec + 3600, quota_weekly_remaining: 0.62, quota_weekly_resets_at: nowSec + 86400 * 4 },
   ],
 }));
-has(rows[0], "Week: 76% left", "resets Sun 02:00");
-has(rows[1], "5-hour: 100% left", "Week: 53% left");
+has(rows[0], "Week 76%", "resets Sun 02:00");
+has(rows[1], "5-hour 100%", "Week 53%");
 if (rows[1].includes("Limited")) throw new Error("stale@x.com is available: " + rows[1]);
-has(rows[2], "Limited until", "5-hour: 0% left", "Week: 62% left");
+has(rows[2], "Limited until", "5-hour 0%", "Week 62%");
 console.log("OK");
 """
     res = subprocess.run(
