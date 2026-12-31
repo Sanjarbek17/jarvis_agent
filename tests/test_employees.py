@@ -281,6 +281,17 @@ def test_guard_refuses_a_ticket_mixing_crash_video_analysis_with_building_the_sc
     assert "unchecked analysis" in " ".join(employees.get("artist-3d")["rules"])
 
 
+def test_guard_lets_the_3d_artist_ticket_mention_an_existing_analysis_or_chain_after(tmp_path):
+    from core import employees
+    for t in ("Build the 3D scene from the checked video analysis report",
+              "Make a 3D crash scene from the footage analysis of the Investigator"):
+        assert employees.mixes_video_and_scene(t) == "", t
+    mixed = "Analyse the crash video and build the 3D scene"
+    assert employees.mixes_video_and_scene(mixed)
+    assert employees.mixes_video_and_scene("Analyse the video, then build the 3D scene from the analysis")
+    assert employees.mixes_video_and_scene(mixed, "", "abc12345") == ""
+
+
 def test_crash_scene_ticket_needs_a_done_investigator_ticket_or_after(tmp_path):
     from types import SimpleNamespace as NS
     from core import employees
@@ -296,3 +307,11 @@ def test_crash_scene_ticket_needs_a_done_investigator_ticket_or_after(tmp_path):
     assert "Investigator" in f([inv_open], after="cccc3333")  # waits on some other ticket: refused
     assert f([other], emp="programmer") == ""                # not a 3D Artist ticket
     assert f([other], title="Fix the lighting in the lobby scene") == ""   # not about a crash video
+
+
+def test_pick_understands_the_programmer_name(monkeypatch):
+    monkeypatch.setattr(employees, "staff", lambda: {k: {"name": n, "job": "", "rules": []} for k, n in
+        {"builder": "Programmer", "builder-2": "Programmer 2", "tester": "Tester"}.items()})
+    assert employees.pick("Have a programmer fix the thing", "") == "builder"
+    assert employees.pick("Rework the export", "Work led by the Programmer.") == "builder"
+    assert employees.pick("Programmer 2 should fix the export", "") == "builder-2"
