@@ -122,6 +122,10 @@ PENDING = STATE / "pending_results.json"      # board writes that failed (e.g. G
 REQUEUED = STATE / "requeued_after_restart.json"   # ref -> times put back in the queue after a restart
 WRITE_TRIES = (0, 10, 30)                     # seconds to wait before each try of a board write
 MAX_REQUEUES = 2
+
+
+class StartFailedOnHost(RuntimeError):
+    """The node couldn't be asked to start the worker (SSH/host key/HTTP error): an unpinned ticket goes elsewhere."""
 FROM_SANJAR = STATE / "from_sanjar.json"      # refs of tickets he asked for himself (Telegram / call)
 HEARTBEAT = STATE / "runner_heartbeat"        # touched every runner loop; scripts/watchdog.sh watches it
 RESTART_PENDING = VAR / "restart_pending"   # restart_when_idle.sh is waiting: start no new workers
@@ -2261,6 +2265,7 @@ class Runner:
         rejected_until, paused, soft_pause = 0.0, 0.0, ""
         path = LOGS / f"{card.project}-{card.ref}.jsonl"
         cancelled = False
+        start_failed: StartFailedOnHost | None = None
         remote_handle: RemoteWorkerProc | None = None
         last_handle: WorkerProc | None = None
         await asyncio.to_thread(accounts.reconcile_local, True)
@@ -2287,19 +2292,24 @@ class Runner:
                             path.unlink(missing_ok=True)
                             path.write_bytes(b"")
                         replay_until = -1
-                        start_res = await remote.start_remote_worker(host, {
-                            "project": card.project,
-                            "ref": card.ref,
-                            "cwd": remote_dirs[0] if remote_dirs else "",
-                            "add_dirs": remote_dirs[1:],
-                            "prompt": prompt,
-                            "engine": run_engine,
-                            "session_id": _load_sessions().get(engine_session_key(run_engine), ""),
-                            "attempt": attempt,
-                            "app_chat": origin.get(card.ref).get("chat", ""),
-                            "worktrees": [[str(a), str(b)] for a, b in worktrees],
-                            "home": str(HERE),         # the prompt's Jarvis paths, made the target's own there
-                        })
+                        try:
+                            start_res = await remote.start_remote_worker(host, {
+                                "project": card.project,
+                                "ref": card.ref,
+                                "cwd": remote_dirs[0] if remote_dirs else "",
+                                "add_dirs": remote_dirs[1:],
+                                "prompt": prompt,
+                                "engine": run_engine,
+                                "session_id": _load_sessions().get(engine_session_key(run_engine), ""),
+                                "attempt": attempt,
+                                "app_chat": origin.get(card.ref).get("chat", ""),
+                                "worktrees": [[str(a), str(b)] for a, b in worktrees],
+                                "home": str(HERE),         # the prompt's Jarvis paths, made the target's own there
+                            })
+                        except Exception as e:
+                            if board.pinned_to(card) or attempt:    # pinned, or already ran: a real failure
+                                raise
+                            raise StartFailedOnHost(f"{host}: {e}") from e
                         if not start_res.get("ok"):
                             raise RuntimeError(start_res.get("error") or f"failed starting worker on {host}")
                         _settle_owed(host, card.ref)     # the new entry replaced the old one there
@@ -2547,6 +2557,9 @@ class Runner:
         except asyncio.CancelledError:
             cancelled = True                   # Jarvis is stopping: the worker keeps running, the next Jarvis adopts it
             raise
+        except StartFailedOnHost as e:
+            start_failed = e                   # not a failure of the work: another server can take the ticket
+            is_error, result = True, f"Worker crashed: {e}"
         except Exception as e:
             log.exception("worker crashed for %s", card.ref)
             is_error, result = True, f"Worker crashed: {e}"
@@ -2636,6 +2649,21 @@ class Runner:
             await self.notify(card, "stopped", f"Stopped the worker ({stopped}). It's off the queue; "
                                                "queue it again to start over.", [])
             return
+
+        if start_failed is not None:
+            # the node couldn't even start it (unreachable, host key refused...): it never ran, so put it back in
+            # the queue with that node marked offline and the next tick picks another server (ticket 386ccd1b)
+            remote.mark_node_offline(host)
+            counts = _load_json(REQUEUED)
+            n = counts.get(card.ref, 0) + 1
+            if n <= MAX_REQUEUES * 3:
+                counts[card.ref] = n
+                with contextlib.suppress(OSError):
+                    REQUEUED.write_text(json.dumps(counts))
+                await self._write(card, jarvis="Queued", note=f"queued again: couldn't start on {host}",
+                                  log_lines=[f"Queued again, to run on another server: {str(start_failed)[:200]} ({n})"])
+                log.warning("%s: start failed on %s, re-queued for another server: %s", card.ref, host, start_failed)
+                return
 
         if last_handle and last_handle.stalled and not (result and not is_error) and not last_handle.ended_late:
             _drop_ticket_sessions(card.ref)

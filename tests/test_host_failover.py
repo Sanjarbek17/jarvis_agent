@@ -354,3 +354,49 @@ def test_namangan_remains_primary_and_any_available_host_can_run_tickets(monkeyp
         assert await r._resolve_host(localboard.get(t.ref)) == "hetzner"
 
     asyncio.run(_run())
+
+
+def _start_failure_setup(monkeypatch, tmp_path, pinned):
+    r = _setup_andijon_runner(monkeypatch, tmp_path, namangan_online=True)
+    theater_dir = tmp_path / "dev" / "backend" / "madaniyat_backend"
+    theater_dir.mkdir(parents=True)
+    monkeypatch.setattr(runner, "DEV", tmp_path / "dev")
+    monkeypatch.setattr(runner, "project_dirs", lambda p: [theater_dir])
+    monkeypatch.setattr(runner, "REQUEUED", tmp_path / "requeued.json")
+    monkeypatch.setattr(runner, "FORGET", tmp_path / "forget.json")
+    monkeypatch.setattr(runner, "WORKERS", tmp_path / "workers.json") if hasattr(runner, "WORKERS") else None
+    monkeypatch.setattr(remote, "sync_to_remote", AsyncMock(return_value=({}, [])))
+    monkeypatch.setattr(remote, "prepare_remote_work", AsyncMock(return_value={"ok": True, "dirs": ["/x"], "worktrees": []}))
+    monkeypatch.setattr(remote, "start_remote_worker", AsyncMock(side_effect=RuntimeError(
+        "SSH RPC POST /workers/start on namangan failed (255): Host key verification failed.")))
+    monkeypatch.setattr(runner, "_release_remote", AsyncMock(return_value={}))
+    monkeypatch.setattr(remote, "sync_from_remote", AsyncMock())
+    monkeypatch.setattr(remote, "sync_hosted_dns", AsyncMock())
+    marked = []
+    monkeypatch.setattr(remote, "mark_node_offline", marked.append)
+    writes = []
+    monkeypatch.setattr(r, "_write", AsyncMock(side_effect=lambda c, **kw: writes.append(kw) or True))
+    t = localboard.add_ticket("Theater", "Check GPU", "x", queued=True)
+    if pinned:
+        monkeypatch.setattr(board, "pinned_to", lambda c: "namangan")
+    return r, t, writes, marked
+
+
+def test_unpinned_ticket_whose_start_fails_on_host_key_error_is_queued_for_another_server(monkeypatch, tmp_path):
+    async def _run():
+        r, t, writes, marked = _start_failure_setup(monkeypatch, tmp_path, pinned=False)
+        await r._work(localboard.get(t.ref))
+        assert marked == ["namangan"]
+        assert any(w.get("jarvis") == "Queued" and "couldn't start on namangan" in (w.get("note") or "") for w in writes)
+        assert not r.notify.called or r.notify.call_args.args[1] != "failed"
+
+    asyncio.run(_run())
+
+
+def test_pinned_ticket_whose_start_fails_still_fails(monkeypatch, tmp_path):
+    async def _run():
+        r, t, writes, marked = _start_failure_setup(monkeypatch, tmp_path, pinned=True)
+        await r._work(localboard.get(t.ref))
+        assert r.notify.call_args.args[1] == "failed"
+
+    asyncio.run(_run())
