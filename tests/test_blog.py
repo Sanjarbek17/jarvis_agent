@@ -240,6 +240,64 @@ def test_the_outbox_hands_a_draft_in_but_cannot_approve(tg, monkeypatch, tmp_pat
     assert not tg.to(blog.CHANNEL)
 
 
+TITLE = "Saidov Sanjarbek | Blog"
+ID = blog.CHANNEL_ID
+
+
+@pytest.mark.parametrize("note", [
+    *({"text": "x", "to": to} for to in ("sanjarbek1718", "SanjarBek1718", "@sanjarbek1718", " @Sanjarbek1718 ",
+                                         "t.me/sanjarbek1718", "https://t.me/Sanjarbek1718/", "https://telegram.me/sanjarbek1718",
+                                         ID, -ID, int(f"-100{ID}"), str(ID), f"-100{ID}", TITLE, "https://t.me/+AbCdEf")),
+    {"file": "a.png", "caption": "x", "to": "@sanjarbek1718"},
+    {"files": ["a.png", "b.png"], "caption": "x", "to": int(f"-100{ID}")},
+    {"text": "x", "text_to": "@Sanjarbek1718"}, {"text": "x", "text_to": f"-100{ID}"},
+    {"announce": {"chat": "@sanjarbek1718", "text": "x"}},
+    {"text": "x", "to": "@someone_else"}, {"text": "x", "to": "Another chat"}, {"text": "x"}], ids=str)
+def test_the_outbox_sends_nothing_to_the_channel(monkeypatch, tmp_path, note):
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "outbox")
+    monkeypatch.setattr(outbox, "PROJECTS_FILE", tmp_path / "none.json")
+    sent = []
+
+    class Tg:
+        async def get_peer_id(self, to):
+            return int(f"-100{ID}") if to in (TITLE, "https://t.me/+AbCdEf") else 77
+
+        async def send_message(self, to, *a, **kw):
+            sent.append(to)
+            return SimpleNamespace(id=1)
+
+        send_file = send_message
+
+    async def on_text(to, text):
+        sent.append(to)
+        return "sent"
+
+    async def go():
+        job = asyncio.create_task(outbox.run(Tg(), OWNER, on_text=on_text))
+        try:
+            return await asyncio.to_thread(outbox.wait_done, outbox.drop(note), 10)
+        finally:
+            job.cancel()
+    res = asyncio.run(go())
+    if note.get("to") in ("@someone_else", "Another chat") or note == {"text": "x"}:      # everyone else still gets theirs
+        assert res["ok"] and sent == [note.get("to") or OWNER]
+    else:
+        assert not res["ok"] and "scripts/blog.py" in res["error"] and not sent
+
+
+def test_an_interrupted_post_is_reported(tg):
+    draft()
+    draft(NEW)
+    data = blog.load()
+    data["drafts"]["B1"]["status"] = "publishing"           # Jarvis stopped in the middle of posting
+    blog._save(data)
+    waiting, cut_off = blog.status_line().splitlines()
+    assert "B2" in waiting and "B1" not in waiting
+    assert "posting was interrupted, check the channel or approve again" in cut_off and "B1" in cut_off
+    decide("approve", version=1)
+    assert "interrupted" not in blog.status_line() and tg.to(blog.CHANNEL) == [TEXT]
+
+
 def test_groups_and_guests_have_no_blog_tools():
     for source in ("Group", "Guest"):
         assert not [t.name for t in asyncio.run(tools.make_server(source).list_tools()) if "blog" in t.name]

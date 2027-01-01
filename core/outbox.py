@@ -317,6 +317,12 @@ async def run(tg, owner_id: int, on_file=None, on_text=None, on_blog=None) -> No
                     f.with_suffix(".done").write_text(json.dumps(result))
                     f.unlink(missing_ok=True)
                     continue
+                from . import blog
+                if await blog.aimed_at_channel(tg, note):        # ticket 2c3e1aa6: only his own OK posts there
+                    result = {"ok": False, "error": f"not sent: @{blog.CHANNEL} takes only posts Sanjar approved; "
+                                                    "hand the text in as a draft with scripts/blog.py"}
+                    f.with_suffix(".done").write_text(json.dumps(result)); f.unlink(missing_ok=True)
+                    continue
                 from . import upwork_bot         # lazy: this module stays cheap for scripts
                 if note.get("text") and upwork_bot.token() and upwork_bot.is_notice(note):   # ticket 4310496f
                     result["message_id"] = await upwork_bot.send_notice(note["text"])
