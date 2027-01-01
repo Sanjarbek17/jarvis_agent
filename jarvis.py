@@ -45,7 +45,7 @@ from telethon.tl.functions.messages import GetFullChatRequest
 from telethon.tl.types import InputPeerChannel, MessageActionGroupCall
 
 from core.paths import VAR
-from core import localboard, reports, accounts, answering, appserver, aptclient, blocked, board, chatcmd, chatfiles, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools, upwork_bot
+from core import localboard, reports, accounts, answering, appserver, aptclient, blocked, blog, board, chatcmd, chatfiles, cluster, codewatch, received, serverdocs, usagewatch, contacts, coremem, expenses, flatmates, google, guard, livestats, macjobs, maclink, macremote, memory, origin, outbox, selfcheck, tgfmt, tools, upwork_bot
 from core.board import Ticket
 from core.brain import SUMMARY_PROMPT, Brain, ToolBreak, group_prompt, guest_prompt, is_silent
 from core.config import (HERE, CALLS, CALL_COOLDOWN, CALL_SANJAR, IS_MAC, NODE_NAME, watched_group, WATCHED_GROUP_IDS, CALL_RATE, DAILY_CALL_AT, INBOX, LOGS, OWNER_ID,
@@ -882,6 +882,13 @@ async def resend_pending_reports():
             log.exception("resending the report of %s failed", ref)
 
 
+def blog_told(ref: str, version: int, text: str):
+    """A blog draft went to his Telegram chat: the app shows it too, and the chat brain knows what he answers to."""
+    chat.notes.append(f"[BLOG DRAFT] You sent Sanjar blog draft {ref}, version {version} in Telegram. His answer to it "
+                      f"(ok / changes / skip) goes to blog_decide.")
+    app_push(blog.shown(ref, version, text), appserver.project_chat(blog.PROJECT))
+
+
 async def guard_alert(text: str):
     await tg.send_message(OWNER_ID, text)
     app_push(text)
@@ -1469,6 +1476,7 @@ async def main():
                 await link
     recovered_from = await cluster.acquire_before_start()
     accounts.apply_claude_token()
+    blog.setup(tg, OWNER_ID, blog_told)                  # before the tools server: blog_decide needs it
     tools.hooks.send_photo = send_photo
     tools.hooks.send_photos = send_photos
     tools.hooks.hang_up = hang_up
@@ -1545,7 +1553,8 @@ async def main():
     asyncio.create_task(appserver.serve())
     asyncio.create_task(send_format_samples())
     asyncio.create_task(upwork_bot.poll())                                # Upwork job notices + answers via @findjob17_bot
-    asyncio.create_task(outbox.run(tg, OWNER_ID, appserver.push_file, on_text=send_text))   # scripts send Sanjar things through us
+    asyncio.create_task(outbox.run(tg, OWNER_ID, appserver.push_file, on_text=send_text, on_blog=blog.submit))   # scripts send Sanjar things through us
+    background.append(asyncio.create_task(blog.run_forever()))             # two blog drafts a week for his OK
     asyncio.create_task(expenses.send_if_asked(tg, OWNER_ID, app_push))
     asyncio.create_task(flatmates.run(tg, OWNER_ID))                     # found apartments, into the Flatmates group
     asyncio.create_task(aptclient.ensure_asked_details(tg, OWNER_ID))    # ask @Clay0406 for family apartment details once

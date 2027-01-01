@@ -1,0 +1,253 @@
+"""The blog: a draft goes to Sanjar only, and only his own OK posts that exact text, once (ticket c558983c).
+Telegram is a fake here: nothing can reach the real channel."""
+import asyncio
+import json
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+
+from core import blog, localboard, origin, outbox, showfirst, tools
+
+OWNER = 42
+TEXT = "Agentlar bilan ishlash **haqida** bir voqea: `kod` o'zini tekshirmadi.\n\n" + "Ikkinchi agent xatoni topdi. " * 10
+TEXT = TEXT.strip()
+NEW = "Yangi matn. " + TEXT
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.sent, self.fail, self.fail_read = [], None, False
+
+    def to(self, who):
+        return [m.raw_text for m in self.sent if m.to == who]
+
+    async def send_message(self, to, text, **kw):
+        assert kw.get("parse_mode", "default") is None       # markdown parsing would change the text he approved
+        if self.fail == "before" and to == blog.CHANNEL:
+            raise ConnectionError("refused")
+        m = SimpleNamespace(id=len(self.sent) + 1, to=to, raw_text=text)
+        self.sent.append(m)
+        if self.fail == "after" and to == blog.CHANNEL:
+            self.fail_read = self.fail_read_after
+            raise ConnectionError("lost the answer")
+        return m
+
+    fail_read_after = False
+
+    async def iter_messages(self, channel, limit):
+        if self.fail_read:
+            raise ConnectionError("no read")
+        for m in reversed([m for m in self.sent if m.to == channel][-limit:]):
+            yield m
+
+
+@pytest.fixture
+def tg(monkeypatch, tmp_path):
+    t = FakeTelegram()
+    monkeypatch.setattr(blog, "FILE", tmp_path / "blog.json")
+    monkeypatch.setattr(localboard, "DB", tmp_path / "boards.db")
+    monkeypatch.setattr(blog, "PROJECTS", {"Blog": {"local": True}})
+    monkeypatch.setattr(blog, "reload_projects", lambda: False)
+    monkeypatch.setattr(blog, "project_stopped", lambda p: "")
+    monkeypatch.setattr(blog.logmask, "table", lambda: [("s3cr3t-value-1", "API_KEY")])
+    monkeypatch.setattr(blog, "_lock", asyncio.Lock())
+    monkeypatch.setattr(blog, "_told", lambda *a: None)
+    blog.setup(t, OWNER)
+    return t
+
+
+def draft(text=TEXT, **kw):
+    return asyncio.run(blog.submit({"action": "draft", "title": "critic loop", "text": text, **kw}))
+
+
+def decide(action, ref="B1", words="ok", his=True, **kw):
+    async def go():
+        with origin.turn(his):
+            return str(await tools.make_server("Telegram").call_tool(
+                "blog_decide", {"action": action, "ref": ref, "sanjar_words": words, **kw}))
+    return asyncio.run(go())
+
+
+def state(ref="B1"):
+    return json.loads(blog.FILE.read_text())["drafts"][ref]["status"]
+
+
+def test_a_draft_reaches_only_sanjar(tg):
+    assert draft()["ok"]
+    assert len(tg.to(OWNER)) == 1 and tg.to(OWNER)[0].endswith(TEXT) and not tg.to(blog.CHANNEL)
+
+
+def test_approve_posts_the_exact_text_once(tg):
+    draft()
+    assert "Posted exactly" in decide("approve", version=1)
+    assert "Already posted" in decide("approve", version=1)
+    assert tg.to(blog.CHANNEL) == [TEXT]
+
+
+def test_two_approvals_at_the_same_moment_post_once(tg):
+    draft()
+
+    async def both():
+        with origin.turn(True):
+            await asyncio.gather(blog.approve("B1", 1), blog.approve("b1", 1))
+    asyncio.run(both())
+    assert tg.to(blog.CHANNEL) == [TEXT]
+
+
+def test_no_answer_posts_nothing(tg):
+    draft()
+    for day in range(1, 29):
+        asyncio.run(blog.tick(datetime(2027, 1, day, 12, tzinfo=blog.TZ)))
+    assert not tg.to(blog.CHANNEL) and state() == "waiting"
+
+
+def test_skip_posts_nothing_and_ends_it(tg):
+    draft()
+    assert "Nothing was posted" in decide("skip", words="no")
+    assert "NOT POSTED" in decide("approve", version=1)
+    assert not tg.to(blog.CHANNEL)
+
+
+def test_a_change_gets_a_new_version_and_the_old_ok_does_not_count_for_it(tg):
+    draft()
+    decide("change", words="shorter", changes="make it shorter")
+    t, = localboard.tickets("Blog")
+    body = localboard.details(t.ref)["text"]
+    assert t.jarvis == "Queued" and TEXT in body and "make it shorter" in body and "--ref B1" in body
+    assert "already writing" in decide("change", words="and funnier", changes="funnier")
+    assert draft(NEW, ref="B1")["ok"]
+    assert tg.to(OWNER)[-1].endswith(NEW) and "version 2" in tg.to(OWNER)[-1]
+    assert "NOT POSTED" in decide("approve", version=1) and not tg.to(blog.CHANNEL)
+    decide("approve", version=2)
+    assert tg.to(blog.CHANNEL) == [NEW]
+
+
+def test_a_failed_change_ticket_can_be_filed_again(tg):
+    draft()
+    decide("change", changes="shorter")
+    localboard.set_fields(localboard.tickets("Blog")[0].ref, jarvis="Failed")
+    decide("change", changes="shorter")
+    assert len(localboard.tickets("Blog")) == 2
+
+
+def test_his_own_text_is_shown_first_not_posted(tg):
+    draft()
+    assert "needs his OK" in decide("change", text=NEW)
+    assert tg.to(OWNER)[-1].endswith(NEW) and not tg.to(blog.CHANNEL)
+    assert "Not shown" in decide("change", text=NEW + " s3cr3t-value-1")
+
+
+def test_only_a_turn_he_started_can_post(tg):
+    draft()
+    assert "NOT POSTED" in decide("approve", version=1, his=False)
+    assert "NOT POSTED" in asyncio.run(blog.approve("B1", 1))           # no turn at all
+    assert "his own words" in decide("approve", version=1, words=" ")
+    assert not tg.to(blog.CHANNEL) and state() == "waiting"
+
+
+def test_a_lost_answer_from_telegram_does_not_post_twice(tg):
+    draft()
+    tg.fail = "after"
+    assert "Posted exactly" in decide("approve", version=1)
+    assert tg.to(blog.CHANNEL) == [TEXT]
+
+
+def test_unclear_send_is_checked_in_the_channel_before_the_next_try(tg):
+    draft()
+    tg.fail, tg.fail_read_after = "after", True
+    assert "UNCLEAR" in decide("approve", version=1) and state() == "publishing"
+    assert "NOT POSTED" in decide("approve", version=1)                 # still can't read: no blind send
+    tg.fail, tg.fail_read = None, False
+    assert "Posted exactly" in decide("approve", version=1)
+    assert tg.to(blog.CHANNEL) == [TEXT]
+
+
+def test_a_refused_send_can_be_tried_again(tg):
+    draft()
+    tg.fail = "before"
+    assert "NOT POSTED" in decide("approve", version=1) and state() == "waiting"
+    tg.fail = None
+    decide("approve", version=1)
+    assert tg.to(blog.CHANNEL) == [TEXT]
+
+
+@pytest.mark.parametrize("bad", ["s3cr3t-value-1", "a.b@mail.com", "+998 90 123 45 67", "100.64.0.7", "/home/agents/x",
+                                 "node-x.sanjarbek17.uz", "Obod Mahalla", "BH Group", "Привет"])
+def test_private_things_and_cyrillic_never_become_a_draft(tg, bad):
+    res = draft(f"{TEXT} {bad}")
+    assert not res["ok"] and "s3cr3t" not in res["error"] and not tg.sent
+
+
+def test_ordinary_numbers_and_words_are_fine(tg):
+    assert draft(TEXT + " 72 ta sahna, 2026-12-31, versiya 1.2.3, maktab va madaniyat.")["ok"]
+
+
+def test_the_same_draft_or_an_unasked_version_is_refused(tg):
+    draft()
+    assert not draft()["ok"] and not draft(NEW, ref="B1")["ok"] and not draft(NEW, ref="B9")["ok"]
+    assert len(tg.sent) == 1
+
+
+def test_twice_a_week_and_never_twice_for_a_slot(tg):
+    def at(d, h):
+        return asyncio.run(blog.tick(datetime(2027, 1, d, h, tzinfo=blog.TZ)))
+    assert at(1, 22) == ""                                              # the first start waits for the next slot
+    assert at(5, 9) == ""
+    assert at(5, 10) and at(5, 10) == "" and at(7, 12) == ""            # Tuesday; a restart reads the same file
+    assert at(9, 3)                                                     # Jarvis was down on Friday: made up once
+    assert [t.title[-10:] for t in localboard.tickets("Blog")] == ["2027-01-05", "2027-01-08"]
+    data = blog.load()
+    data["last_slot"] = "2027-01-05"                                    # died between filing and noting it
+    blog._save(data)
+    assert at(9, 4) == "" and len(localboard.tickets("Blog")) == 2
+
+
+def test_two_unanswered_drafts_bring_a_reminder_instead_of_a_third(tg):
+    asyncio.run(blog.tick(datetime(2027, 1, 1, 22, tzinfo=blog.TZ)))
+    draft(), draft(NEW)
+    asyncio.run(blog.tick(datetime(2027, 1, 5, 10, tzinfo=blog.TZ)))
+    assert "B1 and B2" in tg.to(OWNER)[-1] and not localboard.tickets("Blog")
+
+
+def test_a_stopped_project_writes_nothing(tg, monkeypatch):
+    asyncio.run(blog.tick(datetime(2027, 1, 1, 22, tzinfo=blog.TZ)))
+    monkeypatch.setattr(blog, "project_stopped", lambda p: "he stopped it")
+    asyncio.run(blog.tick(datetime(2027, 1, 5, 10, tzinfo=blog.TZ)))
+    assert not localboard.tickets("Blog")
+
+
+def test_the_writing_tickets_are_never_held_back(tg):
+    draft()
+    d = blog.load()["drafts"]["B1"]
+    for body in (blog.new_text("2027-01-05"), blog.change_text("B1", d, "shorter")):
+        assert not showfirst.gate("Blog", "Blog post draft", body)
+
+
+def test_the_outbox_hands_a_draft_in_but_cannot_approve(tg, monkeypatch, tmp_path):
+    monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "outbox")
+    monkeypatch.setattr(outbox, "PROJECTS_FILE", tmp_path / "none.json")
+
+    async def go(note):
+        job = asyncio.create_task(outbox.run(tg, OWNER, on_blog=blog.submit))
+        try:
+            return await asyncio.to_thread(outbox.send, blog=note, wait=10)
+        finally:
+            job.cancel()
+    assert "B1 version 1" in asyncio.run(go({"action": "draft", "title": "t", "text": TEXT}))["blog"]
+    assert TEXT in asyncio.run(go({"action": "list"}))["blog"]
+    assert not asyncio.run(go({"action": "approve", "ref": "B1", "version": 1, "text": "x"}))["ok"]
+    assert not tg.to(blog.CHANNEL)
+
+
+def test_groups_and_guests_have_no_blog_tools():
+    for source in ("Group", "Guest"):
+        assert not [t.name for t in asyncio.run(tools.make_server(source).list_tools()) if "blog" in t.name]
+
+
+def test_an_unreadable_state_file_is_reported_and_not_overwritten(tg):
+    blog.FILE.write_text("{broken")
+    assert "can't be read" in blog.status_line()
+    with pytest.raises(ValueError):
+        draft()
+    assert blog.FILE.read_text() == "{broken" and not tg.sent
