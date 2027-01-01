@@ -285,6 +285,46 @@ def test_the_outbox_sends_nothing_to_the_channel(monkeypatch, tmp_path, note):
         assert not res["ok"] and "scripts/blog.py" in res["error"] and not sent
 
 
+@pytest.mark.parametrize("to, refused", [
+    *((to, True) for to in ("@sanjarbek1718", "https://t.me/Sanjarbek1718", int(f"-100{ID}"), f"-100{ID}", TITLE)),
+    *((to, False) for to in ("@someone_else", "Another chat", OWNER))], ids=str)
+def test_send_message_without_jarvis_refuses_the_channel_too(monkeypatch, to, refused):
+    from scripts import send_message
+    sent, closed = [], []
+
+    class Tg:
+        def __init__(self, *a):
+            pass
+
+        async def connect(self):
+            pass
+
+        async def disconnect(self):
+            closed.append(True)
+
+        async def is_user_authorized(self):
+            return True
+
+        async def get_peer_id(self, name):
+            return int(f"-100{ID}") if name == TITLE else 77
+
+        async def send_message(self, to, *a, **kw):
+            sent.append(to)
+            return SimpleNamespace(id=5)
+    monkeypatch.setattr(send_message, "TelegramClient", Tg)
+    monkeypatch.setenv("TG_API_ID", "1")
+    monkeypatch.setenv("TG_API_HASH", "x")
+    monkeypatch.setattr(outbox, "jarvis_running", lambda: False)
+    monkeypatch.setattr(send_message.relay, "target_retrying", lambda: False)
+    if refused:
+        with pytest.raises(SystemExit, match="scripts/blog.py"):
+            send_message.send_message(to, "x")
+        assert not sent
+    else:
+        assert send_message.send_message(to, "x") == 5 and sent == [to]
+    assert closed == [True]
+
+
 def test_an_interrupted_post_is_reported(tg):
     draft()
     draft(NEW)

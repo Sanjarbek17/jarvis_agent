@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 from core.paths import ROOT, VAR  # noqa: E402
 
 sys.path.insert(0, str(HERE))
-from core import outbox, relay  # noqa: E402
+from core import blog, outbox, relay  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 SESSION = VAR / "jarvis.session"
@@ -32,6 +32,9 @@ async def direct(to: int | str, text: str):
         await tg.connect()
         if not await tg.is_user_authorized():
             sys.exit("The Jarvis session isn't logged in; run scripts/login.py first.")
+        if await blog.aimed_at_channel(tg, {"to": to}):      # the outbox's own check, for when no Jarvis runs
+            sys.exit(f"Not sent: @{blog.CHANNEL} takes only posts Sanjar approved; "
+                     "hand the text in as a draft with scripts/blog.py")
         msg = await tg.send_message(to, text[:4000], link_preview=False)
         return getattr(msg, "id", None)
     finally:
