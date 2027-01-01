@@ -154,7 +154,8 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
          delete_key: str = "", document: bool = False, whoami: bool = False, accept_login: bytes = b"",
          wait: float = 120, app: bool = False, chat: str = "", announce: dict | None = None,
          spambot: bool = False, to: int | str = 0, project: str = "", kind: str = "",
-         flat: dict | None = None, ticket: str = "", files: list[str | Path] | tuple[str | Path, ...] = (), *, text_to: str = "") -> dict:
+         flat: dict | None = None, ticket: str = "", files: list[str | Path] | tuple[str | Path, ...] = (), *, text_to: str = "",
+         blog: dict | None = None) -> dict:
     """Queue a message for Jarvis to send to Sanjar (or another recipient) and wait for the result.
     to: recipient (user ID, chat ID, or username); defaults to 0 (sends to Sanjar/owner_id).
     key: name this message; a later message with the same key replaces it (old one deleted).
@@ -168,6 +169,7 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
     files: optional sequence of file paths to send together as one grouped album.
     text_to: a person's name or @username: Jarvis finds them in its own contacts/chats and sends `text` from its own
     account like the send_text tool (the answer comes back as "reply"; several matches = nothing sent, ticket 4261babc).
+    blog: a draft for his Telegram blog, or "list" (core/blog.py submit, ticket c558983c); it can never post.
     Returns {"ok": bool, ...}."""
     file_list = [str(Path(f).resolve()) for f in (files or ()) if f]
     resolved_file = str(Path(file).resolve()) if file else ""
@@ -179,6 +181,8 @@ def send(text: str = "", file: str | Path = "", caption: str = "", key: str = ""
             "announce": announce, "spambot": spambot, "to": to}
     if text_to:
         note["text_to"] = text_to
+    if blog:
+        note["blog"] = blog
     if file_list:
         note["files"] = file_list
     if project:
@@ -296,7 +300,7 @@ def accept_relayed(body: dict) -> dict:
     return {"ok": True, "name": drop(note)}
 
 
-async def run(tg, owner_id: int, on_file=None, on_text=None) -> None:
+async def run(tg, owner_id: int, on_file=None, on_text=None, on_blog=None) -> None:
     """Inside Jarvis: send whatever scripts queued, to Sanjar or the given recipient. on_file(path, caption, chat): also
     called for files marked `app`; its failure doesn't fail the send."""
     OUTBOX.mkdir(parents=True, exist_ok=True)
@@ -327,6 +331,10 @@ async def run(tg, owner_id: int, on_file=None, on_text=None) -> None:
                         result = {"ok": True, "reply": await on_text(note["text_to"], note.get("text") or "")}
                     else:
                         result = {"ok": False, "error": "texting by name not available"}
+                    f.with_suffix(".done").write_text(json.dumps(result)); f.unlink(missing_ok=True)
+                    continue
+                if note.get("blog"):         # ticket c558983c: a blog draft for Sanjar
+                    result = await on_blog(note["blog"]) if on_blog else {"ok": False, "error": "blog not available"}
                     f.with_suffix(".done").write_text(json.dumps(result)); f.unlink(missing_ok=True)
                     continue
                 if note.get("accept_login"):

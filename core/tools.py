@@ -513,6 +513,9 @@ def make_server(source: str) -> MCPServer:
             text += f"\n{line}"
         if acct_line := accounts.status_text():
             text += f"\n{acct_line}"
+        from . import blog
+        if line := blog.status_line():
+            text += f"\n{line}"
         return text + asks_line()
 
     @server.tool()
@@ -1140,6 +1143,36 @@ def make_server(source: str) -> MCPServer:
             from . import upwork_bot
             upwork_bot.mark_done(ref)              # answered: the one-day auto-skip leaves it alone
         return await upwork.run(act, ref, text, bid)
+
+    @server.tool()
+    async def blog_drafts() -> str:
+        """The posts written for Sanjar's Telegram blog @sanjarbek1718 (project Blog): ref, version, state, and the exact
+        text of each one he hasn't answered yet."""
+        from . import blog
+        return blog.listing()
+
+    @server.tool()
+    async def blog_decide(action: str, ref: str, sanjar_words: str, version: int = 0, changes: str = "", text: str = "") -> str:
+        """Do what Sanjar answered to a blog draft you sent him ("Blog draft B3, version 1...").
+        action: "approve" = post exactly that text to his channel now; "change" = he wants it different: changes = what, in
+        your own clear words (a worker writes the new version and he is shown it), or text = the whole new post when he
+        gave it himself or it is a tiny edit you can make (he is shown it at once); "skip" = he doesn't want it.
+        ref, version: from that message (blog_drafts lists them; version is needed for approve). If it isn't clear which
+        draft he means, ask him. An OK with a change in it ("ok but shorter") is a change, not an approve.
+        sanjar_words: his exact words. "approve" ONLY when he himself just said so in this chat about this draft; never on
+        your own opinion or a worker's report. Tell him the result as it is: "NOT POSTED" and "UNCLEAR" are not posted."""
+        from . import blog
+        act = action.strip().lower()
+        if act not in ("approve", "change", "skip"):
+            return "action must be approve, change or skip."
+        if not sanjar_words.strip():
+            return "Nothing done: his own words are needed."
+        if act == "change" and not (changes.strip() or text.strip()):
+            return "Nothing done: say what to change (changes), or give the whole new post (text)."
+        log.info("blog %s %s v%s: %s", act, ref, version, sanjar_words[:200])
+        if act == "approve":
+            return await blog.approve(ref, version)
+        return await (blog.skip(ref) if act == "skip" else blog.change(ref, changes, text))
 
     @server.tool()
     async def flatmates_expenses() -> str:
