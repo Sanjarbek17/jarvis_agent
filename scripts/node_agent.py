@@ -7,7 +7,9 @@ independent of the standby `jarvis.service` daemon:
   - `POST /ask`                    read-only AI Q&A over live node state (used by `ask_server` tool)
   - `GET  /cluster/status`         current lease & jarvis daemon state
   - `POST /cluster/heartbeat`      receive active node heartbeat (detects split-brain via need_yield)
-  - `POST /cluster/sync`           receive incremental var/ state archive
+  - `POST /cluster/sync`           receive a whole var/ state archive (from a holder on older code)
+  - `POST /cluster/sync/plan`      the holder's state as piece ids: answers the missing ones, or applies it
+  - `POST /cluster/sync/blocks`    receive missing pieces of the state
   - `POST /cluster/yield`          stop local Jarvis cleanly & checkpoint SQLite for failback
   - `GET  /cluster/state`          export local var/ state archive for returning higher-tier node
   - `GET  /cluster/files/manifest` bucket file inventory (app_files, app_images, inbox, expense_files)
@@ -21,6 +23,7 @@ import asyncio
 import base64
 import contextlib
 import fcntl
+import gzip
 import json
 import logging
 import os
@@ -1231,19 +1234,21 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         cluster.save_lease(lease)
         return JSONResponse({"ok": True, "need_yield": False, "active_holder": lease["active_holder"]})
 
-    async def cluster_sync(request: Request) -> JSONResponse:
+    state_lock = asyncio.Lock()      # one state at a time: two at once shared temp files and could land in the wrong order
+
+    async def _state_body(request: Request) -> bytes | JSONResponse:
         if not _auth_ok(request):
             return _unauthorized()
         holder = (request.headers.get("X-Cluster-Holder") or "").lower()
         if runtime.is_jarvis_running() and holder != runtime.node_name:
             return JSONResponse({"ok": False, "error": "standby_active_yield_first"}, status_code=409)
         try:
-            blob = await request.body()
+            return await request.body()
         except ClientDisconnect:
             return JSONResponse({"ok": False, "error": "client_disconnected"}, status_code=499)
-        if not blob:
-            return JSONResponse({"ok": True, "skipped": True})
-        meta = await asyncio.to_thread(cluster.unpack_state, blob)
+
+    async def _state_applied(request: Request, meta: dict) -> JSONResponse:
+        holder = (request.headers.get("X-Cluster-Holder") or "").lower()
         await asyncio.to_thread(accounts.apply_if_needed)
         lease = cluster.load_lease()
         if holder:
@@ -1252,7 +1257,35 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         lease["state_seq"] = max(int(lease.get("state_seq") or 0), int(meta.get("seq") or 0))
         lease["state_ts"] = max(float(lease.get("state_ts") or 0.0), float(meta.get("ts") or 0.0))
         cluster.save_lease(lease)
-        return JSONResponse({"ok": True, "seq": lease["state_seq"]})
+        return JSONResponse({"ok": True, "applied": True, "seq": lease["state_seq"]})
+
+    async def cluster_sync(request: Request) -> JSONResponse:
+        blob = await _state_body(request)
+        if isinstance(blob, JSONResponse):
+            return blob
+        if not blob:
+            return JSONResponse({"ok": True, "skipped": True})
+        async with state_lock:
+            return await _state_applied(request, await asyncio.to_thread(cluster.unpack_state, blob))
+
+    async def cluster_sync_plan(request: Request) -> JSONResponse:
+        """What the holder's state consists of: answers the pieces missing here, or puts the state in place."""
+        body = await _state_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        plan = json.loads(gzip.decompress(body))
+        async with state_lock:
+            missing, meta = await asyncio.to_thread(cluster.apply_plan, plan)
+            if missing:
+                return JSONResponse({"ok": True, "missing": missing})
+            return await _state_applied(request, meta)
+
+    async def cluster_sync_blocks(request: Request) -> JSONResponse:
+        body = await _state_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        async with state_lock:
+            return JSONResponse({"ok": True, "stored": await asyncio.to_thread(cluster.store_blocks, body)})
 
     async def cluster_yield(request: Request) -> JSONResponse:
         if not _auth_ok(request):
@@ -1647,6 +1680,8 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             Route("/cluster/status", cluster_status, methods=["GET"]),
             Route("/cluster/heartbeat", cluster_heartbeat, methods=["POST"]),
             Route("/cluster/sync", cluster_sync, methods=["POST"]),
+            Route("/cluster/sync/plan", cluster_sync_plan, methods=["POST"]),
+            Route("/cluster/sync/blocks", cluster_sync_blocks, methods=["POST"]),
             Route("/cluster/account", cluster_account_get, methods=["GET"]),
             Route("/cluster/account", cluster_account_post, methods=["POST"]),
             Route("/cluster/sessions", cluster_sessions_get, methods=["GET"]),

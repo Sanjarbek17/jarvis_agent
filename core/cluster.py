@@ -30,18 +30,20 @@ Split-brain prevention:
 """
 import asyncio
 import contextlib
+import gzip
 import hashlib
 import hmac
 import io
 import json
 import logging
 import os
+import re
 import sqlite3
 import tarfile
 import tempfile
 import time
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Iterator
 
 import httpx
 
@@ -228,6 +230,8 @@ SLEEP_CHECK_EVERY = 5
 YIELD_HOLD = 35
 REQUEST_TIMEOUT = 15.0
 SYNC_TIMEOUT = 120.0
+STATE_BLOCK = 16 * 1024               # the state is compared with a peer's copy in pieces of this size
+STATE_UPLOAD_BYTES = 256 * 1024       # one upload of missing pieces: gets through a slow line well within SYNC_TIMEOUT
 
 PULL_BATCH_BYTES = 32 * 1024 * 1024    # one /cluster/files/pull answer (the sender cuts off what is over 512 MB)
 APP_FILES_KEEP = 30 * 86400           # app_files older than this are deleted (appserver.save_file), so never synced
@@ -429,22 +433,13 @@ def _add_path(tar: tarfile.TarFile, src: Path, arcname: str, hasher=None) -> Non
         log.warning("cluster pack skipped %s: %s", src, e)
 
 
-def pack_state(seq: int = 0, state_ts: float | None = None) -> tuple[bytes, str]:
-    """Create a compressed tar.gz of hot state (safe SQLite backup for boards.db) + content sha256."""
-    ts = state_ts if state_ts is not None else time.time()
-    buf = io.BytesIO()
-    content_hasher = hashlib.sha256()
-    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=3) as tar:
-        meta = json.dumps({"from": NODE_NAME, "tier": tier_of(), "ts": ts, "seq": seq}).encode()
-        ti = tarfile.TarInfo("_cluster_meta.json")
-        ti.size = len(meta)
-        ti.mtime = int(ts)
-        tar.addfile(ti, io.BytesIO(meta))
-
-        boards_db = STATE / "boards.db"
-        if boards_db.exists():
-            with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
-                snap_path = Path(tmp.name)
+def _state_files() -> Iterator[tuple[str, Path]]:
+    """(archive name, file) of everything in the hot state; boards.db is a safe SQLite backup, gone after its turn."""
+    boards_db = STATE / "boards.db"
+    if boards_db.exists():
+        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+            snap_path = Path(tmp.name)
+        try:
             try:
                 src_con = sqlite3.connect(f"file:{boards_db}?mode=ro", uri=True, timeout=10)
                 dst_con = sqlite3.connect(snap_path)
@@ -453,40 +448,196 @@ def pack_state(seq: int = 0, state_ts: float | None = None) -> tuple[bytes, str]
                 finally:
                     dst_con.close()
                     src_con.close()
-                _add_path(tar, snap_path, "state/boards.db", content_hasher)
             except Exception as e:
                 log.warning("cluster pack boards.db backup failed: %s", e)
-            finally:
-                snap_path.unlink(missing_ok=True)
+            else:
+                yield "state/boards.db", snap_path
+        finally:
+            snap_path.unlink(missing_ok=True)
 
-        if STATE.exists():
-            for root, dirs, files in os.walk(STATE):
-                rel_dir = Path(root).relative_to(STATE)
-                if rel_dir == Path("."):
-                    dirs[:] = sorted(d for d in dirs if d not in SYNC_EXCLUDE_STATE_DIRS and not d.startswith("."))
-                else:
-                    dirs.sort()
-                for fname in sorted(files):
-                    fpath = Path(root) / fname
-                    rel_item = fpath.relative_to(STATE)
-                    if _is_excluded_state_file(rel_item):
-                        continue
-                    arc = str(Path("state") / rel_item)
-                    _add_path(tar, fpath, arc, content_hasher)
+    if STATE.exists():
+        for root, dirs, files in os.walk(STATE):
+            rel_dir = Path(root).relative_to(STATE)
+            if rel_dir == Path("."):
+                dirs[:] = sorted(d for d in dirs if d not in SYNC_EXCLUDE_STATE_DIRS and not d.startswith("."))
+            else:
+                dirs.sort()
+            for fname in sorted(files):
+                fpath = Path(root) / fname
+                rel_item = fpath.relative_to(STATE)
+                if not _is_excluded_state_file(rel_item):
+                    yield str(Path("state") / rel_item), fpath
 
-        for dname in FLATMATES_DIRS:
-            dpath = VAR / dname
-            if dpath.is_dir():
-                for item in sorted(dpath.rglob("*")):
-                    if item.is_file() and not item.name.endswith(".tmp"):
-                        _add_path(tar, item, str(Path("var") / dname / item.relative_to(dpath)), content_hasher)
+    for dname in FLATMATES_DIRS:
+        dpath = VAR / dname
+        if dpath.is_dir():
+            for item in sorted(dpath.rglob("*")):
+                if item.is_file() and not item.name.endswith(".tmp"):
+                    yield str(Path("var") / dname / item.relative_to(dpath)), item
 
-        for cfg_name in ("projects.json", "rules.md", "nodes.json"):
-            cfg = HERE / "config" / cfg_name
-            if cfg.is_file():
-                _add_path(tar, cfg, f"config/{cfg_name}", content_hasher)
+    for cfg_name in ("projects.json", "rules.md", "nodes.json"):
+        cfg = HERE / "config" / cfg_name
+        if cfg.is_file():
+            yield f"config/{cfg_name}", cfg
 
+
+def _tar_bytes(tar: tarfile.TarFile, name: str, data: bytes, mtime: float = 0) -> None:
+    ti = tarfile.TarInfo(name)
+    ti.size = len(data)
+    ti.mtime = int(mtime)
+    tar.addfile(ti, io.BytesIO(data))
+
+
+def pack_state(seq: int = 0, state_ts: float | None = None) -> tuple[bytes, str]:
+    """Create a compressed tar.gz of hot state (safe SQLite backup for boards.db) + content sha256."""
+    ts = state_ts if state_ts is not None else time.time()
+    buf = io.BytesIO()
+    content_hasher = hashlib.sha256()
+    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=3) as tar:
+        _tar_bytes(tar, "_cluster_meta.json",
+                   json.dumps({"from": NODE_NAME, "tier": tier_of(), "ts": ts, "seq": seq}).encode(), ts)
+        for arc, path in _state_files():
+            _add_path(tar, path, arc, content_hasher)
     return buf.getvalue(), content_hasher.hexdigest()
+
+
+# --- state sync in pieces: a standby gets only what changed (ticket 0c7a5874) ---
+# The whole state is ~8 MB compressed, a normal change a few KB. Sent whole in one request, it could not get through a
+# slow line within SYNC_TIMEOUT, and every retry started again from zero.
+
+def _blocks_dir() -> Path:
+    """On a standby: the pieces of the last state it received."""
+    return VAR / "sync_blocks"
+
+
+def _block_id(data: bytes) -> str:
+    return hashlib.blake2b(data, digest_size=16).hexdigest()
+
+
+def snapshot_state(seq: int = 0, state_ts: float | None = None) -> tuple[dict, dict[str, bytes]]:
+    """The hot state as a plan {meta, files: {name: [piece ids]}} and the pieces by id."""
+    ts = state_ts if state_ts is not None else time.time()
+    files: dict[str, list[str]] = {}
+    blocks: dict[str, bytes] = {}
+    for arc, path in _state_files():
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            log.warning("cluster pack skipped %s: %s", path, e)
+            continue
+        ids = files[arc] = []
+        for i in range(0, len(data), STATE_BLOCK):
+            piece = data[i:i + STATE_BLOCK]
+            ids.append(_block_id(piece))
+            blocks[ids[-1]] = piece
+    return {"meta": {"from": NODE_NAME, "tier": tier_of(), "ts": ts, "seq": seq}, "files": files}, blocks
+
+
+def plan_id(plan: dict) -> str:
+    """Same id = same content, whatever the time and number of the snapshot."""
+    return hashlib.sha256(json.dumps(plan["files"], sort_keys=True).encode()).hexdigest()
+
+
+def _plan_blocks(plan: dict) -> list[str]:
+    ids = list(dict.fromkeys(b for file_ids in plan["files"].values() for b in file_ids))
+    if not all(re.fullmatch(r"[0-9a-f]{32}", b) for b in ids):
+        raise ValueError("bad piece id in the state plan")
+    return ids
+
+
+def missing_blocks(plan: dict) -> list[str]:
+    have = {p.name for p in _blocks_dir().iterdir()} if _blocks_dir().is_dir() else set()
+    return [b for b in _plan_blocks(plan) if b not in have]
+
+
+def pack_blocks(ids: list[str], blocks: dict[str, bytes]) -> list[bytes]:
+    """The pieces as uploads of at most about STATE_UPLOAD_BYTES compressed."""
+    out: list[bytes] = []
+    cur, size = [], 0
+    for b in ids:
+        packed = gzip.compress(blocks[b], compresslevel=3, mtime=0)
+        if cur and size + len(packed) > STATE_UPLOAD_BYTES:
+            out.append(b"".join(cur))
+            cur, size = [], 0
+        cur.append(len(packed).to_bytes(4, "big") + packed)
+        size += len(packed)
+    if cur:
+        out.append(b"".join(cur))
+    return out
+
+
+def store_blocks(blob: bytes) -> int:
+    """Keep uploaded pieces on disk, so a push that breaks off continues where it stopped."""
+    _blocks_dir().mkdir(parents=True, exist_ok=True)
+    _blocks_dir().chmod(0o700)                  # the state holds tokens
+    pos = count = 0
+    while pos < len(blob):
+        end = pos + 4 + int.from_bytes(blob[pos:pos + 4], "big")
+        if end > len(blob):
+            raise ValueError("cut-off upload of state pieces")
+        data = gzip.decompress(blob[pos + 4:end])
+        dst = _blocks_dir() / _block_id(data)
+        tmp = _blocks_dir() / f".{dst.name}.tmp"
+        tmp.write_bytes(data)
+        tmp.replace(dst)
+        pos, count = end, count + 1
+    return count
+
+
+def apply_plan(plan: dict) -> tuple[list[str], dict]:
+    """Put a planned state in place once all its pieces are here. Returns (pieces still missing, meta)."""
+    missing = missing_blocks(plan)
+    if missing:
+        return missing, {}
+    blocks: dict[str, bytes] = {}
+    for b in _plan_blocks(plan):
+        data = (_blocks_dir() / b).read_bytes()
+        if _block_id(data) != b:             # damaged on disk: ask for it again
+            (_blocks_dir() / b).unlink(missing_ok=True)
+            missing.append(b)
+        blocks[b] = data
+    if missing:
+        return missing, {}
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        _tar_bytes(tar, "_cluster_meta.json", json.dumps(plan["meta"]).encode())
+        for arc, ids in plan["files"].items():
+            _tar_bytes(tar, arc, b"".join(blocks[b] for b in ids))
+    meta = unpack_state(buf.getvalue())
+    for p in _blocks_dir().iterdir() if _blocks_dir().is_dir() else ():
+        if p.name not in blocks:
+            p.unlink(missing_ok=True)
+    return [], meta
+
+
+async def push_state(client: httpx.AsyncClient, base_url: str, plan: dict, blocks: dict[str, bytes]) -> bool:
+    """Bring one peer to this state, sending only the pieces it lacks. False: it runs Jarvis itself and refused.
+    A peer on older code, without the plan endpoint, gets the whole archive."""
+    headers = {**auth_headers(), "Content-Type": "application/gzip",
+               "X-Cluster-Holder": NODE_NAME, "X-Cluster-Tier": str(tier_of())}
+    body = await asyncio.to_thread(lambda: gzip.compress(json.dumps(plan).encode(), compresslevel=3))
+    for _ in range(3):                       # the plan, its missing pieces, the plan again (a spare for a damaged piece)
+        r = await client.post(f"{base_url}/cluster/sync/plan", content=body, headers=headers, timeout=SYNC_TIMEOUT)
+        if r.status_code == 409:
+            return False
+        res = {}
+        if r.status_code not in (404, 405):
+            r.raise_for_status()
+            res = r.json()
+        if res.get("applied"):
+            return True
+        if "missing" not in res:
+            blob, _ = await asyncio.to_thread(pack_state, plan["meta"]["seq"], plan["meta"]["ts"])
+            r = await client.post(f"{base_url}/cluster/sync", content=blob, headers=headers, timeout=SYNC_TIMEOUT)
+            if r.status_code == 409:
+                return False
+            r.raise_for_status()
+            return True
+        for chunk in await asyncio.to_thread(pack_blocks, res["missing"], blocks):
+            r = await client.post(f"{base_url}/cluster/sync/blocks", content=chunk, headers=headers,
+                                  timeout=SYNC_TIMEOUT)
+            r.raise_for_status()
+    raise RuntimeError("the peer still lacks pieces after they were sent")
 
 
 def _safe_extract_member(member: tarfile.TarInfo, dest_dir: Path) -> Path | None:
@@ -515,7 +666,7 @@ def unpack_state(blob: bytes) -> dict:
     meta: dict = {}
     with tempfile.TemporaryDirectory(prefix="jarvis-sync-") as td:
         tmp_root = Path(td)
-        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as tar:
             for member in tar.getmembers():
                 target = _safe_extract_member(member, tmp_root)
                 if target is None:
@@ -1095,48 +1246,39 @@ def _err_text(e: Exception) -> str:
 
 
 async def _state_sync_loop(peers: list[tuple[str, str]], state_ref: dict) -> None:
-    """Push hot var/ state (~2 MB) to each peer asynchronously when content changes, without blocking heartbeats."""
-    headers = auth_headers()
+    """Push what changed in the hot var/ state to each peer, without blocking heartbeats. Every peer has its own push:
+    one on a slow line must not hold back the others (ticket 0c7a5874)."""
     peer_sha: dict[str, str] = {}
-    last_push = 0.0
+    pushes: dict[str, asyncio.Task] = {}
+    last_pack = 0.0
+
+    async def _push_one(client: httpx.AsyncClient, name: str, url: str, plan: dict, blocks: dict, sha: str) -> None:
+        try:
+            if await push_state(client, url, plan, blocks):
+                peer_sha[name] = sha
+                log.debug("cluster: synced state (seq=%d) to %s", plan["meta"]["seq"], name)
+        except Exception as e:
+            log.warning("cluster state sync to %s failed: %s", name, _err_text(e))
+
     async with httpx.AsyncClient() as client:
-        while True:
-            await asyncio.sleep(5)
-            now = time.time()
-            if now - last_push < HEARTBEAT_EVERY and len(peer_sha) == len(peers):
-                continue
-            seq = int(state_ref.get("seq") or 0) + 1
-            blob, sha = await asyncio.to_thread(pack_state, seq, now)
-            stale_peers = [(n, u) for n, u in peers if peer_sha.get(n) != sha]
-            if not stale_peers:
-                last_push = now
-                continue
-
-            async def _push_one(name: str, url: str):
-                try:
-                    sr = await client.post(
-                        f"{url}/cluster/sync",
-                        content=blob,
-                        headers={
-                            **headers,
-                            "Content-Type": "application/gzip",
-                            "X-Cluster-Holder": NODE_NAME,
-                            "X-Cluster-Tier": str(tier_of()),
-                        },
-                        timeout=SYNC_TIMEOUT,
-                    )
-                    if sr.status_code == 409:
-                        return
-                    sr.raise_for_status()
-                    peer_sha[name] = sha
-                    log.debug("cluster: synced state (%.1f KB, seq=%d) to %s", len(blob) / 1024, seq, name)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    log.warning("cluster state sync to %s failed: %s", name, _err_text(e))
-
-            await asyncio.gather(*(_push_one(n, u) for n, u in stale_peers))
-            last_push = time.time()
+        try:
+            while True:
+                await asyncio.sleep(5)
+                now = time.time()
+                idle = [(n, u) for n, u in peers if n not in pushes or pushes[n].done()]
+                if now - last_pack < HEARTBEAT_EVERY or not idle:
+                    continue
+                last_pack = now
+                seq = int(state_ref.get("seq") or 0) + 1
+                plan, blocks = await asyncio.to_thread(snapshot_state, seq, now)
+                sha = plan_id(plan)
+                for name, url in idle:
+                    if peer_sha.get(name) != sha:
+                        pushes[name] = asyncio.create_task(_push_one(client, name, url, plan, blocks, sha))
+        finally:
+            for t in pushes.values():
+                t.cancel()
+            await asyncio.gather(*pushes.values(), return_exceptions=True)
 
 
 async def _file_sync_loop(peers: list[tuple[str, str]]) -> None:
@@ -1163,12 +1305,9 @@ async def hand_back(client: httpx.AsyncClient, name: str, url: str, seq: int) ->
     headers = auth_headers()
     ok = True
     try:
-        blob, _ = await asyncio.to_thread(pack_state, seq + 1, time.time())
-        sr = await client.post(f"{url}/cluster/sync", content=blob,
-                               headers={**headers, "Content-Type": "application/gzip",
-                                        "X-Cluster-Holder": NODE_NAME, "X-Cluster-Tier": str(tier_of())},
-                               timeout=SYNC_TIMEOUT)
-        sr.raise_for_status()
+        plan, blocks = await asyncio.to_thread(snapshot_state, seq + 1, time.time())
+        if not await push_state(client, url, plan, blocks):
+            raise RuntimeError("it already runs Jarvis")
         for _ in range(10):                      # media can be big: bounded, the rest trickles later
             if not await sync_files_to(client, url, headers, max_chunks=4):
                 break
