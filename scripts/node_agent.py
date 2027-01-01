@@ -54,7 +54,7 @@ if str(HERE) not in sys.path:
 from core.paths import ROOT  # noqa: E402  (a worktree has no .env: use the main checkout's)
 load_dotenv(ROOT / ".env")
 
-from core import accounts, appserver, claudecli, cluster, codewatch, filesync, folderlinks, gitsync, hands, logmask, maclink, outbox, parkwork, procid, relay, workerscope  # noqa: E402
+from core import accounts, appserver, claudecli, cluster, codewatch, filesync, folderlinks, gitsync, hands, logmask, maclink, outbox, parkwork, procid, relay, state_sync, workerscope  # noqa: E402
 from core.config import AGY_WORKER_MODEL, DEV, LOGS, NODE_NAME, SESSION, SHOTS, STATE  # noqa: E402
 from scripts import host_service, theater_preview  # noqa: E402
 
@@ -354,7 +354,7 @@ class ClusterOps:
                 yr.raise_for_status()
                 sr = await client.get(f"{url}/cluster/state", headers=headers, timeout=cluster.SYNC_TIMEOUT)
                 sr.raise_for_status()
-                await asyncio.to_thread(cluster.unpack_state, sr.content)
+                await asyncio.to_thread(state_sync.unpack_state, sr.content)
                 await cluster.pull_files_from(client, url, headers)
             return True
         except Exception as e:
@@ -1266,7 +1266,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         if not blob:
             return JSONResponse({"ok": True, "skipped": True})
         async with state_lock:
-            return await _state_applied(request, await asyncio.to_thread(cluster.unpack_state, blob))
+            return await _state_applied(request, await asyncio.to_thread(state_sync.unpack_state, blob))
 
     async def cluster_sync_plan(request: Request) -> JSONResponse:
         """What the holder's state consists of: answers the pieces missing here, or puts the state in place."""
@@ -1275,7 +1275,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             return body
         plan = json.loads(gzip.decompress(body))
         async with state_lock:
-            missing, meta = await asyncio.to_thread(cluster.apply_plan, plan)
+            missing, meta = await asyncio.to_thread(state_sync.apply_plan, plan)
             if missing:
                 return JSONResponse({"ok": True, "missing": missing})
             return await _state_applied(request, meta)
@@ -1285,7 +1285,7 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
         if isinstance(body, JSONResponse):
             return body
         async with state_lock:
-            return JSONResponse({"ok": True, "stored": await asyncio.to_thread(cluster.store_blocks, body)})
+            return JSONResponse({"ok": True, "stored": await asyncio.to_thread(state_sync.store_blocks, body)})
 
     async def cluster_yield(request: Request) -> JSONResponse:
         if not _auth_ok(request):
@@ -1325,7 +1325,9 @@ def build_app(ops: ClusterOps | None = None) -> Starlette:
             return _unauthorized()
         lease = cluster.load_lease()
         blob, _ = await asyncio.to_thread(
-            cluster.pack_state,
+            state_sync.pack_state,
+            cluster.NODE_NAME,
+            cluster.tier_of(),
             seq=int(lease.get("state_seq") or 0),
             state_ts=float(lease.get("state_ts") or runtime.now()),
         )

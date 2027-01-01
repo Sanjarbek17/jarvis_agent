@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from core import cluster
+from core import cluster, state_sync
 from scripts import node_agent
 from tests.test_cluster_failover import _patch_cluster_dirs
 
@@ -65,14 +65,14 @@ class Line(httpx.AsyncBaseTransport):
 
 def _snapshot(on, seq):
     on("mac")
-    out = cluster.snapshot_state(seq, 1000.0 + seq)
+    out = state_sync.snapshot_state(cluster.NODE_NAME, cluster.tier_of(), seq, 1000.0 + seq)
     on("andijon")
     return out
 
 
 async def _push(line, snap):
     async with httpx.AsyncClient(transport=line) as c:
-        return await cluster.push_state(c, "http://a.test", *snap)
+        return await state_sync.push_state(c, "http://a.test", *snap, cluster.auth_headers())
 
 
 def test_only_the_change_is_sent_after_the_first_copy(nodes):
@@ -80,7 +80,7 @@ def test_only_the_change_is_sent_after_the_first_copy(nodes):
     line = Line(app)
     assert asyncio.run(_push(line, _snapshot(on, 1)))
     assert line.size > 2_000_000
-    assert max(n for _, n in line.sent) <= cluster.STATE_UPLOAD_BYTES + 20_000      # no request is big
+    assert max(n for _, n in line.sent) <= state_sync.STATE_UPLOAD_BYTES + 20_000      # no request is big
 
     src, _ = on("mac")
     (src / "note.txt").write_text("two")
@@ -100,7 +100,7 @@ def test_only_the_change_is_sent_after_the_first_copy(nodes):
     lease = cluster.load_lease()
     assert (lease["state_seq"], lease["state_ts"], lease["active_holder"]) == (2, 1002.0, "mac")
     used = {b for ids in _snapshot(on, 2)[0]["files"].values() for b in ids}
-    assert {p.name for p in cluster._blocks_dir().iterdir()} == used                # old pieces are dropped
+    assert {p.name for p in state_sync._blocks_dir().iterdir()} == used                # old pieces are dropped
 
 
 def test_a_push_that_breaks_off_continues_where_it_stopped(nodes):
@@ -114,7 +114,7 @@ def test_a_push_that_breaks_off_continues_where_it_stopped(nodes):
     line.sent.clear()
     line.fail_after = None
     assert asyncio.run(_push(line, snap))
-    total = sum(len(c) for c in cluster.pack_blocks(list(snap[1]), snap[1]))
+    total = sum(len(c) for c in state_sync.pack_blocks(list(snap[1]), snap[1]))
     assert first > 1_000_000 and line.size < total - 900_000
     assert (cluster.STATE / "note.txt").read_text() == "one"
 
@@ -123,7 +123,7 @@ def test_a_damaged_piece_is_sent_again(nodes):
     on, app, _ = nodes
     snap, line = _snapshot(on, 1), Line(app)
     assert asyncio.run(_push(line, snap))
-    next(cluster._blocks_dir().iterdir()).write_bytes(b"broken")
+    next(state_sync._blocks_dir().iterdir()).write_bytes(b"broken")
     assert asyncio.run(_push(line, snap))
     assert (cluster.STATE / "big.bin").stat().st_size == 1_500_000
 
@@ -134,9 +134,9 @@ def test_a_peer_on_older_code_gets_the_whole_archive(nodes, monkeypatch):
     line.old = True
     snap = _snapshot(on, 1)
     on("mac")
-    pack = cluster.pack_state(1, 1001.0)
+    pack = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), 1, 1001.0)
     on("andijon")
-    monkeypatch.setattr(cluster, "pack_state", lambda *a: pack)
+    monkeypatch.setattr(state_sync, "pack_state", lambda *a: pack)
     assert asyncio.run(_push(line, snap))
     assert (cluster.STATE / "note.txt").read_text() == "one"
 
@@ -156,7 +156,7 @@ def test_plan_needs_the_token_and_clean_piece_ids(nodes):
             return [(await c.post(p, content=b"x")).status_code for p in ("/cluster/sync/plan", "/cluster/sync/blocks")]
     assert asyncio.run(_run()) == [401, 401]
     with pytest.raises(ValueError):
-        cluster.missing_blocks({"files": {"state/x": ["../../etc/passwd"]}})
+        state_sync.missing_blocks({"files": {"state/x": ["../../etc/passwd"]}})
 
 
 def test_one_stuck_server_does_not_hold_back_the_others(nodes, monkeypatch):
@@ -167,7 +167,7 @@ def test_one_stuck_server_does_not_hold_back_the_others(nodes, monkeypatch):
     monkeypatch.setattr(cluster.asyncio, "sleep", lambda s: real_sleep(0.01))
     got, cancelled = [], []
 
-    async def push(client, url, plan, blocks):
+    async def push(client, url, plan, blocks, headers):
         if url == "stuck":
             try:
                 await asyncio.Event().wait()
@@ -176,7 +176,7 @@ def test_one_stuck_server_does_not_hold_back_the_others(nodes, monkeypatch):
                 raise
         got.append((src / "note.txt").read_text())
         return True
-    monkeypatch.setattr(cluster, "push_state", push)
+    monkeypatch.setattr(state_sync, "push_state", push)
 
     async def _run():
         task = asyncio.create_task(cluster._state_sync_loop([("a", "stuck"), ("b", "ok")], {"seq": 0}))

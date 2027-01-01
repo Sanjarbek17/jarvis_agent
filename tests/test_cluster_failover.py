@@ -14,7 +14,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from core import appserver, board, cluster, ramguard, runner, tools
+from core import appserver, board, cluster, ramguard, runner, state_sync, tools
 from core.brain import Brain
 from scripts import mint_node_sessions, node_agent
 
@@ -32,9 +32,10 @@ def _patch_cluster_dirs(monkeypatch, tmp_path: Path, node: str = "mac"):
     state_dir.mkdir(parents=True, exist_ok=True)
     cfg_dir.mkdir(parents=True, exist_ok=True)
 
-    monkeypatch.setattr(cluster, "VAR", var_dir)
+    monkeypatch.setattr(state_sync, "VAR", var_dir)
     monkeypatch.setattr(cluster, "STATE", state_dir)
-    monkeypatch.setattr(cluster, "HERE", tmp_path)
+    monkeypatch.setattr(state_sync, "STATE", state_dir)
+    monkeypatch.setattr(state_sync, "HERE", tmp_path)
     monkeypatch.setattr(cluster, "LEASE_FILE", state_dir / "cluster_lease.json")
     monkeypatch.setattr(cluster, "LOCAL_FILE", state_dir / "cluster_local.json")
     monkeypatch.setattr(cluster, "NODE_NAME", node)
@@ -63,15 +64,15 @@ def test_pack_and_unpack_state_isolates_host_files(tmp_path, monkeypatch):
     (state_s / "app_files" / "huge.bin").write_bytes(b"123456")
     (cfg_s / "projects.json").write_text('{"Jarvis": {}}')
 
-    blob1, sha1 = cluster.pack_state(seq=7, state_ts=1000.0)
-    blob2, sha2 = cluster.pack_state(seq=8, state_ts=1005.0)
+    blob1, sha1 = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=7, state_ts=1000.0)
+    blob2, sha2 = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=8, state_ts=1005.0)
     assert sha1 == sha2
 
     dst_root = tmp_path / "dst"
     _, dst_state, dst_cfg = _patch_cluster_dirs(monkeypatch, dst_root, "andijon")
     (dst_state / "sessions.json").write_text('{"andijon": {"id": "keep-me"}}')
 
-    meta = cluster.unpack_state(blob1)
+    meta = state_sync.unpack_state(blob1)
     assert meta["seq"] == 7
     assert meta["from"] == "mac"
     assert (dst_state / "memory.md").read_text() == "remember me"
@@ -150,7 +151,7 @@ def test_node_agent_endpoints_and_split_brain_yield(tmp_path, monkeypatch, no_su
         assert hb.status_code == 200 and hb.json()["need_yield"] is False
 
         (state_dir / "note.txt").write_text("from-mac")
-        blob, _ = cluster.pack_state(seq=42, state_ts=1200.0)
+        blob, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=42, state_ts=1200.0)
         (state_dir / "note.txt").unlink()
         sr = client.post("/cluster/sync", content=blob, headers={**headers, "X-Cluster-Holder": "mac"})
         assert sr.status_code == 200 and sr.json()["seq"] == 42
@@ -245,7 +246,7 @@ def test_acquire_before_start_yields_standby_and_recovers_state(tmp_path, monkey
         remote_blob_dir = tmp_path / "remote_src"
         _, rstate, _ = _patch_cluster_dirs(monkeypatch, remote_blob_dir, "andijon")
         (rstate / "offline_note.txt").write_text("created-on-andijon")
-        remote_blob, _ = cluster.pack_state(seq=99, state_ts=5000.0)
+        remote_blob, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=99, state_ts=5000.0)
 
         _, mac_state, _ = _patch_cluster_dirs(monkeypatch, mac_root, "mac")
         yielded_reqs = []
@@ -518,7 +519,7 @@ def test_memory_and_app_release_move_to_bucket_sync(tmp_path, monkeypatch):
     (src_state / "app_release" / "app.apk").write_bytes(b"APKBYTES")
     (src_state / "boards_note.txt").write_text("hot")
 
-    blob, _ = cluster.pack_state(seq=1, state_ts=100.0)
+    blob, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=1, state_ts=100.0)
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
         names = set(tf.getnames())
     assert "state/boards_note.txt" in names
@@ -558,7 +559,7 @@ def test_slow_heartbeat_http_does_not_trigger_false_sleep_jump(tmp_path, monkeyp
                 raise asyncio.CancelledError()
             return {"ok": True, "need_yield": False}
 
-        monkeypatch.setattr(cluster, "push_heartbeat_and_state", _slow_push)
+        monkeypatch.setattr(cluster, "push_heartbeat", _slow_push)
         monkeypatch.setattr(cluster, "_state_sync_loop", AsyncMock())   # only the heartbeats are tested here
         monkeypatch.setattr(cluster, "_file_sync_loop", AsyncMock())
 
@@ -623,7 +624,7 @@ def test_heartbeat_loop_ignores_reclaim_from_lower_tier_peer(tmp_path, monkeypat
         calls = []
         hb_count = 0
 
-        async def fake_push(client, base_url, blob, seq, state_ts, sync_files=False):
+        async def fake_push(client, base_url, seq, state_ts):
             nonlocal hb_count
             calls.append(base_url)
             if base_url == "http://namangan.test":
@@ -634,7 +635,7 @@ def test_heartbeat_loop_ignores_reclaim_from_lower_tier_peer(tmp_path, monkeypat
                 return {"ok": True, "need_yield": True, "reclaim": True, "active_holder": "satira"}
             return {"ok": True, "need_yield": False}
 
-        monkeypatch.setattr(cluster, "push_heartbeat_and_state", fake_push)
+        monkeypatch.setattr(cluster, "push_heartbeat", fake_push)
         lost = []
 
         async def on_lost(why: str):
@@ -819,16 +820,16 @@ def test_handled_report_removed_on_peer_after_sync(tmp_path, monkeypatch):
     (state_s / "memory.md").write_text("x")
     (pend / "handled.json").write_text('{"report": "a"}')
     (pend / "open.json").write_text('{"report": "b"}')
-    blob1, _ = cluster.pack_state(seq=1, state_ts=1.0)
+    blob1, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=1, state_ts=1.0)
     (pend / "handled.json").unlink()                      # delivered on the holder: its file is cleared
-    blob2, _ = cluster.pack_state(seq=2, state_ts=2.0)
+    blob2, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=2, state_ts=2.0)
     (pend / "open.json").unlink()
-    blob3, _ = cluster.pack_state(seq=3, state_ts=3.0)    # nothing pending on the holder at all
+    blob3, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=3, state_ts=3.0)    # nothing pending on the holder at all
 
     _, dst_state, _ = _patch_cluster_dirs(monkeypatch, tmp_path / "dst", "andijon")
-    cluster.unpack_state(blob1)
+    state_sync.unpack_state(blob1)
     assert sorted(p.name for p in (dst_state / "pending_reports").glob("*.json")) == ["handled.json", "open.json"]
-    cluster.unpack_state(blob2)
+    state_sync.unpack_state(blob2)
     assert sorted(p.name for p in (dst_state / "pending_reports").glob("*.json")) == ["open.json"]
-    cluster.unpack_state(blob3)
+    state_sync.unpack_state(blob3)
     assert not list((dst_state / "pending_reports").glob("*.json"))

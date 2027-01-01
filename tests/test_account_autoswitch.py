@@ -13,7 +13,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from core import accounts, brain as brain_mod, cluster, mac as mac_mod, runner, tools, usagewatch
+from core import accounts, brain as brain_mod, cluster, mac as mac_mod, runner, state_sync, tools, usagewatch
 from core.board import Ticket
 from scripts import node_agent
 
@@ -385,9 +385,10 @@ def test_cluster_endpoints_and_acquire_sync_accounts_across_nodes(tmp_path, monk
     and_state.mkdir(parents=True, exist_ok=True)
     and_tok = and_root / "antigravity-oauth-token"
 
-    monkeypatch.setattr(cluster, "VAR", and_root / "var")
+    monkeypatch.setattr(state_sync, "VAR", and_root / "var")
     monkeypatch.setattr(cluster, "STATE", and_state)
-    monkeypatch.setattr(cluster, "HERE", and_root)
+    monkeypatch.setattr(state_sync, "STATE", and_state)
+    monkeypatch.setattr(state_sync, "HERE", and_root)
     monkeypatch.setattr(cluster, "LEASE_FILE", and_state / "cluster_lease.json")
     monkeypatch.setattr(cluster, "LOCAL_FILE", and_state / "cluster_local.json")
     monkeypatch.setattr(cluster, "NODE_NAME", "andijon")
@@ -447,8 +448,10 @@ def test_cluster_endpoints_and_acquire_sync_accounts_across_nodes(tmp_path, monk
         src_dir.mkdir(parents=True)
         (src_dir / "agy_accounts.json").write_text(json.dumps(mac_store2))
         monkeypatch.setattr(cluster, "STATE", src_dir)
-        blob, _ = cluster.pack_state(seq=10, state_ts=3000.0)
+        monkeypatch.setattr(state_sync, "STATE", src_dir)
+        blob, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=10, state_ts=3000.0)
         monkeypatch.setattr(cluster, "STATE", and_state)
+        monkeypatch.setattr(state_sync, "STATE", and_state)
 
         sr = client.post("/cluster/sync", content=blob, headers={**headers, "X-Cluster-Holder": "mac"})
         assert sr.status_code == 200
@@ -509,9 +512,10 @@ def test_cluster_acquire_before_start_harvests_and_pushes_accounts(tmp_path, mon
         mac_root = tmp_path / "mac"
         mac_state = mac_root / "var" / "state"
         mac_state.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr(cluster, "VAR", mac_root / "var")
+        monkeypatch.setattr(state_sync, "VAR", mac_root / "var")
         monkeypatch.setattr(cluster, "STATE", mac_state)
-        monkeypatch.setattr(cluster, "HERE", mac_root)
+        monkeypatch.setattr(state_sync, "STATE", mac_state)
+        monkeypatch.setattr(state_sync, "HERE", mac_root)
         monkeypatch.setattr(cluster, "LEASE_FILE", mac_state / "cluster_lease.json")
         monkeypatch.setattr(cluster, "LOCAL_FILE", mac_state / "cluster_local.json")
         monkeypatch.setattr(cluster, "NODE_NAME", "mac")

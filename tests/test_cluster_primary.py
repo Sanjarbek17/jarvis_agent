@@ -10,7 +10,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from core import cluster
+from core import cluster, state_sync
 from scripts import node_agent
 from tests.test_cluster_failover import _patch_cluster_dirs
 
@@ -80,7 +80,7 @@ def test_primary_namangan_reclaims_from_mac_through_heartbeats(tmp_path, monkeyp
         # the Mac hands its state back, then releases the lease
         _patch_cluster_dirs(monkeypatch, tmp_path / "macsrc", "mac")
         (cluster.STATE / "note.txt").write_text("made on the mac")
-        blob, _ = cluster.pack_state(seq=5, state_ts=1000.0)
+        blob, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=5, state_ts=1000.0)
         _patch_cluster_dirs(monkeypatch, tmp_path / "nam", "namangan")
         assert client.post("/cluster/sync", content=blob, headers={**headers, "X-Cluster-Holder": "mac"}).status_code == 200
         assert (state_dir / "note.txt").read_text() == "made on the mac"
@@ -190,7 +190,7 @@ def test_mac_waits_as_standby_then_takes_over(tmp_path, monkeypatch):
 
         _patch_cluster_dirs(monkeypatch, tmp_path / "src", "namangan")
         (cluster.STATE / "board_note.txt").write_text("from namangan")
-        blob, _ = cluster.pack_state(seq=3, state_ts=500.0)
+        blob, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=3, state_ts=500.0)
         _, mac_state, _ = _patch_cluster_dirs(monkeypatch, tmp_path / "mac", "mac")
 
         clock = {"t": 0.0}
@@ -463,7 +463,7 @@ def _heartbeat_rounds(monkeypatch, tmp_path, node, answer, rounds):
         if state["sleeps"] > 2 * rounds:
             raise Done
 
-    async def push(client, url, blob, seq, now, sync_files=False):
+    async def push(client, url, seq, now):
         state["sent"] += 1
         res = answer((state["sleeps"] - 1) // 2, url.split("//")[1].split(".")[0])
         if res is None:
@@ -474,7 +474,7 @@ def _heartbeat_rounds(monkeypatch, tmp_path, node, answer, rounds):
         lost.append(why)
 
     async def run():
-        monkeypatch.setattr(cluster, "push_heartbeat_and_state", push)
+        monkeypatch.setattr(cluster, "push_heartbeat", push)
         monkeypatch.setattr(cluster, "time", SimpleNamespace(time=lambda: clock["t"]))
         monkeypatch.setattr(cluster, "asyncio", SimpleNamespace(
             sleep=sleep, gather=asyncio.gather, create_task=asyncio.create_task, to_thread=asyncio.to_thread))
@@ -520,7 +520,7 @@ def test_holder_that_was_cut_off_yields_to_the_node_that_covered(tmp_path, monke
 
 def test_files_are_copied_before_the_other_node_is_stopped(tmp_path, monkeypatch):
     _six(monkeypatch, tmp_path, "madaniyat")
-    blob, _ = cluster.pack_state(seq=1, state_ts=1.0)
+    blob, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=1, state_ts=1.0)
     _six(monkeypatch, tmp_path, "satira")
     calls = []
 

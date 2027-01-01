@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from starlette.testclient import TestClient
 
-from core import accounts, autoanswer, brain as brain_mod, cluster, expenses, mac as mac_mod, logmask, memory, runner, usagewatch
+from core import accounts, autoanswer, brain as brain_mod, cluster, expenses, mac as mac_mod, logmask, memory, runner, state_sync, usagewatch
 from core.board import Ticket
 from scripts import node_agent
 
@@ -124,6 +124,7 @@ def test_cluster_sync_propagates_and_clears_claude_fallback(tmp_path, monkeypatc
     and_tok = tmp_path / "andijon" / "antigravity-oauth-token"
 
     monkeypatch.setattr(cluster, "STATE", and_state)
+    monkeypatch.setattr(state_sync, "STATE", and_state)
     monkeypatch.setattr(cluster, "LEASE_FILE", and_state / "cluster_lease.json")
     monkeypatch.setattr(cluster, "LOCAL_FILE", and_state / "cluster_local.json")
     monkeypatch.setattr(cluster, "NODE_NAME", "andijon")

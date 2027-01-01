@@ -9,7 +9,7 @@ import pytest
 import uvicorn
 from starlette.testclient import TestClient
 
-from core import cluster, maclink, outbox, relay, remote, tools
+from core import cluster, maclink, outbox, relay, remote, state_sync, tools
 from scripts import node_agent
 
 
@@ -180,7 +180,7 @@ def test_worker_prompt_paths_become_the_target_nodes_own(tmp_path, monkeypatch):
 def test_node_local_files_are_not_synced_over_each_other():
     from pathlib import Path
     for name in ("remote_workers.json", "hosted_services.json", "cluster_standby"):
-        assert cluster._is_excluded_state_file(Path(name))
+        assert state_sync._is_excluded_state_file(Path(name))
 
 
 # --- scripts on a standby node reach the running Jarvis -------------------------------------------
