@@ -16,12 +16,15 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from telethon import utils
+
 from . import employees, localboard, logmask, origin
 from .config import HERE, PROJECTS, STATE, project_stopped, reload_projects
 
 log = logging.getLogger("jarvis.blog")
 PROJECT = "Blog"
 CHANNEL = "sanjarbek1718"
+CHANNEL_ID = 2670359270     # the same channel by number (Telethon also writes it as -100<id>)
 FILE = STATE / "blog.json"
 TZ = ZoneInfo("Asia/Tashkent")
 SLOTS = (1, 4)              # Tuesday and Friday...
@@ -156,13 +159,42 @@ def listing() -> str:
 
 
 def status_line() -> str:
-    """For get_status: the drafts waiting for his answer."""
+    """For get_status: the drafts waiting for his answer, and those whose posting was cut off."""
     try:
         drafts = load()["drafts"]
     except (ValueError, KeyError) as e:
         return f"The blog's state file {FILE.name} can't be read ({type(e).__name__}): drafts and posting stand still."
-    waiting = [f"{r} \"{d['title']}\"" for r, d in drafts.items() if d["status"] == "waiting"]
-    return "Blog drafts waiting for Sanjar's answer: " + ", ".join(waiting) if waiting else ""
+
+    def named(status: str) -> str:
+        return ", ".join(f"{r} \"{d['title']}\"" for r, d in drafts.items() if d["status"] == status)
+    lines = []
+    if waiting := named("waiting"):
+        lines.append(f"Blog drafts waiting for Sanjar's answer: {waiting}")
+    if cut_off := named("publishing"):
+        lines.append(f"Blog drafts whose posting was interrupted, check the channel or approve again: {cut_off}")
+    return "\n".join(lines)
+
+
+# --- nothing else posts there ---------------------------------------------------------------------
+
+def _names_channel(to: int | str) -> bool:
+    """Whether `to` is the channel's @name, t.me link or number, read the way Telethon reads a recipient."""
+    to = str(to).strip()
+    if to.lstrip("-").isdigit():
+        return int(to.lstrip("-")) in (CHANNEL_ID, int(f"100{CHANNEL_ID}"))
+    return utils.parse_username(to) == (CHANNEL, False)
+
+
+async def aimed_at_channel(tg, note: dict) -> bool:
+    """Whether an outbox note would be sent to the channel; the outbox refuses it, since nobody approved its text."""
+    to = note.get("to")
+    if any(r and _names_channel(r) for r in (to, note.get("text_to"), (note.get("announce") or {}).get("chat"))):
+        return True
+    if isinstance(to, str) and to and not to.lstrip("-").isdigit():
+        name, invite = utils.parse_username(to)
+        if invite or not name:          # Telethon also takes an invite link or a chat's exact title: ask whose it is
+            return _names_channel(await tg.get_peer_id(to))
+    return False
 
 
 # --- his answer ----------------------------------------------------------------------------------
