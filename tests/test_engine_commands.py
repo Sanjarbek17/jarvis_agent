@@ -11,7 +11,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from core import accounts, appserver, brain as brain_mod, chatcmd, cluster, runner, tgfmt, tools, usagewatch
+from core import accounts, appserver, brain as brain_mod, chatcmd, cluster, runner, state_sync, tgfmt, tools, usagewatch
 from scripts import node_agent
 
 
@@ -342,6 +342,7 @@ def test_cluster_sync_propagates_manual_engine_even_with_no_accounts_and_node_ag
     and_tok = tmp_path / "andijon" / "antigravity-oauth-token"
 
     monkeypatch.setattr(cluster, "STATE", and_state)
+    monkeypatch.setattr(state_sync, "STATE", and_state)
     monkeypatch.setattr(cluster, "LEASE_FILE", and_state / "cluster_lease.json")
     monkeypatch.setattr(cluster, "LOCAL_FILE", and_state / "cluster_local.json")
     monkeypatch.setattr(cluster, "NODE_NAME", "andijon")

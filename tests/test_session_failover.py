@@ -12,7 +12,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from core import appserver, cluster
+from core import appserver, cluster, state_sync
 from scripts import node_agent
 
 
@@ -23,9 +23,10 @@ def _patch_cluster_dirs(monkeypatch, tmp_path: pathlib.Path, node: str = "namang
     state_dir.mkdir(parents=True, exist_ok=True)
     cfg_dir.mkdir(parents=True, exist_ok=True)
 
-    monkeypatch.setattr(cluster, "VAR", var_dir)
+    monkeypatch.setattr(state_sync, "VAR", var_dir)
     monkeypatch.setattr(cluster, "STATE", state_dir)
-    monkeypatch.setattr(cluster, "HERE", tmp_path)
+    monkeypatch.setattr(state_sync, "STATE", state_dir)
+    monkeypatch.setattr(state_sync, "HERE", tmp_path)
     monkeypatch.setattr(cluster, "LEASE_FILE", state_dir / "cluster_lease.json")
     monkeypatch.setattr(cluster, "LOCAL_FILE", state_dir / "cluster_local.json")
     monkeypatch.setattr(cluster, "NODE_NAME", node)
@@ -47,7 +48,7 @@ def test_unpack_state_merges_app_sessions_without_wiping_local(tmp_path, monkeyp
         h_shared: {"device": "Chrome", "created": 90.0, "used": 150.0, "from": "2.2.2.2"},
     }))
 
-    blob, _ = cluster.pack_state(seq=1, state_ts=1000.0)
+    blob, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=1, state_ts=1000.0)
 
     dst_root = tmp_path / "dst"
     _, dst_state, _ = _patch_cluster_dirs(monkeypatch, dst_root, "andijon")
@@ -57,7 +58,7 @@ def test_unpack_state_merges_app_sessions_without_wiping_local(tmp_path, monkeyp
         h_shared: {"device": "Chrome", "created": 95.0, "used": 110.0, "mac_known": 99.0, "from": "2.2.2.2"},
     }))
 
-    cluster.unpack_state(blob)
+    state_sync.unpack_state(blob)
     merged = json.loads((dst_state / "app_sessions.json").read_text())
     assert h1 in merged
     assert h2 in merged

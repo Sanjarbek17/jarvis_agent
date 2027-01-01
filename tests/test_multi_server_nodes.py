@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core import board, cluster, config, gitsync, localboard, relay, remote, runner, serverdocs
+from core import board, cluster, config, gitsync, localboard, relay, remote, runner, serverdocs, state_sync
 from scripts import node_agent
 
 
@@ -122,24 +122,26 @@ def test_cluster_pack_and_unpack_syncs_nodes_json(tmp_path, monkeypatch):
     (src_here / "config").mkdir(parents=True)
     (src_here / "config" / "nodes.json").write_text((src_cfg / "nodes.json").read_text())
 
-    monkeypatch.setattr(cluster, "HERE", src_here)
+    monkeypatch.setattr(state_sync, "HERE", src_here)
     monkeypatch.setattr(cluster, "STATE", tmp_path / "src_state")
-    monkeypatch.setattr(cluster, "VAR", tmp_path / "src_var")
+    monkeypatch.setattr(state_sync, "STATE", tmp_path / "src_state")
+    monkeypatch.setattr(state_sync, "VAR", tmp_path / "src_var")
     (tmp_path / "src_state").mkdir()
     (tmp_path / "src_var").mkdir()
-    blob, _ = cluster.pack_state(seq=1, state_ts=100.0)
+    blob, _ = state_sync.pack_state(cluster.NODE_NAME, cluster.tier_of(), seq=1, state_ts=100.0)
 
     dst_here = tmp_path / "dst_here"
     (dst_here / "config").mkdir(parents=True)
-    monkeypatch.setattr(cluster, "HERE", dst_here)
+    monkeypatch.setattr(state_sync, "HERE", dst_here)
     monkeypatch.setattr(cluster, "STATE", tmp_path / "dst_state")
-    monkeypatch.setattr(cluster, "VAR", tmp_path / "dst_var")
+    monkeypatch.setattr(state_sync, "STATE", tmp_path / "dst_state")
+    monkeypatch.setattr(state_sync, "VAR", tmp_path / "dst_var")
     (tmp_path / "dst_state").mkdir()
     (tmp_path / "dst_var").mkdir()
     from core import accounts
     monkeypatch.setattr(accounts, "apply_claude_token", lambda: False)
 
-    cluster.unpack_state(blob)
+    state_sync.unpack_state(blob)
     assert json.loads((dst_here / "config" / "nodes.json").read_text())["madaniyat"]["url"] == "https://node-madaniyat.sanjarbek17.uz"
 
 
@@ -151,6 +153,7 @@ def test_supervisor_promotes_madaniyat_when_primary_offline(tmp_path, monkeypatc
     monkeypatch.setenv("JARVIS_PRIMARY", "satira")
     monkeypatch.setattr(cluster, "node_urls", lambda: {"satira": "http://satira.test", "madaniyat": "http://madaniyat.test"})
     monkeypatch.setattr(cluster, "STATE", tmp_path / "state")
+    monkeypatch.setattr(state_sync, "STATE", tmp_path / "state")
     monkeypatch.setattr(cluster, "LEASE_FILE", tmp_path / "state" / "cluster_lease.json")
     monkeypatch.setattr(cluster, "LOCAL_FILE", tmp_path / "state" / "cluster_local.json")
     (tmp_path / "state").mkdir()
