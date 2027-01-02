@@ -224,6 +224,15 @@ def test_the_writing_tickets_are_never_held_back(tg):
         assert not showfirst.gate("Blog", "Blog post draft", body)
 
 
+def test_the_writing_tickets_ask_for_a_useful_post_not_a_story(tg):
+    """Sanjar: "are you writing story here? i need blog that viewers benefit from" (ticket ec636e09)."""
+    draft()
+    for body in (blog.new_text("2027-01-05"), blog.change_text("B1", blog.load()["drafts"]["B1"], "shorter")):
+        assert "useful to its readers" in body and "steps they can apply" in body
+        assert "one or two sentences of proof" in body and "STYLE.md" in body
+    assert "It is not a story" in blog.new_text("2027-01-05")
+
+
 def test_the_outbox_hands_a_draft_in_but_cannot_approve(tg, monkeypatch, tmp_path):
     monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "outbox")
     monkeypatch.setattr(outbox, "PROJECTS_FILE", tmp_path / "none.json")

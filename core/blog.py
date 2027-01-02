@@ -295,7 +295,7 @@ async def skip(ref: str) -> str:
 def _hand_in(ref: str = "") -> str:
     again = f" --ref {ref}" if ref else ""
     return f"""Hand it in with (this is the only way, and it is allowed: it is not messaging Sanjar yourself):
-`{HERE}/.venv/bin/python {HERE}/scripts/blog.py draft{again} --title "<topic in English>" --text-file <file> --sources "<files, tickets or reports behind each fact>"`
+`{HERE}/.venv/bin/python {HERE}/scripts/blog.py draft{again} --title "<topic in English>" --text-file <file> --sources "<files, tickets, reports or documentation behind each fact>"`
 It sends him the text in his chat with Jarvis and never posts to the channel. If it refuses, fix what it names and run it again.
 
 Done when: the command answered that the draft was sent to Sanjar. He already has the text then, so the final message is one
@@ -305,10 +305,12 @@ line for the lead: which draft was sent. Never post to the channel or ask Sanjar
 def new_text(slot: str) -> str:
     return f"""Write one post for Sanjar's Telegram blog @{CHANNEL} (agentic engineering) for the slot of {slot} and hand it in as a draft.
 
-1. Read STYLE.md in the Blog project folder: it holds the language, length, tone and what may never be in a post.
-2. `{HERE}/.venv/bin/python {HERE}/scripts/blog.py list` shows the earlier drafts. Pick a topic they don't cover.
-3. Find the topic in real recent work: finished tickets on the Jarvis, Crash Reconstruction and other allowed boards (scripts/board.py list "<project>" --all), git history, reports. Check every fact and number in the source itself.
-4. Write the post in Uzbek.
+The post must be useful to its readers: a problem they have in their own work with AI agents, what to do about it, and steps they can apply. It is not a story about what happened to us; our own experience is one or two sentences of proof.
+
+1. Read STYLE.md in the Blog project folder: it holds the shape, language, length, tone and what may never be in a post.
+2. `{HERE}/.venv/bin/python {HERE}/scripts/blog.py list` shows the earlier drafts. Choose a reader's problem they don't cover, one our real work taught us how to solve.
+3. Find the answer and the proof in that work: finished tickets on the Jarvis, Crash Reconstruction and other allowed boards (scripts/board.py list "<project>" --all), git history, reports. Check every fact and number in the source itself, and every command or setting you advise by running it or in its official documentation.
+4. Write the post in Uzbek, then do the "Before handing in" check of STYLE.md.
 
 {_hand_in()}"""
 
@@ -318,7 +320,7 @@ def change_text(ref: str, d: dict, changes: str) -> str:
 
 What he wants changed: {changes.strip()}
 
-Keep everything he didn't mention as it is. STYLE.md in the Blog project folder holds the rules for posts; a fact you add must be checked in its source.
+Keep everything else he didn't mention, except where it breaks STYLE.md in the Blog project folder, which holds the rules for posts: the post must be useful to its readers (their problem, what to do, steps they can apply), with our own experience only as one or two sentences of proof. If the text below is a story, rebuild it that way. A fact you add must be checked in its source.
 
 The text he has now (title: {d['title']}; sources: {d.get('sources') or 'not noted'}):
 ---
