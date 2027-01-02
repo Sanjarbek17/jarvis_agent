@@ -889,6 +889,13 @@ def blog_told(ref: str, version: int, text: str):
     app_push(blog.shown(ref, version, text), appserver.project_chat(blog.PROJECT))
 
 
+def blog_idea_told(ref: str, text: str):
+    """The same for an idea he and the chat brain are to debate."""
+    chat.notes.append(f"[BLOG IDEA] You sent Sanjar this in Telegram. Debate it with him; only when he agrees, blog_idea "
+                      f"\"agree\" with ref {ref}.\n{text}")
+    app_push(text, appserver.project_chat(blog.PROJECT))
+
+
 async def guard_alert(text: str):
     await tg.send_message(OWNER_ID, text)
     app_push(text)
@@ -1476,7 +1483,7 @@ async def main():
                 await link
     recovered_from = await cluster.acquire_before_start()
     accounts.apply_claude_token()
-    blog.setup(tg, OWNER_ID, blog_told)                  # before the tools server: blog_decide needs it
+    blog.setup(tg, OWNER_ID, blog_told, blog_idea_told)  # before the tools server: its blog tools need it
     tools.hooks.send_photo = send_photo
     tools.hooks.send_photos = send_photos
     tools.hooks.hang_up = hang_up
@@ -1554,7 +1561,7 @@ async def main():
     asyncio.create_task(send_format_samples())
     asyncio.create_task(upwork_bot.poll())                                # Upwork job notices + answers via @findjob17_bot
     asyncio.create_task(outbox.run(tg, OWNER_ID, appserver.push_file, on_text=send_text, on_blog=blog.submit))   # scripts send Sanjar things through us
-    background.append(asyncio.create_task(blog.run_forever()))             # two blog drafts a week for his OK
+    background.append(asyncio.create_task(blog.run_forever()))             # two blog ideas a week to debate with him
     asyncio.create_task(expenses.send_if_asked(tg, OWNER_ID, app_push))
     asyncio.create_task(flatmates.run(tg, OWNER_ID))                     # found apartments, into the Flatmates group
     asyncio.create_task(aptclient.ensure_asked_details(tg, OWNER_ID))    # ask @Clay0406 for family apartment details once

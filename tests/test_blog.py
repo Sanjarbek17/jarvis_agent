@@ -57,16 +57,38 @@ def tg(monkeypatch, tmp_path):
     return t
 
 
+def agreed_idea():
+    """An idea he agreed to, straight into the state file (no writing ticket on the board)."""
+    data = blog.load()
+    ref = blog._add_idea(data, title="critic loop", agreed="helps people who trust the first answer", status="agreed")
+    blog._save(data)
+    return ref
+
+
 def draft(text=TEXT, **kw):
+    if "ref" not in kw and "idea" not in kw:
+        kw["idea"] = agreed_idea()
     return asyncio.run(blog.submit({"action": "draft", "title": "critic loop", "text": text, **kw}))
 
 
-def decide(action, ref="B1", words="ok", his=True, **kw):
+def decide(action, ref="B1", words="ok", his=True, tool="blog_decide", **kw):
     async def go():
         with origin.turn(his):
             return str(await tools.make_server("Telegram").call_tool(
-                "blog_decide", {"action": action, "ref": ref, "sanjar_words": words, **kw}))
+                tool, {"action": action, "ref": ref, "sanjar_words": words, **kw}))
     return asyncio.run(go())
+
+
+IDEA = {"title": "The agent said done, but it isn't", "who": "people who use agents daily", "why": "they ship broken work",
+        "against": "everyone says test your code"}
+
+
+def idea(**kw):
+    return asyncio.run(blog.submit({"action": "idea", **IDEA, **kw}))
+
+
+def settle(action, ref="", **kw):
+    return decide(action, ref, tool="blog_idea", **kw)
 
 
 def state(ref="B1"):
@@ -196,7 +218,7 @@ def test_twice_a_week_and_never_twice_for_a_slot(tg):
     assert at(5, 9) == ""
     assert at(5, 10) and at(5, 10) == "" and at(7, 12) == ""            # Tuesday; a restart reads the same file
     assert at(9, 3)                                                     # Jarvis was down on Friday: made up once
-    assert [t.title[-10:] for t in localboard.tickets("Blog")] == ["2027-01-05", "2027-01-08"]
+    assert [t.title for t in localboard.tickets("Blog")] == ["Blog post idea for 2027-01-05", "Blog post idea for 2027-01-08"]
     data = blog.load()
     data["last_slot"] = "2027-01-05"                                    # died between filing and noting it
     blog._save(data)
@@ -220,24 +242,106 @@ def test_a_stopped_project_writes_nothing(tg, monkeypatch):
 def test_the_writing_tickets_are_never_held_back(tg):
     draft()
     d = blog.load()["drafts"]["B1"]
-    for body in (blog.new_text("2027-01-05"), blog.change_text("B1", d, "shorter")):
+    for body in (blog.idea_text("2027-01-05"), blog.write_text("I1", blog.load()["ideas"]["I1"]),
+                 blog.change_text("B1", d, "shorter")):
         assert not showfirst.gate("Blog", "Blog post draft", body)
 
 
 def test_the_writing_tickets_ask_for_a_useful_post_not_a_story(tg):
     """Sanjar: "are you writing story here? i need blog that viewers benefit from" (ticket ec636e09)."""
     draft()
-    for body in (blog.new_text("2027-01-05"), blog.change_text("B1", blog.load()["drafts"]["B1"], "shorter")):
+    write = blog.write_text("I1", blog.load()["ideas"]["I1"])
+    for body in (write, blog.change_text("B1", blog.load()["drafts"]["B1"], "shorter")):
         assert "useful to its readers" in body and "steps they can apply" in body
         assert "one or two sentences of proof" in body and "STYLE.md" in body
-    assert "It is not a story" in blog.new_text("2027-01-05")
+    assert "It is not a story" in write
 
 
 def test_the_writing_tickets_follow_the_direction_sanjar_chose(tg):
     """Sanjar: "i like the reliable work from ai agents" (ticket 20a5043f)."""
     draft()
-    for body in (blog.new_text("2027-01-05"), blog.change_text("B1", blog.load()["drafts"]["B1"], "shorter")):
+    for body in (blog.idea_text("2027-01-05"), blog.write_text("I1", blog.load()["ideas"]["I1"]),
+                 blog.change_text("B1", blog.load()["drafts"]["B1"], "shorter")):
         assert "how to get reliable work out of AI agents" in body
+
+
+# Sanjar: "make a rule for this project we should debate on the blog we're trying to post" (ticket 20a5043f)
+
+def test_the_schedule_asks_for_an_idea_and_never_for_a_draft(tg):
+    asyncio.run(blog.tick(datetime(2027, 1, 1, 22, tzinfo=blog.TZ)))
+    asyncio.run(blog.tick(datetime(2027, 1, 5, 10, tzinfo=blog.TZ)))
+    t, = localboard.tickets("Blog")
+    body = localboard.details(t.ref)["text"]
+    assert "scripts/blog.py idea" in body and "--against" in body and "Do not write the post" in body
+    assert "blog.py draft" not in body
+
+
+def test_an_idea_is_shown_to_him_with_the_points_to_debate(tg):
+    assert idea()["ok"]
+    assert all(v in tg.to(OWNER)[-1] for v in IDEA.values()) and "Blog idea I1" in tg.to(OWNER)[-1]
+    assert "I1" in blog.status_line() and IDEA["against"] in blog.listing()
+    assert not idea()["ok"] and not idea(title="x", against="")["ok"] and not idea(title="y", why="s3cr3t-value-1")["ok"]
+    assert len(tg.sent) == 1 and not localboard.tickets("Blog")
+
+
+def test_no_draft_is_accepted_before_he_agreed_to_its_idea(tg):
+    idea()
+    for ref in ("", "I1", "I9"):
+        r = draft(idea=ref)
+        assert not r["ok"] and "not agreed with Sanjar" in r["error"]
+    assert len(tg.sent) == 1 and not blog.load()["drafts"]
+    assert "I1 is agreed" in settle("agree", "I1", agreed="yes, for beginners")
+    t, = localboard.tickets("Blog")
+    body = localboard.details(t.ref)["text"]
+    assert t.jarvis == "Queued" and "--idea I1" in body and "yes, for beginners" in body and IDEA["against"] in body
+    assert draft(idea="I1")["ok"] and not tg.to(blog.CHANNEL)
+    assert not draft(NEW, idea="I1")["ok"]                               # one agreement, one post
+    assert decide("approve", version=1) and tg.to(blog.CHANNEL) == [TEXT]      # his OK on the text is still needed
+
+
+def test_only_his_own_yes_agrees_an_idea(tg):
+    idea()
+    assert "NOT AGREED" in settle("agree", "I1", his=False, agreed="x")
+    assert "NOT AGREED" in asyncio.run(blog.agree_idea("I1", "", "x"))
+    assert "his own words" in settle("agree", "I1", words=" ", agreed="x")
+    assert "Nothing done" in settle("agree", "I1")                       # what was agreed has to be said
+    assert blog.load()["ideas"]["I1"]["status"] == "debating" and not localboard.tickets("Blog")
+
+
+def test_an_idea_from_the_chat_can_be_agreed_and_a_dropped_one_gets_no_draft(tg):
+    assert "I1 is agreed" in settle("agree", title="Two agents check each other", agreed="helps teams")
+    assert "that is idea I1" in settle("agree", title="Two agents check each other", agreed="again")
+    assert len(localboard.tickets("Blog")) == 1
+    assert "Dropped" in settle("drop", "I1") and not draft(idea="I1")["ok"]
+    assert "is dropped" in settle("agree", "I1", agreed="x")
+
+
+def test_a_draft_he_agreed_to_is_written_while_a_report_waits_for_him(tg, monkeypatch, tmp_path):
+    monkeypatch.setattr(showfirst, "HELD", tmp_path / "show_first.json")
+    showfirst.hold("aaaa1111", "Blog")
+    settle("agree", title="t", agreed="x")
+    assert localboard.tickets("Blog")[0].jarvis == "Queued"
+
+
+def test_ideas_he_has_not_answered_hold_back_the_next_one(tg):
+    asyncio.run(blog.tick(datetime(2027, 1, 1, 22, tzinfo=blog.TZ)))
+    draft(), idea()
+    asyncio.run(blog.tick(datetime(2027, 1, 5, 10, tzinfo=blog.TZ)))
+    assert "I2 and B1" in tg.to(OWNER)[-1] and not localboard.tickets("Blog")
+
+
+def test_the_pause_placeholders_still_skip_their_slot(tg):
+    asyncio.run(blog.tick(datetime(2027, 1, 1, 22, tzinfo=blog.TZ)))
+    localboard.add_ticket("Blog", "Blog post draft for 2027-01-05", "pause", queued=False, status="Dropped")
+    assert asyncio.run(blog.tick(datetime(2027, 1, 5, 10, tzinfo=blog.TZ))) == ""
+    assert asyncio.run(blog.tick(datetime(2027, 1, 8, 10, tzinfo=blog.TZ)))
+
+
+def test_a_state_file_from_before_the_ideas_still_works(tg):
+    blog.FILE.write_text(json.dumps({"last_slot": "2027-01-01", "seq": 1, "drafts": {"B1": {
+        "title": "old", "status": "waiting", "versions": [{"text": TEXT, "at": 0, "message_id": 1}]}}}))
+    assert "B1" in blog.listing() and "B1" in blog.status_line() and idea()["ok"]
+    assert "Skipped" in decide("skip")
 
 
 def test_the_outbox_hands_a_draft_in_but_cannot_approve(tg, monkeypatch, tmp_path):
@@ -250,7 +354,7 @@ def test_the_outbox_hands_a_draft_in_but_cannot_approve(tg, monkeypatch, tmp_pat
             return await asyncio.to_thread(outbox.send, blog=note, wait=10)
         finally:
             job.cancel()
-    assert "B1 version 1" in asyncio.run(go({"action": "draft", "title": "t", "text": TEXT}))["blog"]
+    assert "B1 version 1" in asyncio.run(go({"action": "draft", "title": "t", "text": TEXT, "idea": agreed_idea()}))["blog"]
     assert TEXT in asyncio.run(go({"action": "list"}))["blog"]
     assert not asyncio.run(go({"action": "approve", "ref": "B1", "version": 1, "text": "x"}))["ok"]
     assert not tg.to(blog.CHANNEL)

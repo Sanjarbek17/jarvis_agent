@@ -1146,10 +1146,29 @@ def make_server(source: str) -> MCPServer:
 
     @server.tool()
     async def blog_drafts() -> str:
-        """The posts written for Sanjar's Telegram blog @sanjarbek1718 (project Blog): ref, version, state, and the exact
-        text of each one he hasn't answered yet."""
+        """The ideas (I1, I2...) and posts (B1, B2...) for Sanjar's Telegram blog @sanjarbek1718 (project Blog): ref, state,
+        the points of each idea still to debate, and the exact text of each post he hasn't answered yet."""
         from . import blog
         return blog.listing()
+
+    @server.tool()
+    async def blog_idea(action: str, sanjar_words: str, ref: str = "", title: str = "", agreed: str = "") -> str:
+        """Settle the debate about an idea for Sanjar's blog. His rule: you two debate every post before it is written.
+        First discuss it with him in the chat: who it helps, why they would care, the strongest argument against it, with your
+        own honest opinion. Then action: "agree" = he agreed to the idea, so a worker writes its draft; "drop" = he doesn't
+        want it. ref: the idea ("I4", see blog_drafts); leave it empty when the idea came up in the chat itself and give
+        title (the idea in one line). agreed (for "agree"): what you two settled: who it helps, why they care, the argument
+        against and why you still want it, and anything he wants in the post.
+        sanjar_words: his exact words. "agree" ONLY when he himself just agreed to this idea in this chat, never on your own
+        opinion; a question or a remark about it is still the debate. His OK on the finished text is asked later (blog_decide)."""
+        from . import blog
+        act = action.strip().lower()
+        if act not in ("agree", "drop"):
+            return "action must be agree or drop."
+        if not sanjar_words.strip():
+            return "Nothing done: his own words are needed."
+        log.info("blog idea %s %s: %s", act, ref or title, sanjar_words[:200])
+        return await (blog.agree_idea(ref, title, agreed) if act == "agree" else blog.drop_idea(ref))
 
     @server.tool()
     async def blog_decide(action: str, ref: str, sanjar_words: str, version: int = 0, changes: str = "", text: str = "") -> str:
