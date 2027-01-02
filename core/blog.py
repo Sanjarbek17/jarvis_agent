@@ -33,6 +33,7 @@ MAX_WAITING = 2             # with this many drafts unanswered he gets a reminde
 MIN_LEN, MAX_LEN = 200, 3500    # one Telegram message holds 4096, and his copy has a heading too
 WRITER = "researcher"       # finds the facts in the projects' files and cites them
 OPEN = ("waiting", "changing", "publishing")
+DIRECTION = "how to get reliable work out of AI agents"     # what the channel teaches, chosen by Sanjar (ticket 20a5043f)
 
 _lock = asyncio.Lock()
 _tg = None
@@ -303,12 +304,12 @@ line for the lead: which draft was sent. Never post to the channel or ask Sanjar
 
 
 def new_text(slot: str) -> str:
-    return f"""Write one post for Sanjar's Telegram blog @{CHANNEL} (agentic engineering) for the slot of {slot} and hand it in as a draft.
+    return f"""Write one post for Sanjar's Telegram blog @{CHANNEL} for the slot of {slot} and hand it in as a draft.
 
-The post must be useful to its readers: a problem they have in their own work with AI agents, what to do about it, and steps they can apply. It is not a story about what happened to us; our own experience is one or two sentences of proof.
+The channel teaches people {DIRECTION}; Sanjar chose this, and every post must serve it. The post must be useful to its readers: a problem many of them already have in their own work with AI agents, what to do about it, and steps they can apply. It is not a story about what happened to us; our own experience is one or two sentences of proof.
 
-1. Read STYLE.md in the Blog project folder: it holds the shape, language, length, tone and what may never be in a post.
-2. `{HERE}/.venv/bin/python {HERE}/scripts/blog.py list` shows the earlier drafts. Choose a reader's problem they don't cover, one our real work taught us how to solve.
+1. Read STYLE.md in the Blog project folder: it holds the direction, topics, shape, language, length, tone and what may never be in a post.
+2. `{HERE}/.venv/bin/python {HERE}/scripts/blog.py list` shows the earlier drafts. Choose a reader's problem they don't cover, one that makes an agent's work unreliable and that our real work taught us how to solve.
 3. Find the answer and the proof in that work: finished tickets on the Jarvis, Crash Reconstruction and other allowed boards (scripts/board.py list "<project>" --all), git history, reports. Check every fact and number in the source itself, and every command or setting you advise by running it or in its official documentation.
 4. Write the post in Uzbek, then do the "Before handing in" check of STYLE.md.
 
@@ -320,7 +321,7 @@ def change_text(ref: str, d: dict, changes: str) -> str:
 
 What he wants changed: {changes.strip()}
 
-Keep everything else he didn't mention, except where it breaks STYLE.md in the Blog project folder, which holds the rules for posts: the post must be useful to its readers (their problem, what to do, steps they can apply), with our own experience only as one or two sentences of proof. If the text below is a story, rebuild it that way. A fact you add must be checked in its source.
+The channel teaches people {DIRECTION}; the new version must serve that. Keep everything else he didn't mention, except where it breaks STYLE.md in the Blog project folder, which holds the rules for posts: the post must be useful to its readers (their problem, what to do, steps they can apply), with our own experience only as one or two sentences of proof. If the text below is a story, rebuild it that way. A fact you add must be checked in its source.
 
 The text he has now (title: {d['title']}; sources: {d.get('sources') or 'not noted'}):
 ---

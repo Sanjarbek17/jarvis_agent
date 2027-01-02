@@ -233,6 +233,13 @@ def test_the_writing_tickets_ask_for_a_useful_post_not_a_story(tg):
     assert "It is not a story" in blog.new_text("2027-01-05")
 
 
+def test_the_writing_tickets_follow_the_direction_sanjar_chose(tg):
+    """Sanjar: "i like the reliable work from ai agents" (ticket 20a5043f)."""
+    draft()
+    for body in (blog.new_text("2027-01-05"), blog.change_text("B1", blog.load()["drafts"]["B1"], "shorter")):
+        assert "how to get reliable work out of AI agents" in body
+
+
 def test_the_outbox_hands_a_draft_in_but_cannot_approve(tg, monkeypatch, tmp_path):
     monkeypatch.setattr(outbox, "OUTBOX", tmp_path / "outbox")
     monkeypatch.setattr(outbox, "PROJECTS_FILE", tmp_path / "none.json")
