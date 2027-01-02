@@ -57,5 +57,6 @@ Not needed after editing config/projects.json: Jarvis reloads that by itself.
 - Hosting a service or preview: `host_service.py start` gives a Tailscale URL (`http://<tailscale-ip>:<port>`) and creates
   NO subdomain (Sanjar's rule, ticket 234983b5); `--public` (a `<name>.sanjarbek17.uz` link) only when he explicitly asked.
   Follow `skills/public-domain/SKILL.md`; never give a link before opening it (`host_service.py` health checks it).
-- Sanjar's blog @sanjarbek1718 (project "Blog", `core/blog.py`, ticket c558983c): drafts go in with `scripts/blog.py`, and only
+- Sanjar's blog @sanjarbek1718 (project "Blog", `core/blog.py`, ticket c558983c): he and Jarvis debate each idea first, a draft is
+  accepted only on an idea he agreed to (`blog_idea`, ticket 20a5043f); both go in with `scripts/blog.py`, and only
   `blog_decide` on his own OK posts. Never post to the channel any other way, not even as a test.

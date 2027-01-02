@@ -1,9 +1,12 @@
-"""Sanjar's Telegram blog @sanjarbek1718: two drafts a week, each posted only after his own OK (ticket c558983c).
+"""Sanjar's Telegram blog @sanjarbek1718: each post is debated first, and posted only after his own OK (tickets c558983c, 20a5043f).
 
-run_forever() files a writing ticket on the "Blog" board at every slot (SLOTS). Its worker writes the post and hands it in
-with scripts/blog.py; the outbox note reaches submit() here, which shows Sanjar the exact text. His answer comes through the
-lead's blog_decide tool: approve() posts that very text from Jarvis's account, change() gets a new version made and shown,
-skip() ends it. Workers can only hand in and list drafts: nothing outside the lead's tool can post to the channel.
+1. Idea: run_forever() files a ticket on the "Blog" board at every slot (SLOTS). Its worker proposes an idea with
+   scripts/blog.py: who it helps, why they would care, the strongest argument against it. Sanjar and the lead debate it.
+2. Draft: only when he agrees does the lead's blog_idea tool (agree_idea) file the writing ticket. submit() refuses a new
+   draft that doesn't name an agreed idea, so no worker and no schedule can write on a topic he hasn't agreed to.
+3. Post: submit() shows him the exact text. His answer comes through the lead's blog_decide tool: approve() posts that very
+   text from Jarvis's account, change() gets a new version made and shown, skip() ends it.
+Workers can only hand in and list ideas and drafts: nothing outside the lead's tools can agree an idea or post to the channel.
 
 State (var/state/blog.json) is written only by the running Jarvis and synced to the standby servers like the rest of
 var/state, so a restart or a failover keeps the drafts and never files a slot twice.
@@ -28,8 +31,8 @@ CHANNEL_ID = 2670359270     # the same channel by number (Telethon also writes i
 FILE = STATE / "blog.json"
 TZ = ZoneInfo("Asia/Tashkent")
 SLOTS = (1, 4)              # Tuesday and Friday...
-SLOT_HOUR = 10              # ...at 10:00 in Tashkent the writing starts; the draft reaches him a little later
-MAX_WAITING = 2             # with this many drafts unanswered he gets a reminder instead of one more
+SLOT_HOUR = 10              # ...at 10:00 in Tashkent a worker looks for an idea; it reaches him a little later
+MAX_WAITING = 2             # with this many ideas and drafts unanswered he gets a reminder instead of one more
 MIN_LEN, MAX_LEN = 200, 3500    # one Telegram message holds 4096, and his copy has a heading too
 WRITER = "researcher"       # finds the facts in the projects' files and cites them
 OPEN = ("waiting", "changing", "publishing")
@@ -39,6 +42,7 @@ _lock = asyncio.Lock()
 _tg = None
 _owner = 0
 _told = lambda ref, version, text: None     # jarvis.py: the app's copy and a note for the chat brain
+_told_idea = lambda ref, text: None         # the same for an idea
 
 
 # --- state ---------------------------------------------------------------------------------
@@ -47,7 +51,7 @@ def load() -> dict:
     try:
         return json.loads(FILE.read_text())
     except FileNotFoundError:
-        return {"last_slot": "", "seq": 0, "drafts": {}}
+        return {"last_slot": "", "seq": 0, "drafts": {}, "ideas": {}}
     # a broken file raises: starting over would forget what was published
 
 
@@ -60,6 +64,16 @@ def _save(data: dict) -> None:
 def _find(data: dict, ref: str) -> tuple[str, dict | None]:
     ref = ref.strip().upper()
     return ref, data["drafts"].get(ref)
+
+
+def _ideas(data: dict) -> dict:
+    return data.setdefault("ideas", {})         # a state file from before the ideas has none
+
+
+def _add_idea(data: dict, **fields) -> str:
+    ref = f"I{len(_ideas(data)) + 1}"           # ideas are never deleted
+    _ideas(data)[ref] = {"created": time.time(), **fields}
+    return ref
 
 
 # --- what may not be in a post ---------------------------------------------------------------
@@ -94,6 +108,91 @@ def problem(text: str) -> str:
     return ""
 
 
+# --- ideas: debated before anything is written ---------------------------------------------------
+
+POINTS = (("who", "Who it helps"), ("why", "Why they would care"), ("against", "Strongest argument against"))
+
+
+def _points(idea: dict) -> str:
+    """The three points of the debate, as far as they are noted (an idea from the chat has them in "agreed")."""
+    return "".join(f"{label}: {idea[key]}\n" for key, label in POINTS if idea.get(key))
+
+
+def idea_shown(ref: str, idea: dict) -> str:
+    return (f"💬 Blog idea {ref}, to debate. Nothing is written before we agree on it.\n\n{idea['title']}\n\n{_points(idea)}\n"
+            "What do you think: agree, change it, or drop it?")
+
+
+async def _submit_idea(note: dict) -> dict:
+    idea = {k: str(note.get(k) or "").strip() for k in ("title", "who", "why", "against")}
+    if missing := [k for k, v in idea.items() if not v]:
+        return {"ok": False, "error": f"an idea needs {', '.join(missing)} too: the debate is about those points"}
+    text = "\n".join(idea.values())
+    if len(text) > 2000:
+        return {"ok": False, "error": f"the idea has {len(text)} characters; keep it under 2000"}
+    if bad := private_bits(text):
+        return {"ok": False, "error": f"not sent: it contains {bad}"}
+    async with _lock:
+        data = load()
+        if any(i["title"] == idea["title"] for i in _ideas(data).values()):
+            return {"ok": False, "error": "he already has an idea with this title"}
+        ref = _add_idea(data, **idea, sources=str(note.get("sources") or "")[:2000], status="debating")
+        shown_text = idea_shown(ref, idea)
+        await _tg.send_message(_owner, shown_text, parse_mode=None, link_preview=False)
+        _save(data)
+    try:
+        _told_idea(ref, shown_text)
+    except Exception:
+        log.exception("telling the app and the chat about idea %s failed", ref)
+    log.info("blog idea %s sent to Sanjar: %s", ref, idea["title"])
+    return {"ok": True, "blog": f"Idea {ref} was sent to Sanjar. A draft is written only if he agrees to it."}
+
+
+async def agree_idea(ref: str, title: str, agreed: str) -> str:
+    """He agreed to an idea after the debate: have its draft written. ref = "" for an idea that came up in the chat itself."""
+    if not origin.turn_by_sanjar():
+        return ("NOT AGREED: only Sanjar's own yes settles an idea, and this turn (or another one running right now) was "
+                "not started by him. If he did just say it, call this again in a moment.")
+    title, agreed = title.strip(), agreed.strip()
+    if not agreed:
+        return "Nothing done: agreed (who it helps, why they care, the argument against and why you two still want it) is needed."
+    async with _lock:
+        data = load()
+        if ref := ref.strip().upper():
+            idea = _ideas(data).get(ref)
+            if not idea:
+                return f"No idea {ref}."
+            if idea["status"] != "debating":
+                return f"Nothing changed: idea {ref} is {idea['status']}."
+            idea["title"] = title or idea["title"]
+        elif not title:
+            return "Nothing done: title (the idea in one line) is needed."
+        elif old := next((r for r, i in _ideas(data).items() if i["title"] == title), ""):
+            return f"Nothing changed: that is idea {old}; use its ref."
+        else:
+            ref = _add_idea(data, title=title)
+            idea = _ideas(data)[ref]
+        idea.update(agreed=agreed, status="agreed")
+        t = _file(f"Blog draft on idea {ref}: {idea['title']}", write_text(ref, idea), by_sanjar=True)
+        idea["ticket"] = t.ref
+        _save(data)
+    return f"Idea {ref} is agreed. Ticket {t.ref} writes the draft; he gets it in Telegram and nothing is posted without his OK."
+
+
+async def drop_idea(ref: str) -> str:
+    async with _lock:
+        data = load()
+        ref = ref.strip().upper()
+        idea = _ideas(data).get(ref)
+        if not idea:
+            return f"No idea {ref}."
+        if idea["status"] not in ("debating", "agreed"):
+            return f"Nothing changed: idea {ref} is {idea['status']}."
+        idea["status"] = "dropped"          # an agreed one too: a draft still being written for it is then refused
+        _save(data)
+    return f"Dropped idea {ref}. No draft on it will be accepted."
+
+
 # --- drafts ------------------------------------------------------------------------------------
 
 def shown(ref: str, version: int, text: str) -> str:
@@ -117,9 +216,12 @@ async def _show(data: dict, ref: str, text: str) -> int:
 
 
 async def submit(note: dict) -> dict:
-    """A worker's request from the outbox: hand in a draft (a new one, or a new version of `ref`) or list them."""
+    """A worker's request from the outbox: propose an idea, hand in a draft (a new one on an agreed `idea`, or a new version
+    of `ref`), or list them."""
     if note.get("action") == "list":
         return {"ok": True, "blog": listing()}
+    if note.get("action") == "idea":
+        return await _submit_idea(note)
     text, title = str(note.get("text") or "").strip(), str(note.get("title") or "").strip()
     if not title:
         return {"ok": False, "error": "a title is needed (the topic, for the list of past posts)"}
@@ -135,11 +237,18 @@ async def submit(note: dict) -> dict:
                 return {"ok": False, "error": f"draft {ref} is {d['status']}; no new version was asked for"}
             d["title"] = title
         else:
+            idea_ref = str(note.get("idea") or "").strip().upper()
+            idea = _ideas(data).get(idea_ref)
+            if not idea or idea["status"] != "agreed":
+                return {"ok": False, "error": f"not sent: {f'idea {idea_ref}' if idea_ref else 'a draft without an idea'} is "
+                        "not agreed with Sanjar. Every post is debated first: propose it with scripts/blog.py idea"}
             if any(d["versions"] and d["versions"][-1]["text"] == text for d in data["drafts"].values()):
                 return {"ok": False, "error": "he already has exactly this draft"}
             data["seq"] += 1
             ref = f"B{data['seq']}"
-            data["drafts"][ref] = {"title": title, "status": "waiting", "versions": [], "created": time.time()}
+            data["drafts"][ref] = {"title": title, "status": "waiting", "versions": [], "created": time.time(),
+                                   "idea": idea_ref}
+            idea["status"] = "drafted"          # saved by _show together with the draft, once he really got it
         data["drafts"][ref]["sources"] = str(note.get("sources") or "")[:2000]
         version = await _show(data, ref, text)
     log.info("blog draft %s version %s sent to Sanjar: %s", ref, version, title)
@@ -147,28 +256,34 @@ async def submit(note: dict) -> dict:
 
 
 def listing() -> str:
-    """Every draft with its state, newest first; the full text of the ones he hasn't answered."""
-    rows = []
-    for ref, d in reversed(load()["drafts"].items()):
+    """Every draft and idea with its state, newest first; the full text of the drafts he hasn't answered."""
+    rows, data = [], load()
+    for ref, i in reversed(_ideas(data).items()):
+        row = f"Idea {ref} {i['status']}: {i['title']}"
+        rows.append(f"{row}\n{_points(i).strip()}" if i["status"] == "debating" else row)
+    for ref, d in reversed(data["drafts"].items()):
         line = f"{ref} (version {len(d['versions'])}) {d['status']}: {d['title']}"
         if d.get("post_id"):
             line += f" https://t.me/{CHANNEL}/{d['post_id']}"
         if d["status"] in OPEN and d["versions"]:
             line += f"\n--- text ---\n{d['versions'][-1]['text']}\n--- end ---"
         rows.append(line)
-    return "\n".join(rows) or "No blog drafts yet."
+    return "\n".join(rows) or "No blog ideas or drafts yet."
 
 
 def status_line() -> str:
-    """For get_status: the drafts waiting for his answer, and those whose posting was cut off."""
+    """For get_status: the ideas to debate, the drafts waiting for his answer, and those whose posting was cut off."""
     try:
-        drafts = load()["drafts"]
+        data = load()
+        drafts = data["drafts"]
     except (ValueError, KeyError) as e:
         return f"The blog's state file {FILE.name} can't be read ({type(e).__name__}): drafts and posting stand still."
 
     def named(status: str) -> str:
         return ", ".join(f"{r} \"{d['title']}\"" for r, d in drafts.items() if d["status"] == status)
     lines = []
+    if debating := [f"{r} \"{i['title']}\"" for r, i in _ideas(data).items() if i["status"] == "debating"]:
+        lines.append(f"Blog ideas to debate with Sanjar: {', '.join(debating)}")
     if waiting := named("waiting"):
         lines.append(f"Blog drafts waiting for Sanjar's answer: {waiting}")
     if cut_off := named("publishing"):
@@ -291,10 +406,10 @@ async def skip(ref: str) -> str:
     return f"Skipped {ref}. Nothing was posted."
 
 
-# --- the writing tickets ---------------------------------------------------------------------------
+# --- the tickets for ideas and drafts ---------------------------------------------------------------------------
 
-def _hand_in(ref: str = "") -> str:
-    again = f" --ref {ref}" if ref else ""
+def _hand_in(ref: str = "", idea: str = "") -> str:
+    again = f" --ref {ref}" if ref else f" --idea {idea}"
     return f"""Hand it in with (this is the only way, and it is allowed: it is not messaging Sanjar yourself):
 `{HERE}/.venv/bin/python {HERE}/scripts/blog.py draft{again} --title "<topic in English>" --text-file <file> --sources "<files, tickets, reports or documentation behind each fact>"`
 It sends him the text in his chat with Jarvis and never posts to the channel. If it refuses, fix what it names and run it again.
@@ -303,17 +418,37 @@ Done when: the command answered that the draft was sent to Sanjar. He already ha
 line for the lead: which draft was sent. Never post to the channel or ask Sanjar anything."""
 
 
-def new_text(slot: str) -> str:
-    return f"""Write one post for Sanjar's Telegram blog @{CHANNEL} for the slot of {slot} and hand it in as a draft.
+def idea_text(slot: str) -> str:
+    return f"""Propose one idea for a post on Sanjar's Telegram blog @{CHANNEL} for the slot of {slot}. Do not write the post.
+
+His rule: he and Jarvis debate every post first. The idea is discussed in their chat, and a draft is written only after he agreed to it.
+
+The channel teaches people {DIRECTION}; Sanjar chose this, and every post must serve it.
+
+1. Read STYLE.md in the Blog project folder: it holds the direction, the topics and what may never be in a post.
+2. `{HERE}/.venv/bin/python {HERE}/scripts/blog.py list` shows the earlier ideas and drafts. Choose a problem they don't cover: one many readers already have, that makes an agent's work unreliable, and that our real work taught us how to solve.
+3. Find the proof in that work: finished tickets on the Jarvis, Crash Reconstruction and other allowed boards (scripts/board.py list "<project>" --all), git history, reports. Open the source itself. No proof means another idea.
+4. Hand it in, in plain English, one to three sentences for each point. The argument against must be the strongest one you can find, not a polite one:
+`{HERE}/.venv/bin/python {HERE}/scripts/blog.py idea --title "<the idea in one line>" --who "<who it helps>" --why "<why they would care, what the problem costs them>" --against "<the strongest argument against this post>" --sources "<files, tickets or reports that prove it>"`
+
+Done when: the command answered that the idea was sent to Sanjar. The final message is one line for the lead: which idea was sent. Write no draft, never post to the channel and ask Sanjar nothing."""
+
+
+def write_text(ref: str, idea: dict) -> str:
+    return f"""Write the post for idea {ref} of Sanjar's Telegram blog @{CHANNEL} and hand it in as a draft. He and Jarvis debated this idea and he agreed to it.
+
+The idea: {idea['title']}
+What they agreed: {idea['agreed']}
+{_points(idea)}
+Write this idea and no other. If its facts turn out wrong, or it can't be written within STYLE.md, hand nothing in and say why in the final message: another topic needs a new debate.
 
 The channel teaches people {DIRECTION}; Sanjar chose this, and every post must serve it. The post must be useful to its readers: a problem many of them already have in their own work with AI agents, what to do about it, and steps they can apply. It is not a story about what happened to us; our own experience is one or two sentences of proof.
 
 1. Read STYLE.md in the Blog project folder: it holds the direction, topics, shape, language, length, tone and what may never be in a post.
-2. `{HERE}/.venv/bin/python {HERE}/scripts/blog.py list` shows the earlier drafts. Choose a reader's problem they don't cover, one that makes an agent's work unreliable and that our real work taught us how to solve.
-3. Find the answer and the proof in that work: finished tickets on the Jarvis, Crash Reconstruction and other allowed boards (scripts/board.py list "<project>" --all), git history, reports. Check every fact and number in the source itself, and every command or setting you advise by running it or in its official documentation.
-4. Write the post in Uzbek, then do the "Before handing in" check of STYLE.md.
+2. Find the answer and the proof in our real work: finished tickets on the Jarvis, Crash Reconstruction and other allowed boards (scripts/board.py list "<project>" --all), git history, reports. Check every fact and number in the source itself, and every command or setting you advise by running it or in its official documentation.
+3. Write the post in Uzbek, answer the strongest argument against it where that helps the reader, then do the "Before handing in" check of STYLE.md.
 
-{_hand_in()}"""
+{_hand_in(idea=ref)}"""
 
 
 def change_text(ref: str, d: dict, changes: str) -> str:
@@ -331,12 +466,12 @@ The text he has now (title: {d['title']}; sources: {d.get('sources') or 'not not
 {_hand_in(ref)}"""
 
 
-def _file(title: str, body: str):
+def _file(title: str, body: str, by_sanjar: bool = False):
     try:
         who = employees.resolve(WRITER)
     except ValueError:
         who = ""                        # no such employee any more: the board picks one
-    return localboard.add_ticket(PROJECT, title, body, note="added by the blog", employee=who)
+    return localboard.add_ticket(PROJECT, title, body, note="added by the blog", employee=who, by_sanjar=by_sanjar)
 
 
 # --- the schedule ------------------------------------------------------------------------------------
@@ -352,7 +487,7 @@ def latest_slot(now: datetime) -> str:
 
 
 async def tick(now: datetime | None = None) -> str:
-    """File the writing ticket of a slot that began since the last one. A slot missed while Jarvis was down is made up
+    """File the idea ticket of a slot that began since the last one. A slot missed while Jarvis was down is made up
     once. Returns the new ticket's ref, or ""."""
     reload_projects()
     if PROJECT not in PROJECTS:
@@ -365,24 +500,29 @@ async def tick(now: datetime | None = None) -> str:
         first = not data["last_slot"]
         ref = ""
         if not first and not project_stopped(PROJECT):          # a brand-new schedule starts with the next slot
-            waiting = [r for r, d in data["drafts"].items() if d["status"] == "waiting"]
-            title = f"Blog post draft for {slot}"
+            waiting = ([r for r, i in _ideas(data).items() if i["status"] == "debating"]
+                       + [r for r, d in data["drafts"].items() if d["status"] == "waiting"])
+            title = f"Blog post idea for {slot}"
+            # the second title: closed placeholder tickets that pause the slots of January 2027 (ticket 20a5043f)
+            taken = (title, f"Blog post draft for {slot}")
             if len(waiting) >= MAX_WAITING:
-                await _tg.send_message(_owner, f"📝 Blog drafts {' and '.join(waiting)} still wait for your answer (ok / what "
-                                       "to change / skip), so I haven't written another one.", parse_mode=None)
-            elif not any(t.title == title for t in localboard.tickets(PROJECT)):     # filed, but the note of it was lost
-                ref = _file(title, new_text(slot)).ref
-                log.info("blog: ticket %s writes the draft for %s", ref, slot)
+                await _tg.send_message(_owner, f"📝 {' and '.join(waiting)} for the blog still wait for your answer "
+                                       "(I = an idea to debate, B = a finished draft), so I haven't proposed another idea.", parse_mode=None)
+            elif not any(t.title in taken for t in localboard.tickets(PROJECT)):     # filed, but the note of it was lost
+                ref = _file(title, idea_text(slot)).ref
+                log.info("blog: ticket %s looks for an idea for %s", ref, slot)
         data["last_slot"] = slot
         _save(data)
     return ref
 
 
-def setup(tg, owner_id: int, told=None) -> None:
-    global _tg, _owner, _told
+def setup(tg, owner_id: int, told=None, told_idea=None) -> None:
+    global _tg, _owner, _told, _told_idea
     _tg, _owner = tg, owner_id
     if told:
         _told = told
+    if told_idea:
+        _told_idea = told_idea
 
 
 async def run_forever(every: int = 60) -> None:

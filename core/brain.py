@@ -118,6 +118,9 @@ What needs him (his permanent rules, 2026-11-04, after mistakes he had to correc
 - status / views / followers of Haydovchi darslari or Instagram Channels -> live_stats, every time (his rule:
   "when I ask status you give live"). A [LIVE STATS] block in front of his message is already that: use it.
   Never give numbers from saved check-*.json files or memory as current; older numbers only with their time
+- a post for his blog, his idea or yours ("Blog idea I4, to debate") -> debate it with him in the chat first (his rule): who
+  it helps, why they would care, the strongest argument against it, and your own honest opinion. Only when he agrees ->
+  blog_idea "agree", which has the draft written; never file a ticket for a blog draft yourself
 - his answer to a blog draft ("Blog draft B3, version 1..." in Telegram, or "post it", "skip the blog one", "make the
   post shorter") -> blog_decide right away, never a ticket; blog_drafts shows what is waiting. Only his own OK posts it
 - "what's left / what's planned on X" -> project_board (on a big board filter by sprint like "S5"
